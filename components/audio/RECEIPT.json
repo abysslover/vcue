@@ -1,19 +1,19 @@
 {
   "component": "vcue-audio",
-  "content_hash": "b9a1bd5cd4be36634cd0db36fee940b75fb1f4a879bf03c1e26a1f5734b00df6",
+  "content_hash": "228a0ece970a2d3f07c027ea4e29713cfdb86d5c0e6794fd5f3cf0d99b9eda9f",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 81.6,
-    "wall_s": 5.74
+    "peak_mib": 81.3,
+    "wall_s": 4.22
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "243c5ba30a4afa74c68008824b6de99dd053540202c9d8dfa126642fc0092a9a"
+        "surface_hash": "866717ef6c0fb47c6841165d68a7c07be959d4ee67282d4096e48f0be6584589"
       }
     ],
     "files": [
@@ -26,12 +26,16 @@
         "73cb5d81d1693bf807dc6120acd1242538a3782fb2cf7da72b21bf3f21d2dc3a"
       ],
       [
+        "src/bgm_duck.rs",
+        "c37f14681e227581b6743d1efdef554cb72feb40bbfc5571cc0da1780cdaa1c2"
+      ],
+      [
         "src/ducking.rs",
         "29c6d78bc23dd45c56fe974563621f26e43a0b25d0b3fd08a26f314ee8567fb3"
       ],
       [
         "src/lib.rs",
-        "e1e2ea33aab58daa7918809af71ef4e2836e8320cfb36ffbec215018e791b1d1"
+        "5c262fc9fbd1e62a4e5df5b3a2ba29e024b71e78bd73b4d9f720540d47424e2a"
       ],
       [
         "src/lip_gate.rs",
@@ -55,7 +59,7 @@
       ],
       [
         "src/sync.rs",
-        "26bfd07e6ca40e6586067d9fd260882b09b26a2bbea8d336de03ea8afb68aa61"
+        "4a235868f14319129d9d8b471dcea8fdedf6ae2da8f93c5284bed44c560fe71d"
       ],
       [
         "src/wav.rs",
@@ -67,7 +71,7 @@
       ],
       [
         "tests/bgm_deterministic_mix.rs",
-        "a865ab86f7fe012f729b63c64877413e89bf49c77e56e531b675b9d14c1c8fb5"
+        "e777fc3af7313cc71f2471fdcdf8d05c4153b3d3f254c6eca1fbaac03d764aec"
       ],
       [
         "tests/contract.rs",
@@ -88,7 +92,7 @@
     "passed": 19
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "bfef5d9b8d478d3367b4ffbdcd3211921b1950e83ed51298de919da0c8882e63",
+  "surface_hash": "033cc36e837df2f9949cc5c9d246b9009d7b6b454e38d6cb373af2687220def1",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

@@ -1,13 +1,13 @@
 {
   "component": "vcue-model",
-  "content_hash": "b5388745f0c54cae7a0e453541b8c42636f2dfa37ce2961a827b453774c1ecec",
+  "content_hash": "a339e674ca2f91e2c53ccb309647359bf94dbeab98261230eb740d616fb26df2",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 4.7,
-    "wall_s": 0.48
+    "peak_mib": 4.9,
+    "wall_s": 0.51
   },
   "inputs": {
     "dependencies": [],
@@ -34,7 +34,7 @@
       ],
       [
         "src/lib.rs",
-        "0c97b8d494ada7297dc1f464507d7e9fde4976c8b32f58924ae99b0483d65089"
+        "67b48eefb23ab8f4c391ab8ac7c1dc22fabc6e6d8b50fac40b3aa737b7404a5d"
       ],
       [
         "src/story.rs",
@@ -46,7 +46,11 @@
       ],
       [
         "src/v4.rs",
-        "ab191fa3d3fac52afbe737c7d736da8a9306540ae75f2ad691b8373fc2c281bf"
+        "133c82a94b5ce2784057fc494018b926a415c57d414573161df1ccff718de1b2"
+      ],
+      [
+        "src/v4_bgm.rs",
+        "43cc3a2f3b4b01f1caa44a503db2126c48d8cc977767e3d9864321be7a83caae"
       ],
       [
         "src/v4_blocking.rs",
@@ -58,7 +62,7 @@
       ],
       [
         "src/v4_impact.rs",
-        "a6664dc1038018e7a77128610e5a7d3b4df9c9227affca5f749b45dafebb9a9d"
+        "3d6224936f8cdce3081349ee6aa8825917fedf579cfae94a91e7a70d26516669"
       ],
       [
         "src/v4_impact_check.rs",
@@ -82,23 +86,23 @@
       ],
       [
         "tests/v4_blocking_contract.rs",
-        "caae955dcf7e3091f412abe71513e9835a266817c1e7a3f3924503132688f2cb"
+        "39fe64dd1bfb021828b886f975863ceb8fc7d7f740eb64d9ede179ec8260ea38"
       ],
       [
         "tests/v4_contract.rs",
-        "e80ec7a993cf02e286d3b762030c57e6710d9c66697aab60bbbe3b1edf9afbd9"
+        "43d17450300112ae2e265116827bf272f9b27d73b524d7afe60ce48d17011de8"
       ],
       [
         "tests/v4_r3_audit.rs",
-        "5428091508b9d3dfaff863c94d41bbfcce92aa0a040edd7a1f21af8821d1d112"
+        "db26c9a8e327272d47337de3b476bd2a9b3888b53f5e721f69cd20e8ded5da38"
       ],
       [
         "tests/v4_r4_audit.rs",
-        "37e9ac6a3d78c5245419b6dd84a4ba64da6e1227ecffe685f7a7bd629a0aae77"
+        "5ebad3e3ba0ae5f3e1086d9d4dabeb8a4dfc8b8c7c38105cd1e80529f0d2b7fb"
       ],
       [
         "tests/v4_r5_audit.rs",
-        "a8cdab76bfd11f7752b37e61f57555396b3e8cea076158701f38d9a36947d3b4"
+        "31a30d4904747c2243ff5b9d9eb5799449e16cbc7436c63143bbe1d554ff8b87"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -111,7 +115,7 @@
     "passed": 28
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "243c5ba30a4afa74c68008824b6de99dd053540202c9d8dfa126642fc0092a9a",
+  "surface_hash": "866717ef6c0fb47c6841165d68a7c07be959d4ee67282d4096e48f0be6584589",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
