@@ -196,6 +196,18 @@ pub const WATCH_CSS: &str = r#####"
   flex-direction: column;
   gap: 4px;
 }
+.watch-part-hdr {
+  margin-top: 8px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  border-left: 3px solid #38bdf8;
+  color: #38bdf8;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+.watch-part-hdr:first-child { margin-top: 0; }
 .watch-act-hdr {
   margin-top: 6px;
   padding: 4px 8px;

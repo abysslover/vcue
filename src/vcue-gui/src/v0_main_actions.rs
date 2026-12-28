@@ -3,10 +3,15 @@
 //! waveform caching, Bible script auto-scroll (yielding 4s to manual wheel), and A/V sync.
 
 use crate::state::WorkbenchState;
-use crate::workspace::{load_bounded_image_thumbnail, resolve_workspace_path};
+use crate::workspace::{
+    build_line_audio_cache, collect_missing_media_paths_fast, estimate_workspace_media_bytes,
+    load_bounded_image_thumbnail, resolve_workspace_path, run_line_prefilter_cache,
+    LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES,
+};
 use std::time::{Duration, Instant};
 use vcue_core::{
-    compute_chapter_waveform_summary, effective_chapter_script, is_god_speaker, ReviewLoopMode,
+    compute_chapter_waveform_summary, effective_chapter_script, is_god_speaker,
+    validate_chapter_line_timings, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::Action;
 use vcue_model::ScriptEntry;
@@ -16,6 +21,62 @@ const MANUAL_SCROLL_YIELD: Duration = Duration::from_secs(4);
 const V0_WAVEFORM_BUCKETS: usize = 640;
 
 impl WorkbenchState {
+    /// Returns `true` when on-disk workspace media exceeds the fast-startup threshold (`16 MiB`).
+    pub(crate) fn is_large_media_workspace(&self) -> bool {
+        self.project_loaded
+            && !self.is_demo
+            && estimate_workspace_media_bytes(&self.workspace_dir, &self.project)
+                > LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES
+    }
+
+    /// Lazily populate voice waveform envelopes, voice DSP prefilter reports, and BGM prefilter
+    /// reports when entering Sound/Export tabs on large workspaces whose startup deferred them.
+    pub fn ensure_audio_caches_loaded(&mut self) {
+        if !self.project_loaded || self.is_demo {
+            return;
+        }
+        let has_voiced_lines = self.project.lines.iter().any(|l| !l.subtitle_only);
+        if has_voiced_lines && self.line_audio_cache.is_empty() {
+            self.line_audio_cache = build_line_audio_cache(&self.workspace_dir, &self.project);
+        }
+        let has_audio_files = self
+            .project
+            .lines
+            .iter()
+            .any(|l| !l.subtitle_only && l.audio.is_some());
+        if has_audio_files && self.prefilter_cache.is_empty() {
+            self.prefilter_cache = run_line_prefilter_cache(&self.workspace_dir, &self.project);
+        }
+        self.ensure_bgm_prefilter_loaded();
+    }
+
+    /// Fast startup change-impact pass for large workspaces (`> 16 MiB`): computes structural
+    /// impact + fast file-existence checks without SHA-256 hashing 220+ MiB before frame 0.
+    pub(crate) fn refresh_change_impact_fast(&mut self) {
+        let mut impact = self.project.compute_change_impact();
+        if !self.is_demo && self.project_loaded {
+            let missing = collect_missing_media_paths_fast(&self.workspace_dir, &self.project);
+            for path in missing {
+                if !impact.missing_files.contains(&path) {
+                    impact.missing_files.push(path);
+                }
+            }
+        }
+        self.change_impact = impact;
+        self.line_timing_violations = if self.project_loaded {
+            validate_chapter_line_timings(&self.workspace_dir, &self.project)
+        } else {
+            Vec::new()
+        };
+        self.load_errors = self.base_load_errors.clone();
+        if !self.is_demo && self.project_loaded {
+            for missing in &self.change_impact.missing_files {
+                self.load_errors
+                    .push(self.i18n.tf("status.missing_file", &[("path", missing)]));
+            }
+        }
+    }
+
     /// Ensure `self.v0.waveform` is up to date for the current project mutation generation.
     /// Runs in `< 10 ms` and `< 4 KiB` RAM via stride-sampled WAV peak reads.
     pub fn ensure_v0_waveform_cached(&mut self) {

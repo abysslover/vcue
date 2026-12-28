@@ -12,7 +12,8 @@ use crate::paint_v0_wave::{paint_v0_waveform_panel, V0_WAVE_TOTAL_H};
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
 use cosmic_text::{FontSystem, SwashCache};
-use vcue_core::{ChapterTimeline, PlaybackSpeed};
+use vcue_core::{clean_user_facing_direction, ChapterTimeline, PlaybackSpeed};
+use vcue_model::effective_shot_part_label;
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect, TextInputTarget},
     pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
@@ -88,13 +89,14 @@ fn paint_v0_left_player(
     let look_txt = state
         .current_shot()
         .map(|s| {
-            if !s.direction.trim().is_empty() {
-                s.direction.as_str()
+            let cleaned = clean_user_facing_direction(&s.direction);
+            if !cleaned.is_empty() {
+                cleaned
             } else {
-                s.title.as_str()
+                s.title.clone()
             }
         })
-        .unwrap_or_else(|| state.i18n.t("video.review.no_direction"));
+        .unwrap_or_else(|| state.i18n.t("video.review.no_direction").to_string());
     controls.text_wrapped(
         fs,
         swash,
@@ -105,7 +107,7 @@ fn paint_v0_left_player(
         look_y0,
         inner_w - 4.0,
         look_y1,
-        look_txt,
+        &look_txt,
         false,
         82,
         color_from_argb(0xFFA9_AFBB),
@@ -115,6 +117,34 @@ fn paint_v0_left_player(
     paint_v0_controls_rows(
         state, tl, controls, fs, swash, buf, width, height, x0, ctrl_y0, x1,
     );
+}
+
+/// Format `<part> | <act>` without duplicating `<part>` when `act` already starts with `<part> `.
+pub(crate) fn format_part_act_badge(part: Option<&str>, act: Option<&str>) -> Option<String> {
+    let p = part.map(str::trim).filter(|s| !s.is_empty());
+    let a = act.map(str::trim).filter(|s| !s.is_empty());
+    match (p, a) {
+        (Some(part_s), Some(act_s)) => {
+            if act_s.len() >= part_s.len()
+                && act_s.is_char_boundary(part_s.len())
+                && act_s[..part_s.len()].eq_ignore_ascii_case(part_s)
+            {
+                let rest = act_s[part_s.len()..]
+                    .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '|'))
+                    .trim();
+                if rest.is_empty() {
+                    Some(part_s.to_string())
+                } else {
+                    Some(format!("{part_s} | {rest}"))
+                }
+            } else {
+                Some(format!("{part_s} | {act_s}"))
+            }
+        }
+        (Some(part_s), None) => Some(part_s.to_string()),
+        (None, Some(act_s)) => Some(act_s.to_string()),
+        (None, None) => None,
+    }
 }
 
 fn letterbox_16_9(outer: Rect) -> Rect {
@@ -207,13 +237,16 @@ fn paint_v0_viewport(
         paint_v0_slate_card(state, shot, &subtitle, controls, fs, swash, buf, width, height, vp);
     }
 
-    // Top-left overlay badge: <act> | <shot_id> | <local>/<dur> (g<G>)
+    // Top-left overlay badge: <part> | <act> | <shot_id> | <local>/<dur> (g<G>)
     if let Some(shot) = state.current_shot() {
         let cur_g = state.current_global_frame();
         let dur = shot.duration_frames.max(1);
-        let badge_txt = if let Some(ref act) = shot.act_label {
+        let part_lbl = effective_shot_part_label(shot);
+        let badge_txt = if let Some(prefix) =
+            format_part_act_badge(part_lbl.as_deref(), shot.act_label.as_deref())
+        {
             format!(
-                "{act} | {} | {}/{dur} (g{cur_g})",
+                "{prefix} | {} | {}/{dur} (g{cur_g})",
                 shot.id, state.playhead_frame
             )
         } else {
@@ -363,10 +396,14 @@ fn paint_v0_slate_card(
     let max_w = (card[2] - sx - 12.0).max(80.0);
     let mut sy = card[1] + 10.0;
 
-    let mut header_line = shot.id.clone();
-    if let Some(ref act) = shot.act_label {
-        header_line = format!("{act}  |  {}", shot.id);
-    }
+    let part_lbl = effective_shot_part_label(shot);
+    let header_line = if let Some(prefix) =
+        format_part_act_badge(part_lbl.as_deref(), shot.act_label.as_deref())
+    {
+        format!("{prefix}  |  {}", shot.id)
+    } else {
+        shot.id.clone()
+    };
     controls.text_styled(
         fs,
         swash,
@@ -399,10 +436,11 @@ fn paint_v0_slate_card(
     );
     sy += 24.0;
 
-    let dir_txt = if shot.direction.trim().is_empty() {
+    let cleaned_dir = clean_user_facing_direction(&shot.direction);
+    let dir_txt = if cleaned_dir.is_empty() {
         state.i18n.t("video.review.no_direction")
     } else {
-        shot.direction.as_str()
+        cleaned_dir.as_str()
     };
     let used = controls.text_wrapped(
         fs,

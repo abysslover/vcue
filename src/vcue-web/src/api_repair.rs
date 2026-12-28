@@ -13,9 +13,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use vcue_core::{
     acknowledge_seam_warning_for_take_v4, adopt_repair_candidate, allocate_next_candidate_take_id,
-    create_repair_and_splice_candidate, export_v4_chapter, export_v4_chapter_with_mode,
-    mark_seam_reviewed, merge_detached_splice_result, plan_repair_id_for_upsert,
-    run_repair_splice_detached, validate_repair_keyframe_on_disk, ExportMode,
+    create_repair_and_splice_candidate, export_v4_chapter_for_part, mark_seam_reviewed,
+    merge_detached_splice_result, plan_repair_id_for_upsert, run_repair_splice_detached,
+    validate_repair_keyframe_on_disk, ExportMode,
 };
 use vcue_model::{FileRef, RepairAfter};
 use vcue_splice::{
@@ -33,8 +33,9 @@ pub(crate) fn try_route(
         "/api/repair/seam-check" => Some(handle_repair_seam_check(req, state)),
         "/api/repair/ack-warning" => Some(handle_repair_ack_warning(req, state)),
         "/api/repair/adopt" => Some(handle_repair_adopt(req, state)),
-        "/api/export/final" => Some(handle_export(req, state, false)),
-        "/api/export/draft" => Some(handle_export(req, state, true)),
+        "/api/export" => Some(handle_export(req, state, None)),
+        "/api/export/final" => Some(handle_export(req, state, Some(false))),
+        "/api/export/draft" => Some(handle_export(req, state, Some(true))),
         _ => None,
     }
 }
@@ -604,23 +605,65 @@ fn sanitize_export_filename(raw: Option<&str>, default_name: &str) -> Result<Str
     }
 }
 
+fn part_slug(part: &str) -> String {
+    let digits: String = part.chars().filter(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        return format!("part_{digits}");
+    }
+    let ascii: String = part
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    let trimmed = ascii.trim_matches('_');
+    if trimmed.is_empty() {
+        "part".to_string()
+    } else {
+        format!("part_{trimmed}")
+    }
+}
+
 fn handle_export(
     req: &HttpRequest,
     state: &Arc<Mutex<WebStudioState>>,
-    is_draft: bool,
+    forced_draft: Option<bool>,
 ) -> HttpResponse {
     let body = match req.json_body() {
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let default_name = if is_draft {
-        "chapter_draft_preview.mp4"
-    } else {
-        "chapter_export.mp4"
+    let is_draft = match forced_draft {
+        Some(v) => v,
+        None => match body
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("draft") | Some("draft_preview") | Some("preview") => true,
+            Some("final") | Some("final_master") | None | Some("") => false,
+            Some(other) => {
+                return HttpResponse::bad_request(format!(
+                    "unknown export mode '{other}' (expected 'draft' or 'final')"
+                ));
+            }
+        },
+    };
+    let part_filter = body
+        .get("part")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let default_name = match (&part_filter, is_draft) {
+        (Some(p), true) => format!("chapter_draft_preview_{}.mp4", part_slug(p)),
+        (Some(p), false) => format!("chapter_export_{}.mp4", part_slug(p)),
+        (None, true) => "chapter_draft_preview.mp4".to_string(),
+        (None, false) => "chapter_export.mp4".to_string(),
     };
     let out_name = match sanitize_export_filename(
         body.get("out_name").and_then(Value::as_str),
-        default_name,
+        &default_name,
     ) {
         Ok(n) => n,
         Err(e) => return HttpResponse::bad_request(e),
@@ -636,11 +679,20 @@ fn handle_export(
     };
 
     let out_mp4 = ws.join("exports").join(&out_name);
-    let res = if is_draft {
-        export_v4_chapter_with_mode(&ws, &project_snap, &out_mp4, ExportMode::DraftPreview, None)
+    let mode = if is_draft {
+        ExportMode::DraftPreview
     } else {
-        export_v4_chapter(&ws, &project_snap, &out_mp4)
+        ExportMode::FinalMaster
     };
+    let res = export_v4_chapter_for_part(
+        &ws,
+        &project_snap,
+        &out_mp4,
+        mode,
+        false,
+        part_filter.as_deref(),
+        None,
+    );
 
     let mut st = lock_state(state);
     match res {

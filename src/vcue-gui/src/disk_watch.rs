@@ -156,8 +156,14 @@ impl WorkbenchState {
         self.note_non_text_mutation();
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-        self.refresh_change_impact();
-        self.sync_shot_context(Some(preserved_frame));
+        let fast_watch = self.active_tab == crate::state::WorkbenchTab::Main
+            && self.is_large_media_workspace();
+        if fast_watch {
+            self.refresh_change_impact_fast();
+        } else {
+            self.refresh_change_impact();
+        }
+        self.sync_shot_context_inner(Some(preserved_frame), !fast_watch || saved_playing);
 
         let tl = self.chapter_timeline();
         let clamp_opt = |opt: Option<u32>| opt.map(|g| tl.clamp_global(g));

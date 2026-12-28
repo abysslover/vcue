@@ -89,6 +89,8 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       }
     }
 
+    const partBorders = wf.part_borders || [];
+    const actLabelY = partBorders.length > 0 ? 25 : 18;
     ctx.font = "10px monospace";
     for (const ab of (wf.act_borders || [])) {
       const x = Math.round(ab[0] * cssW) + 0.5;
@@ -99,7 +101,26 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       ctx.lineTo(x, cssH);
       ctx.stroke();
       ctx.fillStyle = "rgba(255,255,255,0.8)";
-      ctx.fillText(String(ab[1] || "").slice(0, 14), x + 4, 18);
+      ctx.fillText(String(ab[1] || "").slice(0, 14), x + 4, actLabelY);
+    }
+
+    if (partBorders.length > 0) {
+      ctx.font = "bold 10.5px monospace";
+      for (const pb of partBorders) {
+        const x = Math.round(pb[0] * cssW) + 0.5;
+        const lbl = String(pb[1] || "").slice(0, 12);
+        ctx.strokeStyle = "#a78bfa";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, cssH);
+        ctx.stroke();
+        const tw = Math.max(24, ctx.measureText(lbl).width + 8);
+        ctx.fillStyle = "rgba(40, 31, 66, 0.92)";
+        ctx.fillRect(x + 2, 1, tw, 13);
+        ctx.fillStyle = "#c4b5fd";
+        ctx.fillText(lbl, x + 5, 11);
+      }
     }
 
     const total = Math.max(1, totalFrames);
@@ -142,13 +163,31 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     ctx.restore();
   }
 
+  function inferPartLabel(e) {
+    const exp = (e.part_label || "").trim();
+    if (exp) return exp;
+    const act = (e.act_label || "").trim();
+    const ko = act.match(/^(\d+부)(?:[\s:\-_/]|$)/);
+    if (ko) return ko[1];
+    const en = act.match(/^(Part\s+\d+)(?:[\s:\-_/]|$)/i);
+    if (en) return en[1];
+    return "";
+  }
+
   function renderScriptListHtml(entries, activeShotId) {
     if (!entries || !entries.length) {
       return '<div class="section-sub" style="padding:12px">' + esc(t("v0.script.empty", "No script entries yet.")) + "</div>";
     }
+    let lastPart = null;
     let lastAct = null;
     let html = "";
     for (const e of entries) {
+      const part = inferPartLabel(e);
+      if (part && part !== lastPart) {
+        lastPart = part;
+        lastAct = null;
+        html += '<div class="watch-part-hdr">=== ' + esc(part) + " ===</div>";
+      }
       const act = (e.act_label || "").trim();
       if (act && act !== lastAct) {
         lastAct = act;

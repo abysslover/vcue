@@ -8,7 +8,7 @@
 
 use crate::state::{SeamLoopMode, WorkbenchState};
 use cosmic_text::{FontSystem, SwashCache};
-use vcue_core::{ChapterTimeline, ReviewLoopMode};
+use vcue_core::{clean_user_facing_direction, ChapterTimeline, ReviewLoopMode};
 use vcue_gui_primitives::{
     controls::{Action, Controls, FilePickerKind, Rect},
     pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
@@ -516,10 +516,11 @@ pub(crate) fn paint_review_viewport(
             color_from_argb(TEXT_PRIMARY),
         );
         sy += 26.0;
-        let dir_txt = if shot.direction.trim().is_empty() {
+        let cleaned_dir = clean_user_facing_direction(&shot.direction);
+        let dir_txt = if cleaned_dir.is_empty() {
             i18n.t("video.review.no_direction")
         } else {
-            shot.direction.as_str()
+            cleaned_dir.as_str()
         };
         let used_h = controls.text_wrapped(
             fs,

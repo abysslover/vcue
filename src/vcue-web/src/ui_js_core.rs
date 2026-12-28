@@ -7,6 +7,7 @@ pub const JS_CORE: &str = r#####"(function () {
     activeTab: "watch",
     showStart: false,
     selectedShotIdx: 0,
+    exportPart: "",
     busy: false,
     modal: null,
     toasts: [],

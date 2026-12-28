@@ -8,8 +8,10 @@ use crate::state::{resolve_workspace_path, WebStudioState};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use vcue_core::{compute_chapter_waveform_summary, effective_chapter_script};
-use vcue_model::FileRef;
+use vcue_core::{
+    clean_user_facing_direction, compute_chapter_waveform_summary, effective_chapter_script,
+};
+use vcue_model::{effective_part_label, effective_shot_part_label, FileRef};
 
 const WATCH_WAVEFORM_BUCKETS: usize = 640;
 
@@ -159,7 +161,22 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
     let rev = st.project_rev;
 
     let waveform = compute_chapter_waveform_summary(&ws, &st.project, WATCH_WAVEFORM_BUCKETS);
-    let script = effective_chapter_script(&st.project);
+    let parts = st.project.chapter_part_labels();
+    let script: Vec<_> = effective_chapter_script(&st.project)
+        .into_iter()
+        .map(|mut e| {
+            if e.part_label.is_none() {
+                let shot_part = e
+                    .shot_id
+                    .as_deref()
+                    .and_then(|sid| st.project.shot(sid))
+                    .and_then(effective_shot_part_label);
+                e.part_label = shot_part
+                    .or_else(|| effective_part_label(None, e.act_label.as_deref()));
+            }
+            e
+        })
+        .collect();
     let spans = st.project.computed_shot_spans();
 
     let mut shots_watch: Vec<Value> = Vec::with_capacity(spans.len());
@@ -222,10 +239,13 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
         line_rows.sort_by_key(|(off, idx, _)| (*off, *idx));
         let lines: Vec<Value> = line_rows.into_iter().map(|(_, _, v)| v).collect();
 
+        let clean_direction = clean_user_facing_direction(&shot.direction);
+        let part_label = effective_shot_part_label(shot);
         shots_watch.push(json!({
             "id": shot.id,
             "title": shot.title,
-            "direction": shot.direction,
+            "direction": clean_direction,
+            "part_label": part_label,
             "act_label": shot.act_label,
             "duration_frames": span.duration_frames,
             "start_frame": span.start_frame,
@@ -252,6 +272,7 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
         "fps": st.project.chapter.fps.max(1),
         "total_frames": waveform.total_frames,
         "total_sec": waveform.total_sec,
+        "parts": parts,
         "waveform": waveform,
         "script": script,
         "shots_watch": shots_watch,

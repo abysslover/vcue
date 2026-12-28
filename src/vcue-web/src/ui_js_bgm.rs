@@ -43,6 +43,9 @@ pub const JS_BGM_CANDIDATES: &str = r#####"(function () {
               "</div>" +
               '<div class="row" style="flex-wrap:wrap;gap:8px">' +
                 playerHtml +
+                '<button class="btn btn-sm" data-act="bgm-cand-rename" data-cand-id="' + esc(cand.id) + '" data-cand-label="' + esc(cand.label || cand.id) + '">' +
+                  esc(t("audio.bgm_rename", "Rename")) +
+                "</button>" +
                 '<button class="btn btn-sm ' + (isMain ? "btn-ok" : "btn-primary") + '" data-act="bgm-cand-select" data-cand-id="' + esc(cand.id) + '">' +
                   esc(isMain ? t("audio.bgm_main_track", "Main Track") : t("audio.bgm_set_main_track", "Set Main Track")) +
                 "</button>" +
@@ -133,6 +136,17 @@ pub const JS_BGM_CANDIDATES: &str = r#####"(function () {
       const candId = el.dataset.candId || "";
       if (!candId) return true;
       await apiPost("/api/audio/bgm-candidate/select", { candidate_id: candId });
+      return true;
+    }
+    if (act === "bgm-cand-rename") {
+      const candId = el.dataset.candId || "";
+      if (!candId) return true;
+      const curLabel = el.dataset.candLabel || candId;
+      const next = window.prompt(t("audio.bgm_rename_prompt", "New BGM track label:"), curLabel);
+      if (next === null) return true;
+      const trimmed = String(next).trim();
+      if (!trimmed) return true;
+      await apiPost("/api/audio/bgm-candidates/rename", { candidate_id: candId, label: trimmed });
       return true;
     }
     return false;

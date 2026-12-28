@@ -24,6 +24,76 @@ use vcue_splice::{read_rgb_png, RgbFrame};
 
 const LINE_WAVE_BINS: usize = 64;
 const MAX_SHEET_THUMB_DIM: u32 = 384;
+pub(crate) const LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Fast `< 1 ms` `fs::metadata().len()` sum across unique take videos, voice lines,
+/// BGM regions, and BGM candidates so startup can defer heavy full-disk hashing and
+/// DSP prefiltering on large production workspaces (`> 16 MiB`).
+pub(crate) fn estimate_workspace_media_bytes(workspace_dir: &Path, project: &ProjectV4) -> u64 {
+    let mut seen = BTreeSet::new();
+    let mut total = 0u64;
+    let mut add_path = |rel: &str| {
+        let p = resolve_workspace_path(workspace_dir, rel);
+        if seen.insert(p.clone()) {
+            if let Ok(meta) = fs::metadata(&p) {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    };
+    for take in &project.takes {
+        add_path(&take.video.path);
+    }
+    for line in &project.lines {
+        if !line.subtitle_only {
+            if let Some(ref fref) = line.audio {
+                add_path(&fref.path);
+            }
+        }
+    }
+    for reg in &project.chapter.bgm_regions {
+        add_path(&reg.audio.path);
+    }
+    for cand in &project.chapter.bgm_candidates {
+        add_path(&cand.audio.path);
+    }
+    total
+}
+
+/// Fast file-existence check for startup on large workspaces without reading/SHA-256 hashing
+/// hundreds of megabytes of media on disk.
+pub(crate) fn collect_missing_media_paths_fast(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut missing = Vec::new();
+    let mut check = |rel: &str| {
+        if rel.trim().is_empty() || !seen.insert(rel.to_string()) {
+            return;
+        }
+        if !resolve_workspace_path(workspace_dir, rel).is_file() {
+            missing.push(rel.to_string());
+        }
+    };
+    for shot in &project.shots {
+        if let Some(ref tid) = shot.selected_take_id {
+            if let Some(take) = project.take(tid) {
+                check(&take.video.path);
+            }
+        }
+    }
+    for line in &project.lines {
+        if !line.subtitle_only {
+            if let Some(ref fref) = line.audio {
+                check(&fref.path);
+            }
+        }
+    }
+    for reg in &project.chapter.bgm_regions {
+        check(&reg.audio.path);
+    }
+    missing
+}
 
 pub(crate) fn resolve_workspace_path(workspace_dir: &Path, rel_or_abs: &str) -> PathBuf {
     let p = Path::new(rel_or_abs);

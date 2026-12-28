@@ -14,9 +14,10 @@ use crate::v4_import_ui::FilePickerState;
 use crate::v4_review_actions::ReviewPlayerState;
 use crate::v4_text_input::{init_i18n_and_prefs, should_record_recent_path};
 use crate::workspace::{
-    build_line_audio_cache, load_or_init_model_catalog, load_real_jobs, load_sheet_view_thumbnail,
-    run_bgm_prefilter_cache, run_bgm_prefilter_cache_bounded, run_line_prefilter_cache,
-    scan_candidate_videos,
+    build_line_audio_cache, estimate_workspace_media_bytes, load_or_init_model_catalog,
+    load_real_jobs, load_sheet_view_thumbnail, run_bgm_prefilter_cache,
+    run_bgm_prefilter_cache_bounded, run_line_prefilter_cache, scan_candidate_videos,
+    LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -193,21 +194,19 @@ impl WorkbenchState {
         let tier_summary = audit_project_tiers_with_history(&project, Some(&history));
         let jobs = load_real_jobs(&dir);
         let candidate_files = scan_candidate_videos(&dir);
-        let line_audio_cache = if project_loaded {
-            build_line_audio_cache(&dir, &project)
-        } else {
-            BTreeMap::new()
-        };
-        let prefilter_cache = if project_loaded {
-            run_line_prefilter_cache(&dir, &project)
-        } else {
-            BTreeMap::new()
-        };
-        let bgm_prefilter_cache = if project_loaded {
-            run_bgm_prefilter_cache_bounded(&dir, &project, 8 * 1024 * 1024)
-        } else {
-            BTreeMap::new()
-        };
+        let large_ws = project_loaded
+            && estimate_workspace_media_bytes(&dir, &project)
+                > LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES;
+        let (line_audio_cache, prefilter_cache, bgm_prefilter_cache) =
+            if project_loaded && !large_ws {
+                (
+                    build_line_audio_cache(&dir, &project),
+                    run_line_prefilter_cache(&dir, &project),
+                    run_bgm_prefilter_cache_bounded(&dir, &project, 8 * 1024 * 1024),
+                )
+            } else {
+                (BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
+            };
 
         let fps_u32 = project.chapter.fps.max(1);
         let fps = fps_u32 as f64;
@@ -354,9 +353,9 @@ impl WorkbenchState {
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
         if state.project_loaded {
-            state.refresh_change_impact();
+            if large_ws { state.refresh_change_impact_fast(); } else { state.refresh_change_impact(); }
             let restored_frame = state.history.playhead_frame;
-            state.sync_shot_context(Some(restored_frame));
+            state.sync_shot_context_inner(Some(restored_frame), !large_ws);
             state.refresh_selected_sheet_views();
             state.refresh_blocking_eval();
             state.refresh_remarks_from_disk();
@@ -686,6 +685,14 @@ impl WorkbenchState {
 
     /// Synchronize repair bounds, compare take, playhead, proxy window, and audio player.
     pub(crate) fn sync_shot_context(&mut self, preserve_frame: Option<u32>) {
+        self.sync_shot_context_inner(preserve_frame, true);
+    }
+
+    pub(crate) fn sync_shot_context_inner(
+        &mut self,
+        preserve_frame: Option<u32>,
+        prepare_audio: bool,
+    ) {
         self.playing = false;
         self.audio_player.pause();
         self.clear_seam_loop();
@@ -753,7 +760,11 @@ impl WorkbenchState {
         });
 
         self.ensure_proxy_frame_sync(self.playhead_frame);
-        self.refresh_shot_audio_player();
+        if prepare_audio {
+            self.refresh_shot_audio_player();
+        } else {
+            self.audio_player.stop();
+        }
         self.refresh_blocking_eval();
         self.refresh_selected_shot_first_frames();
         self.refresh_review_fallback_first_frame();

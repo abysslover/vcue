@@ -13,9 +13,11 @@ use vcue_gui_primitives::{
     pixels::{color_from_argb, hline, rect, rect_border},
     ACCENT_BLUE, BORDER, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
-use vcue_model::ScriptEntry;
+use vcue_model::{effective_part_label, effective_shot_part_label, ScriptEntry};
 
 const SCRIPT_BG: u32 = 0xFF1B_1E25;
+const PART_CYAN: u32 = 0xFF38_BDF8;
+const PART_BG: u32 = 0xFF17_2538;
 const ACT_GOLD: u32 = 0xFFFF_D166;
 const GOD_GOLD: u32 = 0xFFFF_E2A3;
 const CHAR_BLUE: u32 = 0xFFA8_D8FF;
@@ -205,12 +207,82 @@ pub(crate) fn paint_v0_script_panel(
     let text_w = (bounds[2] - pad - text_x).max(100.0);
 
     let mut y = list_top + 4.0;
+    let mut last_part: Option<String> = None;
     let mut last_act: Option<&str> = None;
     let mut last_verse: Option<&str> = None;
 
     for entry in script.iter().skip(start) {
         if y + 20.0 > list_bottom {
             break;
+        }
+
+        // Part (`부`) banner above Act headers whenever effective Part changes
+        let resolved_part = effective_part_label(
+            entry.part_label.as_deref(),
+            entry.act_label.as_deref(),
+        )
+        .or_else(|| {
+            entry
+                .shot_id
+                .as_deref()
+                .and_then(|sid| state.project.shot(sid))
+                .and_then(effective_shot_part_label)
+        });
+        if let Some(part_lbl) = resolved_part {
+            if last_part.as_deref() != Some(part_lbl.as_str()) {
+                last_part = Some(part_lbl.clone());
+                last_act = None;
+                last_verse = None;
+                let part_h = 24.0;
+                if y + part_h > list_bottom {
+                    break;
+                }
+                rect(
+                    buf,
+                    width,
+                    height,
+                    (bounds[0] + 6.0) as i32,
+                    y as i32,
+                    (w - 12).max(10),
+                    part_h as i32,
+                    PART_BG,
+                );
+                rect(
+                    buf,
+                    width,
+                    height,
+                    (bounds[0] + 6.0) as i32,
+                    y as i32,
+                    4,
+                    part_h as i32,
+                    PART_CYAN,
+                );
+                let part_banner = format!("=== {part_lbl} ===");
+                controls.text_styled(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    hx + 4.0,
+                    y + 4.0,
+                    (bounds[2] - pad) as i32,
+                    &part_banner,
+                    true,
+                    90,
+                    color_from_argb(PART_CYAN),
+                );
+                hline(
+                    buf,
+                    width,
+                    height,
+                    (bounds[0] + 8.0) as i32,
+                    (y + part_h - 1.0) as i32,
+                    (w - 16).max(0),
+                    0xFF28_4263,
+                );
+                y += part_h + 4.0;
+            }
         }
 
         // Act header when act_label changes (or on first visible row)

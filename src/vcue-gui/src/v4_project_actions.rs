@@ -202,9 +202,10 @@ impl WorkbenchState {
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.jobs = load_real_jobs(&dir);
         self.candidate_files = scan_candidate_videos(&dir);
-        self.line_audio_cache = if project_loaded { build_line_audio_cache(&dir, &self.project) } else { BTreeMap::new() };
-        self.prefilter_cache = if project_loaded { run_line_prefilter_cache(&dir, &self.project) } else { BTreeMap::new() };
-        self.bgm_prefilter_cache = if project_loaded { run_bgm_prefilter_cache(&dir, &self.project) } else { BTreeMap::new() };
+        let large_ws = project_loaded && self.is_large_media_workspace();
+        self.line_audio_cache = if project_loaded && !large_ws { build_line_audio_cache(&dir, &self.project) } else { BTreeMap::new() };
+        self.prefilter_cache = if project_loaded && !large_ws { run_line_prefilter_cache(&dir, &self.project) } else { BTreeMap::new() };
+        self.bgm_prefilter_cache = if project_loaded && !large_ws { run_bgm_prefilter_cache(&dir, &self.project) } else { BTreeMap::new() };
 
         let fps_u32 = self.project.chapter.fps.max(1);
         self.sync_clock = AudioSyncClock::new(fps_u32 as f64, 48_000)
@@ -239,9 +240,9 @@ impl WorkbenchState {
             let path_s = dir.display().to_string();
             self.status_line = self.i18n.tf("status.project_opened", &[("path", &path_s)]);
             self.active_tab = WorkbenchTab::Main;
-            self.refresh_change_impact();
+            if large_ws { self.refresh_change_impact_fast(); } else { self.refresh_change_impact(); }
             let restored = self.history.playhead_frame;
-            self.sync_shot_context(Some(restored));
+            self.sync_shot_context_inner(Some(restored), !large_ws);
             self.refresh_selected_sheet_views();
             self.reset_bgm_and_remarks_for_workspace();
             self.ensure_v0_waveform_cached();

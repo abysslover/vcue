@@ -644,6 +644,7 @@ impl WebStudioState {
             "pose_presets": pose_presets_catalog(),
             "blocking_evals": evaluate_all_shots_blocking(&self.project),
             "project": self.project,
+            "chapter_part_labels": self.project.chapter_part_labels(),
             "computed_spans": computed_spans_json,
             "total_frames": self.project.total_frames(),
             "undo_count": self.history.undo_stack.len(),

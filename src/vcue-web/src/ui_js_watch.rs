@@ -35,6 +35,20 @@ pub const JS_WATCH: &str = r#####"(function () {
     ver: { projectMtimeMs: null, remarksMtimeMs: null, projectRev: null, remarksRev: null }
   };
 
+  function formatPartAct(sh) {
+    if (!sh) return "";
+    const p = (sh.part_label || "").trim();
+    const a = (sh.act_label || "").trim();
+    if (p && a) {
+      if (a.toLowerCase().startsWith(p.toLowerCase())) {
+        const rest = a.slice(p.length).replace(/^[\s:\-|]+/, "").trim();
+        return rest ? (p + " | " + rest) : p;
+      }
+      return p + " | " + a;
+    }
+    return p || a;
+  }
+
   function fpsVal() { return Math.max(1, (W.watch && W.watch.fps) || (S.data && S.data.project && S.data.project.chapter && S.data.project.chapter.fps) || 24); }
   function watchShots() { return (W.watch && W.watch.shots_watch) || []; }
   function totalFrames() {
@@ -173,9 +187,10 @@ pub const JS_WATCH: &str = r#####"(function () {
       if (tierEl) tierEl.innerHTML = '<span class="watch-tier-badge blk">' + esc(t("v0.viewport.blocking_badge", "BLOCKING LAYOUT")) + "</span>";
     } else {
       const sub = subtitleAtFrame(sh, W.localFrame);
+      const partAct = formatPartAct(sh);
       mediaHost.innerHTML =
         '<div class="watch-slate">' +
-          (sh.act_label ? '<div class="watch-slate-act">' + esc(sh.act_label) + "</div>" : "") +
+          (partAct ? '<div class="watch-slate-act">' + esc(partAct) + "</div>" : "") +
           '<div class="watch-slate-id">' + esc(sh.id) + "</div>" +
           '<div class="watch-slate-title">' + esc(sh.direction || sh.title || "") + "</div>" +
           (sub ? '<div class="section-sub" style="max-width:85%;color:#94a3b8">' + esc(sub) + "</div>" : "") +
@@ -297,7 +312,10 @@ pub const JS_WATCH: &str = r#####"(function () {
     const dur = sh ? Math.max(1, sh.duration_frames || 1) : 1;
 
     const hud = document.getElementById("watch-hud-badge");
-    if (hud && sh) hud.textContent = (sh.act_label ? sh.act_label + " | " : "") + sh.id + " | " + W.localFrame + "/" + dur + " (g" + gf + ")";
+    if (hud && sh) {
+      const pa = formatPartAct(sh);
+      hud.textContent = (pa ? pa + " | " : "") + sh.id + " | " + W.localFrame + "/" + dur + " (g" + gf + ")";
+    }
     const subWrap = document.getElementById("watch-subtitle");
     if (subWrap && sh) {
       const txt = subtitleAtFrame(sh, W.localFrame);
@@ -354,7 +372,7 @@ pub const JS_WATCH: &str = r#####"(function () {
           '<div id="watch-viewport" class="watch-viewport" data-act="watch-toggle-play">' +
             '<div id="watch-media-host" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"></div>' +
             '<div class="watch-hud-top">' +
-              '<span id="watch-hud-badge" class="watch-hud-badge">' + esc(sh ? ((sh.act_label ? sh.act_label + " | " : "") + sh.id + " | " + W.localFrame + "/" + dur + " (g" + gf + ")") : "No shots") + "</span>" +
+              '<span id="watch-hud-badge" class="watch-hud-badge">' + esc(sh ? ((formatPartAct(sh) ? formatPartAct(sh) + " | " : "") + sh.id + " | " + W.localFrame + "/" + dur + " (g" + gf + ")") : "No shots") + "</span>" +
               '<span id="watch-tier-badge"></span>' +
             "</div>" +
             '<div id="watch-subtitle" class="watch-subtitle"></div>' +

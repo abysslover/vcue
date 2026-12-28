@@ -271,7 +271,7 @@ impl WorkbenchState {
                     self.refresh_v0_blocking_fallback();
                 } else if matches!(self.active_tab, WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export) {
                     self.refresh_change_impact();
-                    if self.active_tab == WorkbenchTab::Sound { self.ensure_bgm_prefilter_loaded(); }
+                    if matches!(self.active_tab, WorkbenchTab::Sound | WorkbenchTab::Export) { self.ensure_audio_caches_loaded(); }
                 }
                 let tab_lbl = self.i18n.t(self.active_tab.label_key()).to_string();
                 self.status_line = self.i18n.tf("status.tab_switched", &[("tab", &tab_lbl)]);
@@ -490,6 +490,9 @@ impl WorkbenchState {
         self.review.review_frame_accum = 0.0;
         self.sync_clock.seek_frame(self.playhead_frame as u64);
         if self.playing {
+            if !self.audio_player.has_loaded_audio() && !self.is_demo {
+                self.refresh_shot_audio_player();
+            }
             match self.seam_loop {
                 SeamLoopMode::Before { start, end } | SeamLoopMode::After { start, end } => {
                     let _ = self

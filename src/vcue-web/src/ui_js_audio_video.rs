@@ -476,10 +476,18 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       { ok: unassigned.length === 0 && violations.length === 0, label: (unassigned.length === 0 && violations.length === 0) ? "Dialogue assignments & timings valid" : ("Unassigned lines: " + unassigned.length + " | Timing warnings: " + violations.length) }
     ];
 
+    const parts = d.chapter_part_labels || [];
+    const curPart = parts.includes(S.exportPart) ? S.exportPart : "";
+    const partSelectHtml = parts.length > 0
+      ? '<select class="btn" data-change="export-part-select" aria-label="Export Part">' +
+          '<option value=""' + (curPart === "" ? " selected" : "") + ">" + esc(t("export.part_all", "All Chapter")) + "</option>" +
+          parts.map((p) => '<option value="' + esc(p) + '"' + (curPart === p ? " selected" : "") + ">" + esc(p) + "</option>").join("") +
+        "</select>"
+      : "";
     return '<div class="card row-between" style="margin-bottom:14px">' +
       '<div><h2 class="section-title">' + esc(tf("export.title", { shots: shots.length, frames: d.total_frames || 0, tc: fmtTimecode(d.total_frames || 0, fps) })) + "</h2>" +
       '<div class="section-sub">' + esc(tf("export.resolution", { w: ch.width || 1280, h: ch.height || 720, fps: fps })) + "</div></div>" +
-      '<div class="row">' +
+      '<div class="row">' + partSelectHtml +
         '<button class="btn" data-act="export-draft" ' + (shots.length === 0 ? "disabled" : "") + ">" + esc(t("export.draft_preview", "Export Draft Preview")) + "</button>" +
         '<button class="btn btn-primary" data-act="export-final" ' + (shots.length === 0 ? "disabled" : "") + ">" + esc(t("export.final_master", "Export Final Master")) + "</button>" +
       "</div>" +
@@ -689,35 +697,25 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
     if (act === "repair-ack-warn") {
       if (!S.repair.selectedRepairId || !S.repair.selectedCandidateId) return true;
-      await apiPost("/api/repair/ack-warning", {
-        repair_id: S.repair.selectedRepairId,
-        take_id: S.repair.selectedCandidateId
-      });
+      await apiPost("/api/repair/ack-warning", { repair_id: S.repair.selectedRepairId, take_id: S.repair.selectedCandidateId });
       return true;
     }
     if (act === "repair-adopt") {
       if (!S.repair.selectedRepairId || !S.repair.selectedCandidateId) return true;
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      const res = await apiPost("/api/repair/adopt", {
-        shot_idx: idx,
-        repair_id: S.repair.selectedRepairId,
-        take_id: S.repair.selectedCandidateId
-      });
+      const res = await apiPost("/api/repair/adopt", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10), repair_id: S.repair.selectedRepairId, take_id: S.repair.selectedCandidateId });
       if (res) { S.repair.previewCandidate = false; render(); }
       return true;
     }
-    if (act === "export-final") {
-      await apiPost("/api/export/final", {});
-      return true;
-    }
-    if (act === "export-draft") {
-      await apiPost("/api/export/draft", {});
+    if (act === "export-final" || act === "export-draft") {
+      const payload = S.exportPart ? { part: S.exportPart } : {};
+      await apiPost(act === "export-final" ? "/api/export/final" : "/api/export/draft", payload);
       return true;
     }
     return false;
   }
 
   async function handleAudioVideoChange(act, el) {
+    if (act === "export-part-select") { S.exportPart = el.value || ""; return true; }
     if (act === "line-assign-shot") {
       const lineIdx = parseInt(el.dataset.lineIdx || "0", 10);
       const oldShot = parseInt(el.dataset.oldShot || "-1", 10);

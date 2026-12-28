@@ -6,8 +6,8 @@ use crate::state::{resolve_workspace_path, WebStudioState};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use vcue_core::{
-    apply_bgm_plan_to_project, import_chapter_bgm_candidate, select_chapter_bgm_candidate,
-    BgmPlanFile,
+    apply_bgm_plan_to_project, import_chapter_bgm_candidate, rename_chapter_bgm_candidate,
+    select_chapter_bgm_candidate, BgmPlanFile,
 };
 
 pub fn try_route(
@@ -21,6 +21,9 @@ pub fn try_route(
     match req.path.as_str() {
         "/api/audio/bgm-candidate/import" => Some(handle_bgm_candidate_import(req, state)),
         "/api/audio/bgm-candidate/select" => Some(handle_bgm_candidate_select(req, state)),
+        "/api/audio/bgm-candidates/rename" | "/api/audio/bgm-candidate/rename" => {
+            Some(handle_bgm_candidate_rename(req, state))
+        }
         "/api/audio/bgm-regions/set" => Some(handle_bgm_regions_set(req, state)),
         _ => None,
     }
@@ -164,6 +167,56 @@ fn handle_bgm_candidate_select(
     let msg = format!("Selected Chapter BGM candidate '{candidate_id}'");
     st.status_message = msg.clone();
     HttpResponse::ok_json(&st.ok_response_json(msg))
+}
+
+fn handle_bgm_candidate_rename(
+    req: &HttpRequest,
+    state: &Arc<Mutex<WebStudioState>>,
+) -> HttpResponse {
+    let body = match req.json_body() {
+        Ok(b) => b,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    let candidate_id = match req_str(&body, &["candidate_id", "id"]) {
+        Ok(s) => s.to_string(),
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    let new_label = match req_str(&body, &["label", "new_label"]) {
+        Ok(s) => s.to_string(),
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+
+    let mut st = lock_state(state);
+    if !st.project_loaded {
+        return HttpResponse::bad_request("no loaded project");
+    }
+
+    let clean_label = {
+        let WebStudioState {
+            ref mut project,
+            ref mut history,
+            ..
+        } = *st;
+        match rename_chapter_bgm_candidate(project, history, &candidate_id, &new_label) {
+            Ok(lbl) => lbl,
+            Err(e) => return HttpResponse::bad_request(e),
+        }
+    };
+
+    if let Err(e) = st.persist_workspace() {
+        return HttpResponse::bad_request(e);
+    }
+    st.sync_disk_markers(true);
+    st.refresh_derived();
+    let msg = format!("Renamed Chapter BGM candidate '{candidate_id}' to '{clean_label}'");
+    st.status_message = msg.clone();
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "message": msg,
+        "candidate_id": candidate_id,
+        "label": clean_label,
+        "state": st.to_state_json(),
+    }))
 }
 
 fn handle_bgm_regions_set(

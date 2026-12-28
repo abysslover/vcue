@@ -32,6 +32,8 @@ const WAVE_BG: u32 = 0xFF1B_1E25;
 const GOD_SILENCE_BG: u32 = 0xFF34_3A46;
 const VOICE_GOLD: u32 = 0xFFE6_C35C;
 const REMARK_PIN_RED: u32 = 0xFFFF_6B6B;
+const PART_TICK_VIOLET: u32 = 0xFFA7_8BFA;
+const PART_TAG_BG: u32 = 0xFF28_1F42;
 const ACT_TICK_WHITE: u32 = 0xFFE9_EAEE;
 const RANGE_FILL_CYAN: u32 = 0x5538_BDF8;
 const RANGE_EDGE_CYAN: u32 = 0xFF38_BDF8;
@@ -148,6 +150,8 @@ pub(crate) fn paint_v0_waveform_panel(
     }
 
     // 5. White vertical Act border ticks with short labels (`1막`, `2막`, ...)
+    let has_parts = !wf.part_borders.is_empty();
+    let act_lbl_y = if has_parts { wr[1] + 15.0 } else { wr[1] + 3.0 };
     for (frac, act_lbl) in &wf.act_borders {
         let ax = x_for_frac(*frac) as i32;
         vline(buf, width, height, ax, wy0 + 1, wh - 2, ACT_TICK_WHITE);
@@ -159,12 +163,34 @@ pub(crate) fn paint_v0_waveform_panel(
             width,
             height,
             (ax + 4) as f32,
-            wr[1] + 3.0,
+            act_lbl_y,
             (wr[2] - 4.0) as i32,
             &short,
             true,
             74,
             color_from_argb(ACT_TICK_WHITE),
+        );
+    }
+
+    // 5.25 Taller crisp violet/cyan Part (`부`) border ticks & labels (`1부`, `2부`)
+    for (frac, part_lbl) in &wf.part_borders {
+        let px = x_for_frac(*frac) as i32;
+        rect(buf, width, height, px, wy0, 2, wh, PART_TICK_VIOLET);
+        let tag_w = (controls.width(fs, part_lbl) * 0.78 + 8.0).clamp(24.0, 64.0) as i32;
+        rect(buf, width, height, px + 2, wy0 + 1, tag_w, 13, PART_TAG_BG);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            (px + 5) as f32,
+            wr[1] + 1.0,
+            (wr[2] - 4.0) as i32,
+            part_lbl,
+            true,
+            74,
+            color_from_argb(PART_TICK_VIOLET),
         );
     }
 
