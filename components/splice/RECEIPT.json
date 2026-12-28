@@ -1,23 +1,23 @@
 {
   "component": "vcue-splice",
-  "content_hash": "1b3034d84990863b43e56b6d14449de78f6aeeecd6cd7d0616f9cd57984fb826",
+  "content_hash": "4b7ba3182a111919d2fda5edd3b31b248a3b49df3bb894f848d57daa5dda9c66",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 25
     },
-    "peak_mib": 78.6,
-    "wall_s": 14.23
+    "peak_mib": 76.2,
+    "wall_s": 22.69
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-grid",
-        "surface_hash": "f4054c11c10fd70a1e4467afa9538ed8c1e5bde2cece4d8d52e27246fbbd6916"
+        "surface_hash": "757e0a0dc435f06fddbc63b06445a45b90a73ba51087579239fcb13724f4e3f6"
       },
       {
         "name": "vcue-model",
-        "surface_hash": "8a22ed9e1e88a9c44beac330eee83c7452ae0b2b32f3c0d0b5a34f72bf086d61"
+        "surface_hash": "7e5cbcedefa8b57cf5bc2f595fbeeb575b82ccef0c11f247224774bfe566c3c1"
       }
     ],
     "files": [
@@ -116,7 +116,7 @@
     "passed": 24
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "016217d0e92f10ae49ddc57383d16707b7ae20ae512aed59767ea3cabcfa02c5",
+  "surface_hash": "f4ae3b42b34534b13b7eb75b06c252d6cd9677c8e8a15215e6cbaa23bd5b4f11",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

@@ -1,13 +1,13 @@
 {
   "component": "vcue-model",
-  "content_hash": "8cbaa2989d30580b0abf075f3684b99975c65eba2bf62e5bfbe8f4f25d8ef9d9",
+  "content_hash": "a8b2573a0e77ebe91f37976407e3c1db521fded325a0c8c258a94905b12013d0",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 5.3,
-    "wall_s": 0.21
+    "peak_mib": 5.6,
+    "wall_s": 0.39
   },
   "inputs": {
     "dependencies": [],
@@ -34,7 +34,7 @@
       ],
       [
         "src/lib.rs",
-        "5a7440e5f4ed4367388df7793ee206062b2f1877d08e9e34ffe93d616f2f81b2"
+        "c97b2cd4b85f17d9a3b9f61be235b2250cfeed6e7f91ecff1862c05ae9f63242"
       ],
       [
         "src/story.rs",
@@ -66,7 +66,7 @@
       ],
       [
         "src/v4_remarks.rs",
-        "b7629529ad98ad7af5d3a01c2df4fb373c89e4ed8c8e26ab137e6ffa08573b88"
+        "feb7435ad42b777431c94405c3a81bc8f076c92281c147c73f61199679d16533"
       ],
       [
         "src/v4_tiers.rs",
@@ -107,7 +107,7 @@
     "passed": 28
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "8a22ed9e1e88a9c44beac330eee83c7452ae0b2b32f3c0d0b5a34f72bf086d61",
+  "surface_hash": "7e5cbcedefa8b57cf5bc2f595fbeeb575b82ccef0c11f247224774bfe566c3c1",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
