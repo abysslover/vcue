@@ -1,19 +1,19 @@
 {
   "component": "vcue-job",
-  "content_hash": "cac5b59acf97a06214e6bcd78e262da8f567e754ddeae0cebf11c6783a0554c9",
+  "content_hash": "cb755849e1d276fbf4c07f11459dafe84df80100427221dd795a1a9d639f9931",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 3.9,
-    "wall_s": 0.49
+    "peak_mib": 3.8,
+    "wall_s": 0.37
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "5fd1a0e6bb496b8095f4b7aff7ee4b69095221399aa2a3b83fb94b20583a5900"
+        "surface_hash": "9135dea929985b173d7b489669c4e032a01df05d289bc16b61b8adbb4e025561"
       }
     ],
     "files": [
@@ -47,7 +47,7 @@
       ],
       [
         "src/model_dispatch.rs",
-        "6804b531b2b29bd972876ed08a9df86d83f0cb9036f78d3017b72712bbdb8209"
+        "650206d9a3cefca7fe380aa7c8bb011bc76da8b0929069f649e0a2a01ebca2f7"
       ],
       [
         "src/models.rs",
@@ -55,7 +55,7 @@
       ],
       [
         "src/queue.rs",
-        "23f4eff353b9ebd425dece73539b85c1eb378a8aa28e2ac2dffd02d0bbfc77ad"
+        "05f5eb6201702d2eb193dd3105d38c2a3470f464afea24cabdf372a52687f7e1"
       ],
       [
         "src/store.rs",
@@ -71,15 +71,15 @@
       ],
       [
         "tests/contract.rs",
-        "9ff262df96fa5262d48655d4787b671f622c771abd1a0cd9d75c2e03b8389dc8"
+        "945fa25bf0d7fd84cdaeed32b079db66cc41a1eba84962a32fe78d8be60b1bea"
       ],
       [
         "tests/e2e_cluster_queue.rs",
-        "831cd8a9262ae9c8c44cfc3bc0cbe2a2b992a4ff09f28ba5b0776f3f59126108"
+        "e6d318e3ae53341f0c63e6991cd9e87db46b95b3db6b2931cc9aab0c18e5cb42"
       ],
       [
         "tests/tiers_and_models.rs",
-        "1a21aa2bc19a3d46b1a47247626ffa4c008fe399e8e7612afea61b828708ce9b"
+        "eebc00030dc46df532ad9069b22e5dc9b36d35b0bc8dbe4694ddf3aaf4dea579"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -92,7 +92,7 @@
     "passed": 13
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "3713479059e44e4c7f148449b5b7be581fc1903c92ff25ed5b95347843a5b2bb",
+  "surface_hash": "318f942f541abc305d4df24185afc96044730d02c3db9ae634b1d15eb9582e90",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

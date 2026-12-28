@@ -21,7 +21,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
-use vcue_model::{is_reserved_gpu_key, is_reserved_gpu_target, GpuRole};
+use vcue_model::{is_default_reserved_gpu, validate_live_gpu_target, GpuRole, DEFAULT_RESERVED_GPU_KEY};
 
 pub const DEFAULT_MAX_TRIES: u32 = 2;
 const FORBIDDEN_LOCAL_COMFYUI_PORT: u16 = 18191;
@@ -302,12 +302,16 @@ impl JobManager {
                 self.endpoint.url
             )));
         }
-        if is_reserved_gpu_key(&self.endpoint.gpu_key)
-            || is_reserved_gpu_target(&self.endpoint.node_id, self.endpoint.gpu_index)
-            || self.endpoint.role == GpuRole::ReservedLlm
+        if self.endpoint.role == GpuRole::ReservedLlm
+            || is_default_reserved_gpu(&self.endpoint.node_id, self.endpoint.gpu_index)
+            || self
+                .endpoint
+                .gpu_key
+                .trim()
+                .eq_ignore_ascii_case(DEFAULT_RESERVED_GPU_KEY)
         {
             return Err(JobError::ServerRefused(format!(
-                "forbidden reserved GPU endpoint '{}' (reserved-llm:gpu7 / VCUE_RESERVED_GPUS unconditionally blocked)",
+                "forbidden reserved GPU endpoint '{}' (reserved-llm:gpu7 / ReservedLlm unconditionally blocked)",
                 self.endpoint.gpu_key
             )));
         }
@@ -332,6 +336,13 @@ impl JobManager {
                 )));
             }
         }
+        validate_live_gpu_target(
+            &self.endpoint.node_id,
+            self.endpoint.gpu_index,
+            &self.endpoint.gpu_key,
+            self.endpoint.role,
+        )
+        .map_err(JobError::ServerRefused)?;
         Ok(())
     }
 

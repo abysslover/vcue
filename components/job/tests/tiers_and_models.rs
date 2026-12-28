@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use vcue_job::*;
 use vcue_model::*;
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+static POLICY_LOCK: Mutex<()> = Mutex::new(());
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let base = std::env::var("TMPDIR")
@@ -448,7 +450,32 @@ fn comfy_payload_builder_is_deterministic_and_gpu_ticket_enforces_safety_guards(
     .expect_err("must refuse allow=false slot");
     assert!(matches!(err_gpu2, JobError::ServerRefused(_)));
 
-    // 5) With allow_live_gpu=true on an allowed slot, ticket is ReadyForLiveSubmit (no network IO)
+    // 5) Without local reserved GPU policy, live ticket MUST fail-closed; with policy, ReadyForLiveSubmit
+    let _policy_guard = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_res = std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS);
+    let prev_pol = std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH);
+    let tmp_pol = temp_dir("ticket_policy");
+    std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS);
+    std::env::set_var(
+        vcue_model::ENV_VCUE_GPU_POLICY_PATH,
+        tmp_pol.join("none.json"),
+    );
+    let err_fc = prepare_gpu_job_ticket(
+        &catalog,
+        &dispatcher,
+        ModelStage::TtsVoice,
+        QualityTier::Standard,
+        &req,
+        None,
+        None,
+        true,
+    )
+    .expect_err("unconfigured policy must fail-closed on live ticket");
+    assert!(matches!(err_fc, JobError::ServerRefused(ref m) if m.contains("fail-closed")));
+
+    let policy_file = tmp_pol.join("gpu_policy.json");
+    fs::write(&policy_file, r#"{"reserved_gpus":["private-llm:gpu7"]}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &policy_file);
     let ready_ticket = prepare_gpu_job_ticket(
         &catalog,
         &dispatcher,
@@ -463,6 +490,15 @@ fn comfy_payload_builder_is_deterministic_and_gpu_ticket_enforces_safety_guards(
     assert_eq!(ready_ticket.mode, GpuTicketMode::ReadyForLiveSubmit);
     assert!(ready_ticket.live_submission_allowed);
     assert_eq!(ready_ticket.target_endpoint.gpu_key, "reserved-llm:gpu0");
+    match prev_res {
+        Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
+        None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
+    }
+    match prev_pol {
+        Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
+        None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+    }
+    let _ = fs::remove_dir_all(&tmp_pol);
 }
 
 #[test]

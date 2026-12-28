@@ -1,19 +1,19 @@
 {
   "component": "vcue-audio",
-  "content_hash": "0220a07fb829826aecdd035815ad91549bf3acfc9573bfc0c3d4877e99757e07",
+  "content_hash": "1a7b4c3a931509c161da530b67f2eb24759266f3e8ee7d9c2eb628f246bbb1e9",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 18.6,
-    "wall_s": 3.13
+    "peak_mib": 17.6,
+    "wall_s": 2.48
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "5fd1a0e6bb496b8095f4b7aff7ee4b69095221399aa2a3b83fb94b20583a5900"
+        "surface_hash": "9135dea929985b173d7b489669c4e032a01df05d289bc16b61b8adbb4e025561"
       }
     ],
     "files": [
@@ -84,7 +84,7 @@
     "passed": 16
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "ad4555627ce239deb99172ff531260527299a7fe167278bdcfef4a9cf3c67fe1",
+  "surface_hash": "d2bb82b86a5c099cc5860d35d751198548dcf149fdc9dc1477d955017d9defd3",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

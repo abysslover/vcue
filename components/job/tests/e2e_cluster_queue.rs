@@ -16,6 +16,13 @@ use vcue_job::{
 use vcue_model::{ComputeClusterConfig, ComputeNode, GpuRole, GpuSlot, SCHEMA_CLUSTER};
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+static POLICY_LOCK: Mutex<()> = Mutex::new(());
+
+fn with_test_gpu_policy() -> std::sync::MutexGuard<'static, ()> {
+    let g = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, "reserved-llm:gpu7");
+    g
+}
 
 fn e2e_scratch_dir(prefix: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR")
@@ -443,6 +450,7 @@ fn verify_job_lifecycle(
 
 #[test]
 fn e2e_cluster_routing_guards_queue_lifecycle_and_crash_recovery() {
+    let _policy_guard = with_test_gpu_policy();
     // Ephemeral loopback mock ComfyUI servers (NEVER 127.0.0.1:18191!)
     let mock_audio_gpu0 = MockComfyNode::start(256, 256, 10);
     let mock_video_gpu1 = MockComfyNode::start(512, 288, 20);
@@ -624,6 +632,7 @@ fn e2e_cluster_routing_guards_queue_lifecycle_and_crash_recovery() {
 
 #[test]
 fn shared_workspace_gpu_filter_isolates_submit_collect_and_cancel_job() {
+    let _policy_guard = with_test_gpu_policy();
     let mock_audio_gpu0 = MockComfyNode::start(256, 256, 41);
     let mock_video_gpu1 = MockComfyNode::start(512, 288, 42);
     let sentinel_local = MockComfyNode::start(64, 64, 90);

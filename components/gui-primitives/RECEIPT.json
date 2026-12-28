@@ -6,8 +6,8 @@
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 15.3,
-    "wall_s": 0.59
+    "peak_mib": 14.0,
+    "wall_s": 0.34
   },
   "inputs": {
     "dependencies": [],

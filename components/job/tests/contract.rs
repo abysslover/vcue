@@ -12,6 +12,47 @@ use vcue_job::*;
 use vcue_model::{ComputeClusterConfig, ComputeNode, GpuRole, GpuSlot, SCHEMA_CLUSTER};
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+static POLICY_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct PolicyEnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev_reserved: Option<std::ffi::OsString>,
+    prev_policy: Option<std::ffi::OsString>,
+}
+
+impl PolicyEnvGuard {
+    fn set(reserved: Option<&str>, policy_path: Option<&std::path::Path>) -> Self {
+        let lock = POLICY_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_reserved = std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS);
+        let prev_policy = std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH);
+        match reserved {
+            Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
+            None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
+        }
+        match policy_path {
+            Some(p) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, p),
+            None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+        }
+        Self {
+            _lock: lock,
+            prev_reserved,
+            prev_policy,
+        }
+    }
+}
+
+impl Drop for PolicyEnvGuard {
+    fn drop(&mut self) {
+        match &self.prev_reserved {
+            Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
+            None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
+        }
+        match &self.prev_policy {
+            Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
+            None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+        }
+    }
+}
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let base = std::env::var("TMPDIR")
@@ -344,6 +385,7 @@ impl CrashHook for OnceHook {
 
 #[test]
 fn job_queue_crash_resume_concurrency_restart_and_max_tries() {
+    let _policy = PolicyEnvGuard::set(Some("reserved-llm:gpu7"), None);
     let dir = temp_dir("resilience");
     let mock = MockComfy::start();
     let good_mp4 = build_mp4(672, 384, 56, 1);
@@ -592,18 +634,39 @@ fn discover_available_gpus_filters_disallowed_and_ahn_gpu7() {
 
 #[test]
 fn vcue_reserved_gpus_env_blocks_custom_host_in_dispatcher_and_job_manager() {
-    struct EnvRestore(Option<std::ffi::OsString>);
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
-                None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
-            }
-        }
+    let ws = temp_dir("policy_fail_closed");
+    let missing = ws.join("missing_policy.json");
+
+    // 0. Fail-closed: when both VCUE_RESERVED_GPUS and local policy file are unset, live submit is refused!
+    {
+        let _guard = PolicyEnvGuard::set(None, Some(&missing));
+        let ep_ok = ResolvedEndpoint {
+            node_id: "local_a6000".to_string(),
+            gpu_index: 0,
+            gpu_key: "local_a6000:gpu0".to_string(),
+            role: GpuRole::General,
+            url: "http://127.0.0.1:19109".to_string(),
+            via: "direct".to_string(),
+        };
+        let mgr_fc = JobManager::new(&ws, ep_ok).unwrap().with_allow_live_gpu(true);
+        let req = JobRequest::new(
+            JobWant {
+                kind: "still".to_string(),
+                segment_id: "seg_fc".to_string(),
+                size: [512, 288],
+                frames: 1,
+                mode: "keyframe".to_string(),
+                seed: 1,
+            },
+            json!({"node": "fail_closed_test"}),
+        );
+        let err = mgr_fc
+            .submit_all(&[req])
+            .expect_err("unconfigured policy must fail-closed");
+        assert!(matches!(err, JobError::ServerRefused(ref m) if m.contains("fail-closed")));
     }
 
-    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS));
-    std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, "custom-host:gpu7");
+    let _restore = PolicyEnvGuard::set(Some("custom-host:gpu7"), Some(&missing));
 
     // 1. ClusterDispatcher::new refuses allow=true on env-reserved target
     let bad_cfg = ComputeClusterConfig {

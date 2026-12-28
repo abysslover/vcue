@@ -225,17 +225,77 @@ fn compute_cluster_refuses_reserved_llm_gpu7_and_unknown_fields() {
 
 #[test]
 fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
-    struct EnvRestore(Option<std::ffi::OsString>);
+    struct EnvRestore {
+        reserved: Option<std::ffi::OsString>,
+        policy_path: Option<std::ffi::OsString>,
+    }
     impl Drop for EnvRestore {
         fn drop(&mut self) {
-            match &self.0 {
+            match &self.reserved {
                 Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
                 None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
+            }
+            match &self.policy_path {
+                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
+                None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
             }
         }
     }
 
-    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS));
+    let _restore = EnvRestore {
+        reserved: std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS),
+        policy_path: std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+    };
+    let dir = temp_dir("gpu_policy");
+    let missing_policy = dir.join("missing_policy.json");
+
+    // 1. Fail-closed when BOTH env and local policy file are unset/missing
+    std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS);
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &missing_policy);
+    assert!(
+        vcue_model::validate_reserved_gpu_policy_configured().is_err(),
+        "must fail-closed when neither env nor policy file is configured"
+    );
+    let err_unconf =
+        vcue_model::validate_live_gpu_target("local_a6000", 0, "local_a6000:gpu0", GpuRole::General)
+            .expect_err("must refuse live target when no reserved policy exists");
+    assert!(err_unconf.contains("fail-closed"));
+
+    // 2. Empty policy file also fails closed
+    let empty_policy = dir.join("empty_policy.json");
+    std::fs::write(&empty_policy, r#"{"reserved_gpus":[]}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &empty_policy);
+    assert!(vcue_model::validate_reserved_gpu_policy_configured().is_err());
+
+    // 3. Corrupt policy file fails closed
+    let bad_policy = dir.join("bad_policy.json");
+    std::fs::write(&bad_policy, r#"{"reserved_gpus": "not_an_array"}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &bad_policy);
+    assert!(vcue_model::validate_reserved_gpu_policy_configured().is_err());
+    assert!(vcue_model::is_reserved_gpu_target("any-host", 0));
+
+    // 4. Valid local policy file blocks listed hosts and allows non-reserved targets
+    let good_policy = dir.join("gpu_policy.json");
+    std::fs::write(&good_policy, r#"{"reserved_gpus":["Private-Node:GPU7"]}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &good_policy);
+    assert!(vcue_model::is_reserved_gpu_target("private-node", 7));
+    assert!(vcue_model::is_reserved_gpu_key("PRIVATE-NODE:gpu7"));
+    assert!(vcue_model::validate_live_gpu_target(
+        "private-node",
+        7,
+        "private-node:gpu7",
+        GpuRole::General
+    )
+    .is_err());
+    assert!(vcue_model::validate_live_gpu_target(
+        "local_a6000",
+        0,
+        "local_a6000:gpu0",
+        GpuRole::General
+    )
+    .is_ok());
+
+    // 5. Env var merges with local policy file
     std::env::set_var(
         vcue_model::ENV_VCUE_RESERVED_GPUS,
         "Custom-Host:GPU7, worker-b:gpu3 , ",
@@ -249,6 +309,7 @@ fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
     assert!(vcue_model::is_reserved_gpu_target("custom-host", 7));
     assert!(vcue_model::is_reserved_gpu_target("CUSTOM-HOST", 7));
     assert!(vcue_model::is_reserved_gpu_target("worker-b", 3));
+    assert!(vcue_model::is_reserved_gpu_target("private-node", 7));
     assert!(!vcue_model::is_reserved_gpu_target("custom-host", 1));
     assert!(vcue_model::is_reserved_gpu_key("custom-host:gpu7"));
 
@@ -295,4 +356,5 @@ fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
     }"#;
     let err = serde_json::from_str::<ComputeClusterConfig>(bad_env).unwrap_err();
     assert!(err.to_string().contains("VCUE_RESERVED_GPUS"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

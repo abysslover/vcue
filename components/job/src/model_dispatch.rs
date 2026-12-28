@@ -636,6 +636,15 @@ pub fn prepare_gpu_job_ticket(
             "live GPU submission refused: catalog.allow_live_gpu is false".to_string(),
         ));
     }
+    if require_live || catalog.allow_live_gpu {
+        vcue_model::validate_live_gpu_target(
+            &endpoint.node_id,
+            endpoint.gpu_index,
+            &endpoint.gpu_key,
+            endpoint.role,
+        )
+        .map_err(JobError::ServerRefused)?;
+    }
 
     let payload = ComfyUiPayloadBuilder::build_payload(profile, req)?;
     let payload_bytes = serde_json::to_vec(&payload)?;
