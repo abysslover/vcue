@@ -20,7 +20,8 @@
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
     read_active_live_gpu_job, validate_resume_request_matches, write_active_live_gpu_job,
-    LiveGpuActiveJob, TempFileGuard, WorkspaceLiveLock, WorkspaceMutationLock,
+    LiveGpuActiveJob, ServerJobPresence, TempFileGuard, WorkspaceLiveLock, WorkspaceMutationLock,
+    SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
 };
 use crate::v4_live_gpu_workflow::{
     collect_all_shot_guard_paths, compute_effective_prompt, prepare_and_upload_live_workflow,
@@ -49,8 +50,10 @@ use vcue_model::{
 };
 
 pub use crate::v4_live_gpu_lock::{
-    read_active_live_gpu_job as inspect_active_live_gpu_job, validate_live_media_file,
-    LiveGpuActiveJob as ActiveLiveGpuJob, ProbedLiveMedia, LIVE_GPU_ACTIVE_REL_PATH,
+    discard_active_live_gpu_record, read_active_live_gpu_job as inspect_active_live_gpu_job,
+    validate_live_media_file, LiveGpuActiveJob as ActiveLiveGpuJob, ProbedLiveMedia,
+    LIVE_GPU_ACTIVE_REL_PATH, SUBMISSION_STATE_CONFIRMED as LIVE_GPU_SUBMISSION_CONFIRMED,
+    SUBMISSION_STATE_UNCERTAIN as LIVE_GPU_SUBMISSION_UNCERTAIN,
 };
 pub use crate::v4_live_gpu_workflow::{
     is_load_image_wired_in_workflow, validate_workflow_template_requirement,
@@ -174,6 +177,8 @@ pub struct LiveGpuCancelReport {
     pub had_active_job: bool,
     pub prompt_id: Option<String>,
     pub outcome: Option<LiveCancelOutcome>,
+    #[serde(default)]
+    pub active_record_cleared: bool,
 }
 
 fn parse_tier_str(raw: &str) -> Option<QualityTier> {
@@ -188,6 +193,9 @@ fn parse_tier_str(raw: &str) -> Option<QualityTier> {
 /// Cancels any active live GPU job recorded in `work/live_gpu_active.json` using targeted
 /// `/queue` delete (when pending) or `/interrupt {"prompt_id": ...}` (ONLY when our `prompt_id`
 /// is running), then clears `work/live_gpu_active.json` ONLY when the server confirms removal.
+/// For `"submission_uncertain"` records not yet listed in `/queue`, sends targeted delete +
+/// interrupt and KEEPS `work/live_gpu_active.json` so a late-arriving `POST /prompt` cannot
+/// become orphaned (`h1`).
 pub fn cancel_active_live_gpu_job(
     workspace_dir: &Path,
     approved_endpoint: &str,
@@ -198,17 +206,28 @@ pub fn cancel_active_live_gpu_job(
             had_active_job: false,
             prompt_id: None,
             outcome: None,
+            active_record_cleared: false,
         });
     };
     let effective_approved = resolve_live_gpu_endpoint(approved_endpoint, approved_endpoint)
         .map_err(|e| e.to_string())?;
-    let (outcome, confirmed_gone) = LiveComfyAdapter::cancel_prompt_and_verify_cleared(
-        &active.endpoint,
-        &effective_approved,
-        &active.prompt_id,
-        timeouts,
-    )
-    .map_err(|e| e.to_string())?;
+    let (outcome, confirmed_gone) = if active.is_submission_confirmed() {
+        LiveComfyAdapter::cancel_prompt_and_verify_cleared(
+            &active.endpoint,
+            &effective_approved,
+            &active.prompt_id,
+            timeouts,
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        LiveComfyAdapter::cancel_prompt_after_inflight_post(
+            &active.endpoint,
+            &effective_approved,
+            &active.prompt_id,
+            timeouts,
+        )
+        .map_err(|e| e.to_string())?
+    };
     if confirmed_gone {
         clear_active_live_gpu_job(workspace_dir);
     }
@@ -216,6 +235,7 @@ pub fn cancel_active_live_gpu_job(
         had_active_job: true,
         prompt_id: Some(active.prompt_id),
         outcome: Some(outcome),
+        active_record_cleared: confirmed_gone,
     })
 }
 
@@ -335,27 +355,53 @@ pub fn submit_single_live_gpu_job(
 
     let mut resumed_existing_job = false;
     let mut existing_job_to_resume: Option<LiveGpuActiveJob> = None;
-    if let Some(prev) = read_active_live_gpu_job(workspace_dir)? {
-        let server_knows = check_server_still_knows_job(
+    if let Some(mut prev) = read_active_live_gpu_job(workspace_dir)? {
+        let presence = check_server_still_knows_job(
             &prev,
             &effective_endpoint,
             req.timeouts,
             &cancel,
         )?;
-        if server_knows {
-            validate_resume_request_matches(
-                &prev,
-                &req.shot_id,
-                incoming_tier,
-                &incoming_prompt,
-                incoming_mode_kind,
-                &effective_endpoint,
-            )?;
-            resumed_existing_job = true;
-            existing_job_to_resume = Some(prev);
-        } else {
-            // Confirmed absent from BOTH valid /queue AND valid /history -> safe to clear
-            clear_active_live_gpu_job(workspace_dir);
+        match presence {
+            ServerJobPresence::ConfirmedPresent => {
+                validate_resume_request_matches(
+                    &prev,
+                    &req.shot_id,
+                    incoming_tier,
+                    &incoming_prompt,
+                    incoming_mode_kind,
+                    &effective_endpoint,
+                )?;
+                if prev.is_submission_uncertain() {
+                    prev.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
+                    write_active_live_gpu_job(workspace_dir, &prev)?;
+                }
+                resumed_existing_job = true;
+                existing_job_to_resume = Some(prev);
+            }
+            ServerJobPresence::IndeterminatePresent => {
+                validate_resume_request_matches(
+                    &prev,
+                    &req.shot_id,
+                    incoming_tier,
+                    &incoming_prompt,
+                    incoming_mode_kind,
+                    &effective_endpoint,
+                )?;
+                resumed_existing_job = true;
+                existing_job_to_resume = Some(prev);
+            }
+            ServerJobPresence::ConfirmedAbsent => {
+                if prev.is_submission_uncertain() {
+                    return Err(format!(
+                        "fail-closed: previous live GPU submission '{}' for shot '{}' is in '{}' state and not yet visible in /queue or /history (a delayed POST /prompt may still arrive); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission. Retry collecting the previous job or explicitly discard the record (--discard-active) / 이전 작업 결과를 다시 확인하거나 서버가 유휴 상태임을 확인한 뒤 기록 폐기(--discard-active)를 실행하십시오.",
+                        prev.prompt_id, prev.shot_id, prev.submission_state
+                    ));
+                }
+                // Submission was previously confirmed AND valid /queue (first) + /history (second)
+                // both confirm absence -> safe to clear stale record.
+                clear_active_live_gpu_job(workspace_dir);
+            }
         }
     }
 
@@ -418,7 +464,8 @@ pub fn submit_single_live_gpu_job(
             .as_bytes(),
         );
 
-        // P0-A + P1-3: Persist full active job record BEFORE sending POST /prompt!
+        // P0-A + P1-3 + R9 (`h1`): Persist full active job record BEFORE sending POST /prompt
+        // with `submission_state = "submission_uncertain"`.
         let mut active_rec = LiveGpuActiveJob {
             prompt_id: client_prompt_id.clone(),
             shot_id: shot_ro.id.clone(),
@@ -426,6 +473,7 @@ pub fn submit_single_live_gpu_job(
             endpoint: effective_endpoint.clone(),
             started_at: now_rfc3339(),
             pid: std::process::id(),
+            submission_state: SUBMISSION_STATE_UNCERTAIN.to_string(),
             prompt: prepared.prompt.clone(),
             seed: prepared.seed,
             workflow_sha: prepared.payload_sha256.clone(),
@@ -467,6 +515,12 @@ pub fn submit_single_live_gpu_job(
                 clear_active_live_gpu_job(workspace_dir);
                 return Err(e.to_string());
             }
+            Err(LivePromptSubmitError::ConnectFailed(message)) => {
+                // Pre-send TCP connect failed (0 HTTP bytes reached server) -> clear active record
+                // so an offline server does NOT permanently wedge the workspace!
+                clear_active_live_gpu_job(workspace_dir);
+                return Err(message);
+            }
             Err(LivePromptSubmitError::ClientRejected { message, .. }) => {
                 // Explicit HTTP 4xx rejection: server did NOT queue job -> safe to clear
                 clear_active_live_gpu_job(workspace_dir);
@@ -489,16 +543,16 @@ pub fn submit_single_live_gpu_job(
                 return Err(message);
             }
             Err(LivePromptSubmitError::Uncertain(e)) => {
-                // P0-A (f1): Timeout / 5xx / transport I/O error -> KEEP work/live_gpu_active.json!
+                // P0-A (f1 + h1): Post-send timeout / 5xx / transport I/O error -> KEEP
+                // work/live_gpu_active.json with submission_state="submission_uncertain"!
                 return Err(format!(
-                    "POST /prompt uncertain failure (kept {LIVE_GPU_ACTIVE_REL_PATH}): {e}"
+                    "POST /prompt uncertain failure (kept {LIVE_GPU_ACTIVE_REL_PATH} as {SUBMISSION_STATE_UNCERTAIN}): {e}"
                 ));
             }
         };
-        if server_id != active_rec.prompt_id {
-            active_rec.prompt_id = server_id.clone();
-            write_active_live_gpu_job(workspace_dir, &active_rec)?;
-        }
+        active_rec.prompt_id = server_id.clone();
+        active_rec.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
+        write_active_live_gpu_job(workspace_dir, &active_rec)?;
         (
             server_id,
             req.tier,

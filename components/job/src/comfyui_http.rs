@@ -95,6 +95,15 @@ pub(crate) fn select_output_file(
         .or_else(|| outputs.first().cloned())
 }
 
+pub(crate) enum HttpRequestError {
+    /// Failed before any HTTP request bytes were written to the socket (TCP connect refused,
+    /// connect timeout, pre-send cancel, or socket configuration error).
+    ConnectFailed(JobError),
+    /// Failed during or after writing HTTP request bytes to the socket (write/flush error,
+    /// read timeout, disconnect, malformed response, or in-flight cancel).
+    AfterSend(JobError),
+}
+
 pub(crate) fn http_request_cancellable_with_ct(
     sock_addr: SocketAddr,
     parsed: &ParsedUrl,
@@ -104,19 +113,34 @@ pub(crate) fn http_request_cancellable_with_ct(
     timeouts: LiveGpuTimeouts,
     cancel: &AtomicBool,
 ) -> JobResult<(u16, Vec<u8>)> {
-    check_cancel(cancel)?;
+    http_request_cancellable_classified(sock_addr, parsed, method, rel_path, body, timeouts, cancel)
+        .map_err(|e| match e {
+            HttpRequestError::ConnectFailed(err) | HttpRequestError::AfterSend(err) => err,
+        })
+}
+
+pub(crate) fn http_request_cancellable_classified(
+    sock_addr: SocketAddr,
+    parsed: &ParsedUrl,
+    method: &str,
+    rel_path: &str,
+    body: Option<(&str, &[u8])>,
+    timeouts: LiveGpuTimeouts,
+    cancel: &AtomicBool,
+) -> Result<(u16, Vec<u8>), HttpRequestError> {
+    check_cancel(cancel).map_err(HttpRequestError::ConnectFailed)?;
     let connect_to = timeouts.connect_timeout.max(Duration::from_millis(1));
     let read_to = timeouts.read_timeout.max(Duration::from_millis(1));
 
     let mut stream = TcpStream::connect_timeout(&sock_addr, connect_to)
-        .map_err(|e| JobError::Http(format!("connect {sock_addr}: {e}")))?;
-    check_cancel(cancel)?;
+        .map_err(|e| HttpRequestError::ConnectFailed(JobError::Http(format!("connect {sock_addr}: {e}"))))?;
+    check_cancel(cancel).map_err(HttpRequestError::ConnectFailed)?;
     stream
         .set_read_timeout(Some(Duration::from_millis(25).min(read_to)))
-        .map_err(|e| JobError::Http(format!("set_read_timeout: {e}")))?;
+        .map_err(|e| HttpRequestError::ConnectFailed(JobError::Http(format!("set_read_timeout: {e}"))))?;
     stream
         .set_write_timeout(Some(connect_to))
-        .map_err(|e| JobError::Http(format!("set_write_timeout: {e}")))?;
+        .map_err(|e| HttpRequestError::ConnectFailed(JobError::Http(format!("set_write_timeout: {e}"))))?;
 
     let mut req_buf = Vec::new();
     req_buf.extend_from_slice(
@@ -136,28 +160,28 @@ pub(crate) fn http_request_cancellable_with_ct(
     }
     stream
         .write_all(&req_buf)
-        .map_err(|e| JobError::Http(format!("HTTP write failed: {e}")))?;
+        .map_err(|e| HttpRequestError::AfterSend(JobError::Http(format!("HTTP write failed: {e}"))))?;
     stream
         .flush()
-        .map_err(|e| JobError::Http(format!("HTTP flush failed: {e}")))?;
+        .map_err(|e| HttpRequestError::AfterSend(JobError::Http(format!("HTTP flush failed: {e}"))))?;
 
     let read_deadline = Instant::now() + read_to;
     let mut raw = Vec::new();
     let mut chunk = [0u8; 16_384];
     loop {
-        check_cancel(cancel)?;
+        check_cancel(cancel).map_err(HttpRequestError::AfterSend)?;
         if Instant::now() >= read_deadline {
-            return Err(JobError::Http(format!(
+            return Err(HttpRequestError::AfterSend(JobError::Http(format!(
                 "HTTP read timeout after {read_to:?} on {method} {rel_path}"
-            )));
+            ))));
         }
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 if raw.len().saturating_add(n) > MAX_LIVE_GPU_DOWNLOAD_BYTES {
-                    return Err(JobError::Http(format!(
+                    return Err(HttpRequestError::AfterSend(JobError::Http(format!(
                         "HTTP response exceeded safety cap ({MAX_LIVE_GPU_DOWNLOAD_BYTES} bytes)"
-                    )));
+                    ))));
                 }
                 raw.extend_from_slice(&chunk[..n]);
             }
@@ -166,10 +190,14 @@ pub(crate) fn http_request_cancellable_with_ct(
                     e.kind(),
                     ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
                 ) => {}
-            Err(e) => return Err(JobError::Http(format!("HTTP read failed: {e}"))),
+            Err(e) => {
+                return Err(HttpRequestError::AfterSend(JobError::Http(format!(
+                    "HTTP read failed: {e}"
+                ))))
+            }
         }
     }
-    parse_http_response_strict(&raw)
+    parse_http_response_strict(&raw).map_err(HttpRequestError::AfterSend)
 }
 
 fn parse_http_response_strict(raw: &[u8]) -> JobResult<(u16, Vec<u8>)> {

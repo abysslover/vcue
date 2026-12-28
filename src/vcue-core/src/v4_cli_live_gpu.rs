@@ -4,7 +4,8 @@
 
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::v4_live_gpu::{
-    submit_single_live_gpu_job, LiveGpuRenderMode, SingleLiveGpuJobRequest,
+    discard_active_live_gpu_record, inspect_active_live_gpu_job, submit_single_live_gpu_job,
+    LiveGpuRenderMode, SingleLiveGpuJobRequest,
 };
 use crate::v4_live_gpu_workflow::{
     resolve_workflow_template_path, validate_workflow_template_requirement,
@@ -45,6 +46,41 @@ pub(crate) fn cmd_live_gpu_shot(
             opts.dry_run,
             "live GPU submission refused: explicit --confirm-single-click flag is required",
         );
+    }
+    let discard_active = args
+        .get("discard_active")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if discard_active {
+        if opts.dry_run {
+            let had_active = inspect_active_live_gpu_job(root)
+                .ok()
+                .flatten()
+                .is_some();
+            return CommandOutcome::ok(
+                "live-gpu-shot",
+                true,
+                json!({
+                    "status": "dry_run",
+                    "discard_active": true,
+                    "had_active_job": had_active,
+                }),
+                format!("live-gpu-shot --discard-active (dry-run): had_active_job={had_active}"),
+            );
+        }
+        return match discard_active_live_gpu_record(root, confirmed) {
+            Ok(discarded) => CommandOutcome::ok(
+                "live-gpu-shot",
+                false,
+                json!({
+                    "status": "ok",
+                    "discard_active": true,
+                    "discarded": discarded,
+                }),
+                format!("live-gpu-shot --discard-active: discarded={discarded}"),
+            ),
+            Err(e) => CommandOutcome::err("live-gpu-shot", 1, false, e),
+        };
     }
     let Some(shot_id) = args
         .get("shot")

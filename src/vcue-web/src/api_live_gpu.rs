@@ -2,6 +2,7 @@
 //! - `GET  /api/live-gpu/status`
 //! - `POST /api/live-gpu/submit`
 //! - `POST /api/live-gpu/cancel`
+//! - `POST /api/live-gpu/discard-active`
 //!
 //! Releases the `WebStudioState` mutex during HTTP execution so concurrent UI edits survive
 //! intact (P0-1) and reloads/merges `vcue_project.json` + `vcue_history.json` on completion.
@@ -14,8 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vcue_core::{
-    cancel_active_live_gpu_job, inspect_active_live_gpu_job, submit_single_live_gpu_job,
-    LiveGpuRenderMode, LiveGpuSubmitReport, SingleLiveGpuJobRequest,
+    cancel_active_live_gpu_job, discard_active_live_gpu_record, inspect_active_live_gpu_job,
+    submit_single_live_gpu_job, LiveGpuRenderMode, LiveGpuSubmitReport, SingleLiveGpuJobRequest,
 };
 use vcue_job::{
     resolve_live_gpu_endpoint, LiveGpuTimeouts, ModelCatalog, MODELS_V1_FILENAME,
@@ -73,6 +74,7 @@ pub fn try_route(
         ("GET", "/api/live-gpu/status") => Some(handle_status(state)),
         ("POST", "/api/live-gpu/submit") => Some(handle_submit(req, state)),
         ("POST", "/api/live-gpu/cancel") => Some(handle_cancel(state)),
+        ("POST", "/api/live-gpu/discard-active") => Some(handle_discard_active(req, state)),
         _ => None,
     }
 }
@@ -345,5 +347,59 @@ fn handle_cancel(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
             "signaled_in_flight": signaled_in_flight,
             "cancel_warning": err,
         })),
+    }
+}
+
+fn handle_discard_active(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
+    let body: Value = match req.json_body() {
+        Ok(v) => v,
+        Err(msg) => return HttpResponse::bad_request(msg),
+    };
+    let confirmed = body
+        .get("explicit_user_confirmed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !confirmed {
+        return HttpResponse::forbidden(
+            "discard active live GPU record refused: explicit_user_confirmed=true is required",
+        );
+    }
+    let (workspace_dir, is_demo, project_loaded, runtime) = {
+        let Ok(st) = state.lock() else {
+            return HttpResponse::err_json(500, "Internal Server Error", "WebStudioState lock poisoned");
+        };
+        (
+            st.workspace_dir.clone(),
+            st.is_demo,
+            st.project_loaded,
+            Arc::clone(&st.live_gpu),
+        )
+    };
+    if is_demo || !project_loaded {
+        return HttpResponse::forbidden(
+            "discard active live GPU record refused: real loaded project required",
+        );
+    }
+    if let Ok(g) = runtime.inner.lock() {
+        if g.in_flight {
+            return HttpResponse::err_json(
+                409,
+                "Conflict",
+                "cannot discard active live GPU record while a job is in flight in Web Studio",
+            );
+        }
+    }
+    match discard_active_live_gpu_record(&workspace_dir, true) {
+        Ok(discarded) => HttpResponse::ok_json(&json!({
+            "ok": true,
+            "discarded": discarded,
+        })),
+        Err(msg) => {
+            if msg.contains("already running") {
+                HttpResponse::err_json(409, "Conflict", msg)
+            } else {
+                HttpResponse::bad_request(msg)
+            }
+        }
     }
 }

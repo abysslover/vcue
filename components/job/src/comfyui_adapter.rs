@@ -9,9 +9,10 @@ use crate::comfyui_guards::{
     VerifiedMediaOutput,
 };
 use crate::comfyui_http::{
-    build_multipart_upload_body, check_cancel, fetch_queue_raw, http_request_cancellable_with_ct,
-    parse_queue_info, parse_single_history_entry, post_queue_delete, post_targeted_interrupt,
-    sanitize_upload_filename, select_output_file, sleep_cancellable,
+    build_multipart_upload_body, check_cancel, fetch_queue_raw,
+    http_request_cancellable_classified, http_request_cancellable_with_ct, parse_queue_info,
+    parse_single_history_entry, post_queue_delete, post_targeted_interrupt,
+    sanitize_upload_filename, select_output_file, sleep_cancellable, HttpRequestError,
 };
 use crate::http::{percent_encode, ComfyOutputFile, HistoryEntry, HistoryStatus, ParsedUrl};
 use crate::{JobError, JobResult};
@@ -98,16 +99,19 @@ pub enum LiveCancelOutcome {
 }
 
 /// Classified error from `POST /prompt` so callers ONLY delete `work/live_gpu_active.json`
-/// on explicit HTTP 4xx rejection or pre-send refusal, NEVER on uncertain outcomes.
+/// on explicit HTTP 4xx rejection, pre-send refusal, or pre-send TCP connect failure, NEVER on
+/// uncertain post-send outcomes.
 #[derive(Debug)]
 pub enum LivePromptSubmitError {
     /// Refused by pre-flight guards BEFORE sending any HTTP request bytes.
     RefusedBeforeSend(JobError),
+    /// TCP connection failed BEFORE sending any HTTP request bytes (e.g., server offline / refused).
+    ConnectFailed(String),
     /// Server explicitly rejected `POST /prompt` with HTTP 4xx (`400..=499`).
     ClientRejected { status: u16, message: String },
     /// User cancelled while waiting for `POST /prompt` reply; server may have queued it.
     CancelledInFlight(String),
-    /// Uncertain failure (HTTP 5xx, timeout, disconnect, I/O error, bad JSON reply):
+    /// Uncertain failure (HTTP 5xx, write/read timeout, disconnect, I/O error, bad JSON reply):
     /// server may have queued the job -> MUST keep `work/live_gpu_active.json`.
     Uncertain(JobError),
 }
@@ -116,7 +120,9 @@ impl fmt::Display for LivePromptSubmitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RefusedBeforeSend(e) | Self::Uncertain(e) => write!(f, "{e}"),
-            Self::ClientRejected { message, .. } | Self::CancelledInFlight(message) => {
+            Self::ConnectFailed(message)
+            | Self::ClientRejected { message, .. }
+            | Self::CancelledInFlight(message) => {
                 write!(f, "{message}")
             }
         }
@@ -298,7 +304,7 @@ impl LiveComfyAdapter {
             .map_err(LivePromptSubmitError::RefusedBeforeSend)?;
 
         let sock_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), parsed.port);
-        let (status, resp_body) = match http_request_cancellable_with_ct(
+        let (status, resp_body) = match http_request_cancellable_classified(
             sock_addr,
             &parsed,
             "POST",
@@ -308,7 +314,13 @@ impl LiveComfyAdapter {
             cancel,
         ) {
             Ok(v) => v,
-            Err(e) => {
+            Err(HttpRequestError::ConnectFailed(e)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(LivePromptSubmitError::RefusedBeforeSend(e));
+                }
+                return Err(LivePromptSubmitError::ConnectFailed(e.to_string()));
+            }
+            Err(HttpRequestError::AfterSend(e)) => {
                 if cancel.load(Ordering::SeqCst) {
                     return Err(LivePromptSubmitError::CancelledInFlight(e.to_string()));
                 }
@@ -351,7 +363,8 @@ impl LiveComfyAdapter {
         Self::submit_prompt_classified(req, cancel).map_err(|e| match e {
             LivePromptSubmitError::RefusedBeforeSend(err)
             | LivePromptSubmitError::Uncertain(err) => err,
-            LivePromptSubmitError::ClientRejected { message, .. }
+            LivePromptSubmitError::ConnectFailed(message)
+            | LivePromptSubmitError::ClientRejected { message, .. }
             | LivePromptSubmitError::CancelledInFlight(message) => JobError::Http(message),
         })
     }

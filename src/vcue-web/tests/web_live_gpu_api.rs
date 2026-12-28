@@ -389,5 +389,42 @@ fn web_studio_live_gpu_routes_guards_concurrent_edit_merge_and_cancel() {
     assert_ne!(aborted_code, 200);
     assert!(comfy.st.lock().unwrap().interrupts >= 1);
 
+    // 6. Discard-active route requires explicit_user_confirmed=true and clears stuck uncertain record
+    let active_path = ws.join(vcue_core::LIVE_GPU_ACTIVE_REL_PATH);
+    fs::create_dir_all(active_path.parent().unwrap()).unwrap();
+    fs::write(
+        &active_path,
+        json!({
+            "prompt_id": "uncertain-web-1",
+            "shot_id": SAMPLE_SHOT1_ID,
+            "tier": "draft",
+            "endpoint": comfy.url(),
+            "started_at": "2026-12-28T00:00:00Z",
+            "pid": 1,
+            "submission_state": "submission_uncertain"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (d_refused, _) = http_req(
+        web.port(),
+        "POST",
+        "/api/live-gpu/discard-active",
+        Some(&json!({ "explicit_user_confirmed": false })),
+    );
+    assert_eq!(d_refused, 403);
+    assert!(active_path.is_file());
+
+    let (d_ok, d_body) = http_req(
+        web.port(),
+        "POST",
+        "/api/live-gpu/discard-active",
+        Some(&json!({ "explicit_user_confirmed": true })),
+    );
+    assert_eq!(d_ok, 200, "discard-active failed: {d_body}");
+    assert_eq!(d_body["ok"], true);
+    assert_eq!(d_body["discarded"], true);
+    assert!(!active_path.is_file());
+
     web.shutdown();
 }

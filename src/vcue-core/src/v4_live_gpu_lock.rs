@@ -18,12 +18,19 @@ use vcue_model::{load_json, save_json_atomic, FileRef};
 use vcue_splice::{check_cancelled, find_ffmpeg_bin, probe_video_info_cancellable};
 
 pub const LIVE_GPU_ACTIVE_REL_PATH: &str = "work/live_gpu_active.json";
+pub const SUBMISSION_STATE_UNCERTAIN: &str = "submission_uncertain";
+pub const SUBMISSION_STATE_CONFIRMED: &str = "submission_confirmed";
 const LIVE_GPU_LOCK_REL_PATH: &str = "work/.vcue_live_gpu.lock";
 const WORKSPACE_MUTATION_LOCK_REL_PATH: &str = "work/.vcue_workspace_mutation.lock";
 
+fn default_submission_uncertain() -> String {
+    SUBMISSION_STATE_UNCERTAIN.to_string()
+}
+
 /// Persistent active-job record written to `work/live_gpu_active.json` BEFORE `POST /prompt`
-/// and updated immediately with the server-assigned `prompt_id`. Preserves original request
-/// metadata (`prompt`, `tier`, `seed`, `workflow_sha`, `mode_kind`) for safe resume (P1-3).
+/// (`submission_state = "submission_uncertain"`) and updated immediately with the server-assigned
+/// `prompt_id` + `"submission_confirmed"` on HTTP 2xx. Preserves original request metadata
+/// (`prompt`, `tier`, `seed`, `workflow_sha`, `mode_kind`) for safe resume (P1-3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveGpuActiveJob {
     pub prompt_id: String,
@@ -32,6 +39,8 @@ pub struct LiveGpuActiveJob {
     pub endpoint: String,
     pub started_at: String,
     pub pid: u32,
+    #[serde(default = "default_submission_uncertain")]
+    pub submission_state: String,
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
@@ -46,6 +55,16 @@ pub struct LiveGpuActiveJob {
     pub guidance_used: Option<FileRef>,
     #[serde(default)]
     pub uploaded_files: Vec<String>,
+}
+
+impl LiveGpuActiveJob {
+    pub fn is_submission_confirmed(&self) -> bool {
+        self.submission_state == SUBMISSION_STATE_CONFIRMED
+    }
+
+    pub fn is_submission_uncertain(&self) -> bool {
+        !self.is_submission_confirmed()
+    }
 }
 
 #[cfg(unix)]
@@ -268,6 +287,28 @@ pub fn clear_active_live_gpu_job(workspace_dir: &Path) {
     let _ = fs::remove_file(path);
 }
 
+/// Explicitly discards `work/live_gpu_active.json` ONLY when `explicit_user_confirmed == true`.
+/// Intended for clearing a stuck `"submission_uncertain"` active record after the user verifies
+/// the ComfyUI server is idle. Returns `Ok(true)` if a record existed and was removed, `Ok(false)`
+/// if no active record existed.
+pub fn discard_active_live_gpu_record(
+    root: &Path,
+    explicit_user_confirmed: bool,
+) -> Result<bool, String> {
+    if !explicit_user_confirmed {
+        return Err(
+            "discard active live GPU record refused: explicit user confirmation (explicit_user_confirmed=true) is required"
+                .to_string(),
+        );
+    }
+    let _live_lock = WorkspaceLiveLock::try_acquire(root)?;
+    let existed = active_job_path(root).is_file();
+    if existed {
+        clear_active_live_gpu_job(root);
+    }
+    Ok(existed)
+}
+
 /// Validated on-disk media properties produced by [`validate_live_media_file`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbedLiveMedia {
@@ -392,6 +433,8 @@ pub fn validate_live_media_file(
     }
 }
 
+const RESUME_ACTION_HINT: &str = "collect previous result (resume with original prompt/tier) or cancel/discard (--discard-active) / 이전 결과 받기(원래 프롬프트/등급으로 재개) 또는 취소/기록 폐기(--discard-active)";
+
 pub(crate) fn validate_resume_request_matches(
     prev: &LiveGpuActiveJob,
     shot_id: &str,
@@ -402,78 +445,97 @@ pub(crate) fn validate_resume_request_matches(
 ) -> Result<(), String> {
     if prev.shot_id != shot_id {
         return Err(format!(
-            "active live GPU job already running on server for shot '{}' (prompt_id='{}'); wait or cancel before starting '{}'",
+            "active live GPU job already running on server for shot '{}' (prompt_id='{}'); before starting '{}', {RESUME_ACTION_HINT}",
             prev.shot_id, prev.prompt_id, shot_id
         ));
     }
     if prev.endpoint != endpoint {
         return Err(format!(
-            "active live GPU job mismatch for prompt_id '{}': active endpoint '{}' != requested '{}'; wait or cancel first",
+            "active live GPU job mismatch for prompt_id '{}': active endpoint '{}' != requested '{}'; {RESUME_ACTION_HINT}",
             prev.prompt_id, prev.endpoint, endpoint
         ));
     }
     if !prev.tier.eq_ignore_ascii_case(tier) {
         return Err(format!(
-            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active tier '{}' != requested tier '{}'; wait or cancel before changing tier",
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active tier '{}' != requested tier '{}'; {RESUME_ACTION_HINT}",
             prev.shot_id, prev.prompt_id, prev.tier, tier
         ));
     }
     if !prev.prompt.is_empty() && prev.prompt != prompt {
         return Err(format!(
-            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active prompt differs from requested prompt; wait or cancel before changing prompt",
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active prompt differs from requested prompt; {RESUME_ACTION_HINT}",
             prev.shot_id, prev.prompt_id
         ));
     }
     if !prev.mode_kind.is_empty() && prev.mode_kind != mode_kind {
         return Err(format!(
-            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active mode '{}' != requested mode '{}'; wait or cancel first",
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active mode '{}' != requested mode '{}'; {RESUME_ACTION_HINT}",
             prev.shot_id, prev.prompt_id, prev.mode_kind, mode_kind
         ));
     }
     Ok(())
 }
 
-/// P0-A (`f2`): Fail-closed check whether the server still knows about `active.prompt_id`.
-/// NEVER maps `/queue` or `/history` lookup errors to `Ok(false)`! Propagates `Err(...)` so
-/// VCUE refuses duplicate submission and preserves `work/live_gpu_active.json` when uncertain.
+/// Classified presence result from [`check_server_still_knows_job`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerJobPresence {
+    /// Server explicitly listed `prompt_id` in `/queue` or `/history`.
+    ConfirmedPresent,
+    /// Server `/queue` lacked standard queue fields so presence cannot be disproved.
+    IndeterminatePresent,
+    /// Valid `/queue` (checked FIRST) and valid `/history` (checked SECOND) both confirmed absent.
+    ConfirmedAbsent,
+}
+
+/// P0-A (`f2` + `g1`): Fail-closed check whether the server still knows about `active.prompt_id`.
+/// Queries `GET /queue` FIRST and `GET /history/{id}` SECOND because ComfyUI transitions a prompt
+/// from `queue_running` to `history` under a single server lock, eliminating the completion race
+/// window (`g1`). NEVER maps `/queue` or `/history` lookup errors to `ConfirmedAbsent`!
 pub(crate) fn check_server_still_knows_job(
     active: &LiveGpuActiveJob,
     approved_endpoint: &str,
     timeouts: LiveGpuTimeouts,
     cancel: &AtomicBool,
-) -> Result<bool, String> {
+) -> Result<ServerJobPresence, String> {
     validate_approved_live_endpoint(&active.endpoint, approved_endpoint).map_err(|e| {
         format!(
             "fail-closed: active live GPU job '{}' targets unapproved/different endpoint '{}' ({e}); refusing duplicate submission",
             active.prompt_id, active.endpoint
         )
     })?;
-    let hist_res = LiveComfyAdapter::get_history_once(
+    let queue = LiveComfyAdapter::get_queue(
+        &active.endpoint,
+        approved_endpoint,
+        timeouts,
+        cancel,
+    )
+    .map_err(|e| {
+        format!(
+            "fail-closed: cannot verify active live GPU job '{}' because GET /queue failed ({e}); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission",
+            active.prompt_id
+        )
+    })?;
+    if !queue.has_queue_fields {
+        return Ok(ServerJobPresence::IndeterminatePresent);
+    }
+    if queue.contains(&active.prompt_id) {
+        return Ok(ServerJobPresence::ConfirmedPresent);
+    }
+    let hist = LiveComfyAdapter::get_history_once(
         &active.endpoint,
         approved_endpoint,
         &active.prompt_id,
         timeouts,
         cancel,
-    );
-    if let Ok(Some(_)) = hist_res {
-        return Ok(true);
-    }
-    let queue_res =
-        LiveComfyAdapter::get_queue(&active.endpoint, approved_endpoint, timeouts, cancel);
-    match queue_res {
-        Ok(q) if !q.has_queue_fields => Ok(true),
-        Ok(q) if q.contains(&active.prompt_id) => Ok(true),
-        Ok(_) => match hist_res {
-            Ok(None) => Ok(false),
-            Ok(Some(_)) => Ok(true),
-            Err(e) => Err(format!(
-                "fail-closed: cannot verify active live GPU job '{}' because GET /history failed ({e}); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission",
-                active.prompt_id
-            )),
-        },
-        Err(e) => Err(format!(
-            "fail-closed: cannot verify active live GPU job '{}' because GET /queue failed ({e}); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission",
+    )
+    .map_err(|e| {
+        format!(
+            "fail-closed: cannot verify active live GPU job '{}' because GET /history failed ({e}); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission",
             active.prompt_id
-        )),
+        )
+    })?;
+    match hist {
+        Some(_) => Ok(ServerJobPresence::ConfirmedPresent),
+        None => Ok(ServerJobPresence::ConfirmedAbsent),
     }
 }
