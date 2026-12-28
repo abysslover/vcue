@@ -1,19 +1,19 @@
 {
   "component": "vcue-job",
-  "content_hash": "cb755849e1d276fbf4c07f11459dafe84df80100427221dd795a1a9d639f9931",
+  "content_hash": "9bcc1869cee62da23e5c4138425aaecec2e6adefca7ca20ee6d056429b347024",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 3.8,
-    "wall_s": 0.37
+    "peak_mib": 3.9,
+    "wall_s": 0.56
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "9135dea929985b173d7b489669c4e032a01df05d289bc16b61b8adbb4e025561"
+        "surface_hash": "c13c53577943280594d5c9374d5595b94e7713f105952feb8a195ad4a0df9965"
       }
     ],
     "files": [
@@ -47,7 +47,7 @@
       ],
       [
         "src/model_dispatch.rs",
-        "650206d9a3cefca7fe380aa7c8bb011bc76da8b0929069f649e0a2a01ebca2f7"
+        "66bb878605b297511b1b74b5f121a74328bdbbc67b4c7b4a184703b1cd0e647d"
       ],
       [
         "src/models.rs",
@@ -79,7 +79,7 @@
       ],
       [
         "tests/tiers_and_models.rs",
-        "eebc00030dc46df532ad9069b22e5dc9b36d35b0bc8dbe4694ddf3aaf4dea579"
+        "78c51cceb20421ab11cbddbb3f1d510be7599a1114f514d6d3e20dc6dfe33e77"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -92,7 +92,7 @@
     "passed": 13
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "318f942f541abc305d4df24185afc96044730d02c3db9ae634b1d15eb9582e90",
+  "surface_hash": "9716f32468574c02739f7d8648972ce1fe704d479483c9b0d5e1a57d7955bd11",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

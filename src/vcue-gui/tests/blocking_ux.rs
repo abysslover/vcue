@@ -241,8 +241,8 @@ fn last_plan_dir_preserves_symlink_fuse_path_without_canonicalize() {
     let plan_file_real = real_plans.join("chapter09.md");
     fs::write(&plan_file_real, "# Chapter 9\n## Shot 1\nNoah walks.\n").unwrap();
 
-    // Simulate a Google Drive / FUSE mount symlink path
-    let fuse_mount = link_root.join("gdrive_fuse_mount");
+    // Simulate a cloud FUSE mount symlink path
+    let fuse_mount = link_root.join("cloud_fuse_mount");
     symlink(&real_plans, &fuse_mount).expect("create symlink");
     let fuse_plan_path = fuse_mount.join("chapter09.md");
 
