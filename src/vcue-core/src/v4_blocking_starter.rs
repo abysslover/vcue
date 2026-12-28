@@ -262,6 +262,7 @@ pub(crate) fn build_starter_shot_blocking(
             height_m: 1.72,
             body_width_m: 0.48,
             is_speaking,
+            ..CharacterPlacement::default()
         });
     }
 
@@ -279,6 +280,7 @@ pub(crate) fn build_starter_shot_blocking(
                 sun_elevation_deg: 12.0,
                 mood: "post-rain rainbow breaking through storm clouds".to_string(),
                 rainbow_arc: true,
+                rainbow_mode: Some("full".to_string()),
             },
         )
     } else {
@@ -289,6 +291,7 @@ pub(crate) fn build_starter_shot_blocking(
                 sun_elevation_deg: 28.0,
                 mood: String::new(),
                 rainbow_arc: false,
+                rainbow_mode: None,
             },
         )
     };

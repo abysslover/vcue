@@ -2,6 +2,7 @@
 //! for `03_director` JSON files.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_model::{
@@ -186,7 +187,57 @@ pub(crate) struct DirBlocking {
     #[serde(default)]
     pub tracks: Vec<DirBlockingTrack>,
     #[serde(default)]
+    pub props: Vec<DirBlockingProp>,
+    #[serde(default)]
     pub cameras: Vec<DirBlockingCamera>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirBlockingLookAt {
+    #[serde(default)]
+    pub point_m: Option<[f32; 3]>,
+    #[serde(default)]
+    pub person_id: Option<String>,
+    #[serde(default)]
+    pub prop_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirBlockingProp {
+    pub id: String,
+    #[serde(default)]
+    pub pos_m: Option<[f32; 3]>,
+    #[serde(default)]
+    pub yaw_deg: f32,
+    #[serde(default)]
+    pub attach: Vec<String>,
+    #[serde(default)]
+    pub support: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirPose {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub schema: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub ground_contacts: Vec<String>,
+    #[serde(default)]
+    pub head_drop_m: Option<f32>,
+    #[serde(default)]
+    pub bones: BTreeMap<String, [f32; 3]>,
+    #[serde(default)]
+    pub keyframes: Vec<DirPoseKeyframe>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirPoseKeyframe {
+    pub phase: f32,
+    #[serde(default)]
+    pub stance_foot: Option<String>,
+    #[serde(default)]
+    pub bones: BTreeMap<String, [f32; 3]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,7 +272,13 @@ pub(crate) struct DirBlockingPerson {
     #[serde(default)]
     pub pose: Option<String>,
     #[serde(default)]
+    pub phase: Option<f32>,
+    #[serde(default)]
+    pub look_at: Option<DirBlockingLookAt>,
+    #[serde(default)]
     pub mannequin: Option<String>,
+    #[serde(default)]
+    pub bone_overrides_deg: BTreeMap<String, [f32; 3]>,
     #[serde(default)]
     pub face_path: Option<String>,
     #[serde(default)]
@@ -314,15 +371,38 @@ pub(crate) struct DirPlaceHiddenVolume {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct DirProp {
-    id: String,
-    label_ko: String,
-    size_m: [f32; 3],
-    material: String,
-    basis: String,
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirPropFull {
+    pub id: String,
     #[serde(default)]
-    forbid: Vec<String>,
+    pub label_ko: String,
+    pub size_m: [f32; 3],
+    #[serde(default)]
+    pub color_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub support: Option<String>,
+    #[serde(default)]
+    pub material: String,
+    #[serde(default)]
+    pub basis: String,
+    #[serde(default)]
+    pub forbid: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DirCharacterCard {
+    pub id: String,
+    #[serde(default)]
+    pub height_cm: Option<f32>,
+    #[serde(default)]
+    pub stages: Vec<DirCharacterStage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DirCharacterStage {
+    pub id: String,
+    #[serde(default)]
+    pub height_cm: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,9 +521,25 @@ pub(crate) fn load_places(places_dir: &Path) -> Result<Vec<PlaceAsset>, String> 
         .collect())
 }
 
-pub(crate) fn load_props(props_dir: &Path) -> Result<Vec<PropAsset>, String> {
+pub(crate) fn load_poses(poses_dir: &Path) -> Result<BTreeMap<String, DirPose>, String> {
+    let mut out = BTreeMap::new();
+    for path in sorted_json_paths(poses_dir)? {
+        let pose: DirPose = read_json_file(&path)?;
+        let key = pose.name.trim().to_string();
+        if !key.is_empty() {
+            out.insert(key, pose.clone());
+        }
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            out.entry(stem.to_string()).or_insert(pose);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn load_raw_props(props_dir: &Path) -> Result<BTreeMap<String, DirPropFull>, String> {
+    let mut out = BTreeMap::new();
     if !props_dir.is_dir() {
-        return Ok(Vec::new());
+        return Ok(out);
     }
     let mut subdirs: Vec<PathBuf> = fs::read_dir(props_dir)
         .map_err(|e| format!("failed to list '{}': {e}", props_dir.display()))?
@@ -452,22 +548,66 @@ pub(crate) fn load_props(props_dir: &Path) -> Result<Vec<PropAsset>, String> {
         .collect();
     subdirs.sort();
 
-    let mut out = Vec::new();
     for sub in subdirs {
         let pj = sub.join("prop.json");
         if pj.is_file() {
-            let p: DirProp = read_json_file(&pj)?;
-            out.push(PropAsset {
-                id: p.id,
-                label_ko: p.label_ko,
-                size_m: p.size_m,
-                material: p.material,
-                basis: p.basis,
-                forbid: p.forbid,
-            });
+            let p: DirPropFull = read_json_file(&pj)?;
+            out.insert(p.id.clone(), p);
         }
     }
     Ok(out)
+}
+
+pub(crate) fn load_props(props_dir: &Path) -> Result<Vec<PropAsset>, String> {
+    let raw = load_raw_props(props_dir)?;
+    Ok(raw
+        .into_values()
+        .map(|p| PropAsset {
+            id: p.id,
+            label_ko: p.label_ko,
+            size_m: p.size_m,
+            material: p.material,
+            basis: p.basis,
+            forbid: p.forbid,
+        })
+        .collect())
+}
+
+pub(crate) fn load_character_heights(director_root: &Path) -> BTreeMap<(String, String), f32> {
+    let mut heights = BTreeMap::new();
+    let candidate_dirs = [
+        director_root.join("library").join("characters"),
+        director_root.join("library").join("people"),
+    ];
+    for dir in candidate_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let card_path = if p.is_dir() {
+                p.join("character.json")
+            } else if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                p
+            } else {
+                continue;
+            };
+            if let Ok(card) = read_json_file::<DirCharacterCard>(&card_path) {
+                if let Some(h_cm) = card.height_cm.filter(|&v| v > 30.0) {
+                    heights.insert((card.id.clone(), "*".to_string()), h_cm / 100.0);
+                }
+                for st in card.stages {
+                    if let Some(h_cm) = st.height_cm.filter(|&v| v > 30.0) {
+                        heights.insert((card.id.clone(), st.id), h_cm / 100.0);
+                    }
+                }
+            }
+        }
+    }
+    heights
 }
 
 // ---------------------------------------------------------------------------

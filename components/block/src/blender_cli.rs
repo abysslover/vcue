@@ -1,5 +1,10 @@
-use crate::blender_script::{expand_hollow_architecture, BLENDER_DRIVER_SCRIPT};
-use serde::{Deserialize, Serialize};
+use crate::blender_hollow::expand_hollow_architecture;
+use crate::blender_script::blender_driver_script;
+pub use crate::blender_spec::{
+    derive_layout_path, BlenderBinaryInfo, BlenderCharacter, BlenderLayoutReport,
+    BlenderPassArtifacts, BlenderPersonLayout, BlenderProp, BlenderSceneSpec, BlenderSetElement,
+};
+use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,81 +16,6 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const RENDER_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// Discovered local Blender executable with parsed semantic version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlenderBinaryInfo {
-    pub path: PathBuf,
-    pub version: String,
-    pub major: u32,
-    pub minor: u32,
-}
-
-/// Parametric architectural or prop element in VCUE world coordinates (`+X` East, `+Y` Up, `+Z` South).
-/// `position` is the bottom-center `[cx, bottom_y, cz]` resting at `bottom_y`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BlenderSetElement {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub position: [f32; 3],
-    pub size: [f32; 3],
-    pub yaw_deg: f32,
-    pub is_hidden_volume: bool,
-}
-
-/// Parametric character mannequin in VCUE world coordinates (`pos[1]` is foot/ground contact height).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BlenderCharacter {
-    pub id: String,
-    pub label: String,
-    pub pos: [f32; 3],
-    pub yaw_deg: f32,
-    pub pose: String,
-    pub height_m: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_pos: Option<[f32; 3]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_yaw_deg: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_pose: Option<String>,
-}
-
-/// Self-contained scene specification for parametric `.blend` generation and headless pass rendering.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BlenderSceneSpec {
-    pub shot_id: String,
-    pub ground_y: f32,
-    pub elements: Vec<BlenderSetElement>,
-    pub characters: Vec<BlenderCharacter>,
-    pub camera_pos: [f32; 3],
-    pub camera_look_at: [f32; 3],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_camera_pos: Option<[f32; 3]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_camera_look_at: Option<[f32; 3]>,
-    pub focal_mm: f32,
-    pub sun_azimuth_deg: f32,
-    pub sun_elevation_deg: f32,
-    pub width: u32,
-    pub height: u32,
-}
-
-/// Output artifact paths produced by headless Blender pass rendering (Start + optional End pose).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlenderPassArtifacts {
-    pub blend_path: PathBuf,
-    pub viewport_png: PathBuf,
-    pub depth_png: PathBuf,
-    pub pose_png: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_viewport_png: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_depth_png: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_pose_png: Option<PathBuf>,
-    pub blender_version: String,
-}
 
 #[derive(Debug, Serialize)]
 struct BuildPayload<'a> {
@@ -102,6 +32,8 @@ struct BuildPayload<'a> {
     end_depth_out: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_pose_out: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout_out: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,6 +48,8 @@ struct RerenderPayload {
     end_depth_out: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_pose_out: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout_out: Option<String>,
     width: u32,
     height: u32,
 }
@@ -419,8 +353,8 @@ fn invoke_blender_driver(
     outputs: &[(&str, &Path)],
 ) -> Result<String, String> {
     let payload_guard = write_temp_file("vcue_blender_payload", "json", payload_json)?;
-    let script_guard =
-        write_temp_file("vcue_blender_driver", "py", BLENDER_DRIVER_SCRIPT.as_bytes())?;
+    let driver_src = blender_driver_script();
+    let script_guard = write_temp_file("vcue_blender_driver", "py", driver_src.as_bytes())?;
     let script_arg = script_guard.0.to_string_lossy().into_owned();
     let payload_arg = payload_guard.0.to_string_lossy().into_owned();
     let blend_arg = open_blend.map(|p| p.to_string_lossy().into_owned());
@@ -543,6 +477,9 @@ pub fn build_and_render_blender_passes_with_end(
         .join(format!(".{base_name}.{}.{seq}.tmp.blend", std::process::id()));
     let _tmp_guard = TempFileGuard(abs_blend_tmp.clone());
 
+    let layout_path = derive_layout_path(viewport_out);
+    let abs_layout = make_absolute(&layout_path)?;
+
     let mut expanded_spec = spec.clone();
     expanded_spec.elements = expand_hollow_architecture(&spec.elements, spec.ground_y);
 
@@ -557,6 +494,7 @@ pub fn build_and_render_blender_passes_with_end(
         end_viewport_out: Some(abs_evp.to_string_lossy().into_owned()),
         end_depth_out: Some(abs_edp.to_string_lossy().into_owned()),
         end_pose_out: Some(abs_epo.to_string_lossy().into_owned()),
+        layout_out: Some(abs_layout.to_string_lossy().into_owned()),
     };
     let json = serde_json::to_vec(&payload)
         .map_err(|e| format!("failed serializing blender scene spec: {e}"))?;
@@ -579,6 +517,7 @@ pub fn build_and_render_blender_passes_with_end(
         end_viewport_png: non_empty_path(&abs_evp, end_viewport_out),
         end_depth_png: non_empty_path(&abs_edp, end_depth_out),
         end_pose_png: non_empty_path(&abs_epo, end_pose_out),
+        layout_json: non_empty_path(&abs_layout, &layout_path),
         blender_version: ver,
     })
 }
@@ -650,6 +589,8 @@ pub fn render_passes_from_existing_blend_with_end(
         make_absolute(end_depth_out)?,
         make_absolute(end_pose_out)?,
     );
+    let layout_path = derive_layout_path(viewport_out);
+    let abs_layout = make_absolute(&layout_path)?;
     let payload = RerenderPayload {
         mode: "rerender",
         viewport_out: abs_vp.to_string_lossy().into_owned(),
@@ -658,6 +599,7 @@ pub fn render_passes_from_existing_blend_with_end(
         end_viewport_out: Some(abs_evp.to_string_lossy().into_owned()),
         end_depth_out: Some(abs_edp.to_string_lossy().into_owned()),
         end_pose_out: Some(abs_epo.to_string_lossy().into_owned()),
+        layout_out: Some(abs_layout.to_string_lossy().into_owned()),
         width: width.max(16),
         height: height.max(16),
     };
@@ -682,6 +624,7 @@ pub fn render_passes_from_existing_blend_with_end(
         end_viewport_png: non_empty_path(&abs_evp, end_viewport_out),
         end_depth_png: non_empty_path(&abs_edp, end_depth_out),
         end_pose_png: non_empty_path(&abs_epo, end_pose_out),
+        layout_json: non_empty_path(&abs_layout, &layout_path),
         blender_version: ver,
     })
 }

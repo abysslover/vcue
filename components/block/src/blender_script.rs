@@ -1,279 +1,29 @@
-//! Hollow-room / doorway-cutout architecture expansion and headless Blender 4.x/5.x
-//! Python scene-builder + dual-phase (Start & End pose) multi-pass renderer script.
+//! Headless Blender 4.x/5.x Python scene-builder, 17-bone articulated mannequin rig,
+//! props/gable-roof/rainbow geometry, camera layout projector, and dual-phase multi-pass renderer.
 
-use crate::blender_cli::BlenderSetElement;
+pub use crate::blender_hollow::expand_hollow_architecture;
+use crate::blender_script_geom::BLENDER_GEOM_SCRIPT;
 
-const MIN_WALL_SLICE_M: f32 = 0.02;
-const DOORWAY_BORDER_MARGIN_M: f32 = 0.45;
-const DOORWAY_WALL_Z_TOL_M: f32 = 0.38;
-
-#[derive(Debug, Clone, Copy)]
-struct LocalBox {
-    x0: f32,
-    x1: f32,
-    y0: f32,
-    y1: f32,
-    z0: f32,
-    z1: f32,
+/// Assemble the complete deterministic VCUE Blender Python driver script (4.0.2 & 5.2.x compatible).
+pub fn blender_driver_script() -> String {
+    format!("{BLENDER_RIG_SCRIPT}\n{BLENDER_GEOM_SCRIPT}\n{BLENDER_MAIN_SCRIPT}")
 }
 
-impl LocalBox {
-    fn width_x(&self) -> f32 {
-        self.x1 - self.x0
-    }
-    fn height_y(&self) -> f32 {
-        self.y1 - self.y0
-    }
-    fn depth_z(&self) -> f32 {
-        self.z1 - self.z0
-    }
-    fn overlaps_y(&self, other: &LocalBox) -> bool {
-        self.y1 > other.y0 + MIN_WALL_SLICE_M && self.y0 < other.y1 - MIN_WALL_SLICE_M
-    }
-    fn near_xz(&self, other: &LocalBox, margin: f32) -> bool {
-        self.x0 <= other.x1 + margin
-            && self.x1 >= other.x0 - margin
-            && self.z0 <= other.z1 + margin
-            && self.z1 >= other.z0 - margin
-    }
-}
-
-fn is_doorway_kind(kind: &str) -> bool {
-    matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "doorway" | "door" | "opening" | "arch"
-    )
-}
-
-fn is_enclosure_kind(kind: &str) -> bool {
-    matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "shelter" | "building" | "structure" | "architecture" | "house" | "hut" | "tent" | "room"
-    )
-}
-
-fn is_wall_kind(kind: &str) -> bool {
-    matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "wall" | "architecture" | "structure" | "shelter" | "building" | "tent"
-    )
-}
-
-/// Transform a doorway element into the local space of `host` (origin at `host.position`,
-/// rotated by `-host.yaw_deg` around Y).
-fn doorway_in_host_local(door: &BlenderSetElement, host: &BlenderSetElement) -> LocalBox {
-    let dx = door.position[0] - host.position[0];
-    let dy = door.position[1] - host.position[1];
-    let dz = door.position[2] - host.position[2];
-    let rad = (-host.yaw_deg).to_radians();
-    let (s, c) = rad.sin_cos();
-    let lx = dx * c + dz * s;
-    let lz = -dx * s + dz * c;
-
-    let rel_yaw = (door.yaw_deg - host.yaw_deg).to_radians();
-    let rc = rel_yaw.cos().abs();
-    let rs = rel_yaw.sin().abs();
-    let dsx = door.size[0].abs();
-    let dsy = door.size[1].abs();
-    let dsz = door.size[2].abs();
-    let hx = 0.5 * (rc * dsx + rs * dsz);
-    let hz = 0.5 * (rs * dsx + rc * dsz);
-    LocalBox {
-        x0: lx - hx,
-        x1: lx + hx,
-        y0: dy,
-        y1: dy + dsy,
-        z0: lz - hz,
-        z1: lz + hz,
-    }
-}
-
-/// Convert a local sub-box back into a world-space `BlenderSetElement` inheriting `host`'s yaw.
-fn local_box_to_world_element(
-    host: &BlenderSetElement,
-    suffix: &str,
-    b: LocalBox,
-) -> BlenderSetElement {
-    let lcx = 0.5 * (b.x0 + b.x1);
-    let lcz = 0.5 * (b.z0 + b.z1);
-    let rad = host.yaw_deg.to_radians();
-    let (s, c) = rad.sin_cos();
-    let wx = host.position[0] + (lcx * c + lcz * s);
-    let wz = host.position[2] + (-lcx * s + lcz * c);
-    let wy = host.position[1] + b.y0;
-    BlenderSetElement {
-        id: format!("{}_{}", host.id, suffix),
-        name: format!("{} ({})", host.name, suffix),
-        kind: "wall".to_string(),
-        position: [wx, wy, wz],
-        size: [b.width_x(), b.height_y(), b.depth_z()],
-        yaw_deg: host.yaw_deg,
-        is_hidden_volume: false,
-    }
-}
-
-/// Split an axis-aligned wall panel around every overlapping/bordering doorway,
-/// producing left jamb, right jamb, lintel header above opening, and sill (if raised).
-fn split_wall_around_doorways(panel: LocalBox, doors: &[LocalBox]) -> Vec<LocalBox> {
-    let along_x = panel.width_x() >= panel.depth_z();
-    let mut pieces = vec![panel];
-
-    for door in doors {
-        let mut next = Vec::with_capacity(pieces.len() + 3);
-        for p in pieces {
-            let perp_near = if along_x {
-                door.z0 <= p.z1 + DOORWAY_WALL_Z_TOL_M && door.z1 >= p.z0 - DOORWAY_WALL_Z_TOL_M
-            } else {
-                door.x0 <= p.x1 + DOORWAY_WALL_Z_TOL_M && door.x1 >= p.x0 - DOORWAY_WALL_Z_TOL_M
-            };
-            if !perp_near {
-                next.push(p);
-                continue;
-            }
-            let oy0 = p.y0.max(door.y0);
-            let oy1 = p.y1.min(door.y1);
-            if oy1 - oy0 <= MIN_WALL_SLICE_M {
-                next.push(p);
-                continue;
-            }
-            if along_x {
-                let ox0 = p.x0.max(door.x0);
-                let ox1 = p.x1.min(door.x1);
-                if ox1 - ox0 <= MIN_WALL_SLICE_M {
-                    next.push(p);
-                    continue;
-                }
-                if ox0 - p.x0 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { x1: ox0, ..p });
-                }
-                if p.x1 - ox1 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { x0: ox1, ..p });
-                }
-                if p.y1 - oy1 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { x0: ox0, x1: ox1, y0: oy1, ..p });
-                }
-                if oy0 - p.y0 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { x0: ox0, x1: ox1, y1: oy0, ..p });
-                }
-            } else {
-                let oz0 = p.z0.max(door.z0);
-                let oz1 = p.z1.min(door.z1);
-                if oz1 - oz0 <= MIN_WALL_SLICE_M {
-                    next.push(p);
-                    continue;
-                }
-                if oz0 - p.z0 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { z1: oz0, ..p });
-                }
-                if p.z1 - oz1 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { z0: oz1, ..p });
-                }
-                if p.y1 - oy1 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { z0: oz0, z1: oz1, y0: oy1, ..p });
-                }
-                if oy0 - p.y0 > MIN_WALL_SLICE_M {
-                    next.push(LocalBox { z0: oz0, z1: oz1, y1: oy0, ..p });
-                }
-            }
-        }
-        pieces = next;
-    }
-    pieces
-}
-
-/// Expand any building/shelter enclosure or standalone wall overlapping/bordering a `Doorway`
-/// into a hollow room (floor, roof/ceiling, back/left/right walls, and doorway-split front wall
-/// with left jamb, right jamb, and lintel header) so cameras inside the room can look cleanly
-/// out through the open doorway.
-pub fn expand_hollow_architecture(
-    elements: &[BlenderSetElement],
-    ground_y: f32,
-) -> Vec<BlenderSetElement> {
-    let doorways: Vec<&BlenderSetElement> = elements
-        .iter()
-        .filter(|e| !e.is_hidden_volume && is_doorway_kind(&e.kind))
-        .collect();
-    if doorways.is_empty() {
-        return elements.to_vec();
-    }
-
-    let mut out = Vec::with_capacity(elements.len() + 8);
-    for el in elements {
-        if el.is_hidden_volume || is_doorway_kind(&el.kind) {
-            out.push(el.clone());
-            continue;
-        }
-        let sx = el.size[0].abs();
-        let sy = el.size[1].abs();
-        let sz = el.size[2].abs();
-        let host_local = LocalBox {
-            x0: -0.5 * sx,
-            x1: 0.5 * sx,
-            y0: 0.0,
-            y1: sy,
-            z0: -0.5 * sz,
-            z1: 0.5 * sz,
-        };
-        let local_doors: Vec<LocalBox> = doorways
-            .iter()
-            .map(|d| doorway_in_host_local(d, el))
-            .filter(|db| host_local.overlaps_y(db) && host_local.near_xz(db, DOORWAY_BORDER_MARGIN_M))
-            .collect();
-
-        if local_doors.is_empty() {
-            out.push(el.clone());
-            continue;
-        }
-
-        if is_enclosure_kind(&el.kind) && sx >= 1.5 && sz >= 1.5 && sy >= 1.2 {
-            let t = (sx.min(sz) * 0.12).clamp(0.14, 0.24);
-            let floor_t = if el.position[1] <= ground_y + 0.15 {
-                (sy * 0.04).clamp(0.05, 0.08)
-            } else {
-                0.0
-            };
-            let roof_t = t.min(sy * 0.15).max(0.08);
-            if floor_t > 0.0 {
-                let floor = LocalBox { y0: 0.0, y1: floor_t, ..host_local };
-                out.push(local_box_to_world_element(el, "floor", floor));
-            }
-            let roof = LocalBox { y0: sy - roof_t, y1: sy, ..host_local };
-            out.push(local_box_to_world_element(el, "roof", roof));
-
-            let wy0 = floor_t;
-            let wy1 = (sy - roof_t).max(wy0 + 0.1);
-            let walls = [
-                ("south", LocalBox { x0: host_local.x0, x1: host_local.x1, y0: wy0, y1: wy1, z0: host_local.z1 - t, z1: host_local.z1 }),
-                ("north", LocalBox { x0: host_local.x0, x1: host_local.x1, y0: wy0, y1: wy1, z0: host_local.z0, z1: host_local.z0 + t }),
-                ("west", LocalBox { x0: host_local.x0, x1: host_local.x0 + t, y0: wy0, y1: wy1, z0: host_local.z0 + t, z1: host_local.z1 - t }),
-                ("east", LocalBox { x0: host_local.x1 - t, x1: host_local.x1, y0: wy0, y1: wy1, z0: host_local.z0 + t, z1: host_local.z1 - t }),
-            ];
-            for (tag, wall_box) in walls {
-                let pieces = split_wall_around_doorways(wall_box, &local_doors);
-                for (i, piece) in pieces.into_iter().enumerate() {
-                    let sfx = if i == 0 { format!("wall_{tag}") } else { format!("wall_{tag}_{i}") };
-                    out.push(local_box_to_world_element(el, &sfx, piece));
-                }
-            }
-        } else if is_wall_kind(&el.kind) {
-            let pieces = split_wall_around_doorways(host_local, &local_doors);
-            for (i, piece) in pieces.into_iter().enumerate() {
-                out.push(local_box_to_world_element(el, &format!("seg_{i}"), piece));
-            }
-        } else {
-            out.push(el.clone());
-        }
-    }
-    out
-}
-
-/// Deterministic VCUE Blender scene-builder and dual-phase (Start & End pose) multi-pass renderer.
-/// Compatible with both Blender 4.0.2 and Blender 5.2.x in headless CPU Cycles mode.
-pub const BLENDER_DRIVER_SCRIPT: &str = r#"
+/// Core 17-bone articulated mannequin rig, FK/look_at/ground-snap solver, and material helpers.
+pub const BLENDER_RIG_SCRIPT: &str = r#"
 import bpy, bmesh, json, math, os, sys
-from mathutils import Vector, Euler
+from mathutils import Vector, Euler, Matrix
+from bpy_extras.object_utils import world_to_camera_view
 
-def v_to_b(p): return Vector((float(p[0]), -float(p[2]), float(p[1])))
+B_FROM_W = Matrix((
+    (1.0,  0.0,  0.0, 0.0),
+    (0.0,  0.0, -1.0, 0.0),
+    (0.0,  1.0,  0.0, 0.0),
+    (0.0,  0.0,  0.0, 1.0),
+))
+
+def v_to_b(p):
+    return Vector((float(p[0]), -float(p[2]), float(p[1])))
 
 def enable_nodes(item):
     if hasattr(item, "use_nodes"):
@@ -325,37 +75,84 @@ def set_world_bg(scene, rgba, strength):
     out = nt.nodes.new("ShaderNodeOutputWorld")
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
-def link_mesh(col, name, bm, loc, rot=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0), parent=None, mat=None):
+def link_mesh(col, name, bm, loc=(0.0,0.0,0.0), rot=(0.0,0.0,0.0), scale=(1.0,1.0,1.0), parent=None, mat=None):
     mesh = bpy.data.meshes.new(name + "_Mesh"); bm.to_mesh(mesh); bm.free()
     obj = bpy.data.objects.new(name, mesh)
     obj.location = loc; obj.rotation_euler = rot; obj.scale = scale
     if mat is not None: obj.data.materials.append(mat)
     col.objects.link(obj)
-    if parent is not None: obj.parent = parent
+    if parent is not None:
+        obj.parent = parent
+        obj.matrix_parent_inverse = Matrix.Identity(4)
     return obj
 
-def add_box(col, name, dims, loc, rot=(0.0, 0.0, 0.0), parent=None, mat=None):
+def add_box(col, name, dims, loc, rot=(0.0,0.0,0.0), parent=None, mat=None):
     bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1.0)
     sc = (max(dims[0], 0.01), max(dims[1], 0.01), max(dims[2], 0.01))
     return link_mesh(col, name, bm, loc, rot, sc, parent, mat)
 
-def add_cyl(col, name, radius, depth, loc, rot=(0.0, 0.0, 0.0), parent=None, mat=None):
+def add_cyl(col, name, radius, depth, loc, rot=(0.0,0.0,0.0), parent=None, mat=None):
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=14, radius1=radius, radius2=radius, depth=depth)
-    return link_mesh(col, name, bm, loc, rot, (1.0, 1.0, 1.0), parent, mat)
+    return link_mesh(col, name, bm, loc, rot, (1.0,1.0,1.0), parent, mat)
 
 def add_sphere(col, name, radius, loc, parent=None, mat=None):
     bm = bmesh.new(); bmesh.ops.create_uvsphere(bm, u_segments=14, v_segments=10, radius=radius)
-    return link_mesh(col, name, bm, loc, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), parent, mat)
+    return link_mesh(col, name, bm, loc, (0.0,0.0,0.0), (1.0,1.0,1.0), parent, mat)
 
-POSE_PRESETS = {
-    "standing": (0.94, 0.0, 0.0, 0.0, (0.08, 0.14, 0.0), (-0.12, 0.0, 0.0), (0.08, -0.14, 0.0), (-0.12, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
-    "looking_up": (0.94, -0.10, -0.52, 0.0, (-0.55, 0.30, 0.0), (-0.35, 0.0, 0.0), (-0.55, -0.30, 0.0), (-0.35, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
-    "walking_backward_cloak": (0.92, 0.08, 0.0, 0.0, (-1.25, 0.48, 0.25), (-0.60, 0.0, 0.0), (-1.25, -0.48, -0.25), (-0.60, 0.0, 0.0), (0.28, 0.0, 0.0), (-0.28, 0.0, 0.0)),
-    "kneeling": (0.56, 0.18, 0.24, 0.0, (-0.50, 0.22, 0.0), (-0.85, 0.0, 0.0), (-0.50, -0.22, 0.0), (-0.85, 0.0, 0.0), (1.25, 0.0, 0.0), (1.25, 0.0, 0.0)),
-    "sitting": (0.48, 0.04, 0.05, 0.0, (-0.35, 0.16, 0.0), (-0.75, 0.0, 0.0), (-0.35, -0.16, 0.0), (-0.75, 0.0, 0.0), (-1.30, 0.0, 0.0), (-1.30, 0.0, 0.0)),
-    "proclaiming": (0.95, -0.06, -0.18, 0.0, (-0.45, 0.55, 0.0), (-0.25, 0.0, 0.0), (-2.25, -0.30, 0.0), (-0.20, 0.0, 0.0), (0.12, 0.0, 0.0), (-0.12, 0.0, 0.0)),
-    "resting_aged": (0.26, -0.85, -0.20, 0.18, (0.15, 0.42, 0.0), (-0.15, 0.0, 0.0), (0.15, -0.42, 0.0), (-0.15, 0.0, 0.0), (-1.38, 0.08, 0.0), (-1.32, -0.08, 0.0)),
+def add_local_aabb_mesh(col, name, bmin, bmax, parent, mat):
+    bm = bmesh.new()
+    x0, y0, z0 = bmin; x1, y1, z1 = bmax
+    vs = [bm.verts.new(p) for p in [
+        (x0,y0,z0),(x1,y0,z0),(x1,y1,z0),(x0,y1,z0),
+        (x0,y0,z1),(x1,y0,z1),(x1,y1,z1),(x0,y1,z1),
+    ]]
+    for q in [(4,5,6,7),(1,0,3,2),(5,1,2,6),(0,4,7,3),(7,6,2,3),(0,1,5,4)]:
+        bm.faces.new([vs[i] for i in q])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return link_mesh(col, name, bm, (0.0,0.0,0.0), (0.0,0.0,0.0), (1.0,1.0,1.0), parent, mat)
+
+def add_nose_wedge(col, name, parent, mat):
+    bm = bmesh.new()
+    v_tip = bm.verts.new((0.0, 0.10, 0.155))
+    v_top = bm.verts.new((0.0, 0.135, 0.095))
+    v_l   = bm.verts.new((0.025, 0.085, 0.095))
+    v_r   = bm.verts.new((-0.025, 0.085, 0.095))
+    for tri in [(v_top, v_l, v_tip), (v_top, v_tip, v_r), (v_l, v_r, v_tip), (v_top, v_r, v_l)]:
+        bm.faces.new(tri)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return link_mesh(col, name, bm, (0.0,0.0,0.0), (0.0,0.0,0.0), (1.0,1.0,1.0), parent, mat)
+
+# 17-bone articulated mannequin skeleton in world coordinates (+X East, +Y Up, +Z South).
+# Rest height = 1.83m (feet min_y = -0.05, head max_y = 1.78).
+BONE_TREE = [
+    ("Hips",          None,            (0.0,     0.94, 0.0), (-0.1344,-0.07,-0.09),  (0.1344, 0.07, 0.09),   "torso"),
+    ("Spine",         "Hips",          (0.0,     0.12, 0.0), (-0.1386, 0.0, -0.085), (0.1386, 0.20, 0.085),  "torso"),
+    ("Chest",         "Spine",         (0.0,     0.20, 0.0), (-0.1575, 0.0, -0.095), (0.1575, 0.22, 0.095),  "torso"),
+    ("Neck",          "Chest",         (0.0,     0.22, 0.0), (-0.05,   0.0, -0.05),  (0.05,   0.08, 0.05),   "head"),
+    ("Head",          "Neck",          (0.0,     0.08, 0.0), (-0.085,  0.0, -0.10),  (0.085,  0.22, 0.10),   "head"),
+    ("LeftUpperArm",  "Chest",         (0.1827,  0.18, 0.0), (-0.045, -0.28,-0.045), (0.045,  0.0,  0.045),  "l_upper_arm"),
+    ("LeftLowerArm",  "LeftUpperArm",  (0.0,    -0.28, 0.0), (-0.0375,-0.25,-0.0375),(0.0375, 0.0,  0.0375), "l_lower_arm"),
+    ("LeftHand",      "LeftLowerArm",  (0.0,    -0.25, 0.0), (-0.03,  -0.10,-0.04),  (0.03,   0.0,  0.04),   "l_lower_arm"),
+    ("RightUpperArm", "Chest",         (-0.1827, 0.18, 0.0), (-0.045, -0.28,-0.045), (0.045,  0.0,  0.045),  "r_upper_arm"),
+    ("RightLowerArm", "RightUpperArm", (0.0,    -0.28, 0.0), (-0.0375,-0.25,-0.0375),(0.0375, 0.0,  0.0375), "r_lower_arm"),
+    ("RightHand",     "RightLowerArm", (0.0,    -0.25, 0.0), (-0.03,  -0.10,-0.04),  (0.03,   0.0,  0.04),   "r_lower_arm"),
+    ("LeftUpperLeg",  "Hips",          (0.08602,-0.05, 0.0), (-0.06,  -0.44,-0.06),  (0.06,   0.0,  0.06),   "l_leg"),
+    ("LeftLowerLeg",  "LeftUpperLeg",  (0.0,    -0.44, 0.0), (-0.0475,-0.43,-0.0475),(0.0475, 0.0,  0.0475), "l_leg"),
+    ("LeftFoot",      "LeftLowerLeg",  (0.0,    -0.43, 0.0), (-0.045, -0.07,-0.06),  (0.045,  0.0,  0.16),   "l_leg"),
+    ("RightUpperLeg", "Hips",          (-0.08602,-0.05,0.0), (-0.06,  -0.44,-0.06),  (0.06,   0.0,  0.06),   "r_leg"),
+    ("RightLowerLeg", "RightUpperLeg", (0.0,    -0.44, 0.0), (-0.0475,-0.43,-0.0475),(0.0475, 0.0,  0.0475), "r_leg"),
+    ("RightFoot",     "RightLowerLeg", (0.0,    -0.43, 0.0), (-0.045, -0.07,-0.06),  (0.045,  0.0,  0.16),   "r_leg"),
+]
+
+LEGACY_PRESET_BONES = {
+    "standing": {"LeftUpperArm": [0.0,0.0,5.0], "RightUpperArm": [0.0,0.0,-5.0], "LeftLowerArm": [-8.0,0.0,0.0], "RightLowerArm": [-8.0,0.0,0.0]},
+    "looking_up": {"Spine": [-6.0,0.0,0.0], "Neck": [-12.0,0.0,0.0], "Head": [-22.0,0.0,0.0], "LeftUpperArm": [-28.0,0.0,14.0], "RightUpperArm": [-28.0,0.0,-14.0], "LeftLowerArm": [-22.0,0.0,0.0], "RightLowerArm": [-22.0,0.0,0.0]},
+    "walking_backward_cloak": {"Spine": [8.0,0.0,0.0], "Chest": [4.0,0.0,0.0], "LeftUpperArm": [-65.0,0.0,15.0], "RightUpperArm": [-65.0,0.0,-15.0], "LeftLowerArm": [-40.0,0.0,0.0], "RightLowerArm": [-40.0,0.0,0.0], "LeftUpperLeg": [14.0,0.0,0.0], "RightUpperLeg": [-14.0,0.0,0.0]},
+    "kneeling": {"Spine": [8.0,0.0,0.0], "Chest": [6.0,0.0,0.0], "LeftUpperLeg": [-10.0,0.0,0.0], "RightUpperLeg": [-10.0,0.0,0.0], "LeftLowerLeg": [105.0,0.0,0.0], "RightLowerLeg": [105.0,0.0,0.0], "LeftFoot": [65.0,0.0,0.0], "RightFoot": [65.0,0.0,0.0]},
+    "sitting": {"Hips": [-12.0,0.0,0.0], "Spine": [12.0,0.0,0.0], "LeftUpperLeg": [-105.0,0.0,10.0], "RightUpperLeg": [-105.0,0.0,-10.0], "LeftLowerLeg": [85.0,0.0,0.0], "RightLowerLeg": [85.0,0.0,0.0], "LeftFoot": [40.0,0.0,0.0], "RightFoot": [40.0,0.0,0.0]},
+    "proclaiming": {"Spine": [-4.0,0.0,0.0], "Head": [-10.0,0.0,0.0], "RightUpperArm": [-128.0,0.0,-16.0], "RightLowerArm": [-12.0,0.0,0.0], "LeftUpperArm": [-22.0,0.0,12.0], "LeftLowerArm": [-15.0,0.0,0.0]},
+    "resting_aged": {"Hips": [-18.0,0.0,0.0], "Spine": [26.0,0.0,0.0], "Chest": [16.0,0.0,0.0], "Neck": [20.0,0.0,0.0], "Head": [16.0,0.0,0.0], "LeftUpperLeg": [-115.0,0.0,12.0], "RightUpperLeg": [-115.0,0.0,-12.0], "LeftLowerLeg": [84.0,0.0,0.0], "RightLowerLeg": [84.0,0.0,0.0]},
 }
 
 POSE_COLORS = {
@@ -369,78 +166,160 @@ def tag_limb(obj, cid, part):
     obj["vcue_role"] = "character_limb"; obj["vcue_char_id"] = cid
     obj["vcue_part"] = part; obj["vcue_pose_rgb"] = list(POSE_COLORS.get(part, (0.9, 0.9, 0.9)))
 
+def euler_xyz_mat(deg3):
+    rx, ry, rz = math.radians(float(deg3[0])), math.radians(float(deg3[1])), math.radians(float(deg3[2]))
+    return Matrix.Rotation(rx, 4, "X") @ Matrix.Rotation(ry, 4, "Y") @ Matrix.Rotation(rz, 4, "Z")
+
+def rest_bone_rx_deg(mannequin_kind, bone_name):
+    if mannequin_kind == "elderly" and bone_name in ("Spine", "Chest"):
+        return 8.0
+    return 0.0
+
+def eval_fk(root_mat, bones_deg, mannequin_kind):
+    mats = {}
+    local_mats = {}
+    node_bbs = {}
+    tot_min = Vector((1e9, 1e9, 1e9))
+    tot_max = Vector((-1e9, -1e9, -1e9))
+    for name, parent, trans, bmin, bmax, _ in BONE_TREE:
+        pmat = mats[parent] if parent is not None else root_mat
+        rrx = rest_bone_rx_deg(mannequin_kind, name)
+        rmat = Matrix.Rotation(math.radians(rrx), 4, "X") if rrx != 0.0 else Matrix.Identity(4)
+        drot = euler_xyz_mat(bones_deg[name]) if name in bones_deg else Matrix.Identity(4)
+        lmat = Matrix.Translation(Vector(trans)) @ rmat @ drot
+        wmat = pmat @ lmat
+        mats[name] = wmat
+        local_mats[name] = lmat
+        nmin = Vector((1e9, 1e9, 1e9)); nmax = Vector((-1e9, -1e9, -1e9))
+        for cx in (bmin[0], bmax[0]):
+            for cy in (bmin[1], bmax[1]):
+                for cz in (bmin[2], bmax[2]):
+                    wp = wmat @ Vector((cx, cy, cz))
+                    for i in range(3):
+                        if wp[i] < nmin[i]: nmin[i] = wp[i]
+                        if wp[i] > nmax[i]: nmax[i] = wp[i]
+                        if wp[i] < tot_min[i]: tot_min[i] = wp[i]
+                        if wp[i] > tot_max[i]: tot_max[i] = wp[i]
+        node_bbs[name] = (nmin, nmax)
+    return mats, local_mats, node_bbs, (tot_min, tot_max)
+
+def rest_height_for_mannequin(mannequin_kind):
+    _, _, _, (tmin, tmax) = eval_fk(Matrix.Identity(4), {}, mannequin_kind)
+    return max(tmax.y - tmin.y, 0.5)
+
+def resolve_bones_dict(ch, use_end=False):
+    if use_end:
+        eb = ch.get("end_pose_bones_deg")
+        if isinstance(eb, dict) and len(eb) > 0:
+            return {k: [float(v[0]), float(v[1]), float(v[2])] for k, v in eb.items()}
+        ep = ch.get("end_pose_name") or ch.get("end_pose")
+        if ep and str(ep).strip().lower() != str(ch.get("pose_name") or ch.get("pose", "")).strip().lower():
+            lp = str(ep).strip().lower()
+            if lp in LEGACY_PRESET_BONES:
+                return {k: list(v) for k, v in LEGACY_PRESET_BONES[lp].items()}
+    pb = ch.get("pose_bones_deg")
+    if isinstance(pb, dict) and len(pb) > 0:
+        return {k: [float(v[0]), float(v[1]), float(v[2])] for k, v in pb.items()}
+    pname = str(ch.get("pose_name") or ch.get("pose", "standing")).strip().lower()
+    if pname in LEGACY_PRESET_BONES:
+        return {k: list(v) for k, v in LEGACY_PRESET_BONES[pname].items()}
+    return {}
+
+def solve_character_rig(ch, use_end=False):
+    pos = list(ch["end_pos"]) if (use_end and ch.get("end_pos") is not None) else list(ch["pos"])
+    yaw = float(ch["end_yaw_deg"]) if (use_end and ch.get("end_yaw_deg") is not None) else float(ch.get("yaw_deg", 0.0))
+    hm = max(float(ch.get("height_m", 1.82)), 0.50)
+    m_kind = str(ch.get("mannequin") or "adult_male").strip().lower()
+    rest_h = rest_height_for_mannequin(m_kind)
+    scale = max(0.5, min(1.6, hm / rest_h))
+    bones = resolve_bones_dict(ch, use_end=use_end)
+
+    def make_root_w(p):
+        return (Matrix.Translation(Vector((float(p[0]), float(p[1]), float(p[2]))))
+                @ Matrix.Rotation(math.radians(yaw), 4, "Y")
+                @ Matrix.Diagonal((scale, scale, scale, 1.0)))
+
+    mats0, _, bbs0, _ = eval_fk(make_root_w(pos), bones, m_kind)
+    la = ch.get("look_at_m")
+    if la is not None and not use_end:
+        neck_mat = mats0.get("Neck") or mats0.get("Chest")
+        head_bb = bbs0.get("Head")
+        if neck_mat is not None and head_bb is not None:
+            head_origin = (head_bb[0] + head_bb[1]) * 0.5
+            wdir = Vector((float(la[0]), float(la[1]), float(la[2]))) - head_origin
+            if wdir.length_squared > 1e-6:
+                wdir.normalize()
+                neck_rot = neck_mat.to_3x3().normalized().to_quaternion()
+                ldir = (neck_rot.inverted() @ wdir).normalized()
+                yaw_c = max(-70.0, min(70.0, math.degrees(math.atan2(ldir.x, ldir.z))))
+                pitch_c = max(-45.0, min(45.0, math.degrees(math.atan2(-ldir.y, math.hypot(ldir.x, ldir.z)))))
+                eh = list(bones.get("Head", [0.0, 0.0, 0.0]))
+                bones["Head"] = [eh[0] + pitch_c * 0.65, eh[1] + yaw_c * 0.65, eh[2]]
+                en = list(bones.get("Neck", [0.0, 0.0, 0.0]))
+                bones["Neck"] = [en[0] + pitch_c * 0.35, en[1] + yaw_c * 0.35, en[2]]
+
+    _, _, _, (tmin1, _) = eval_fk(make_root_w(pos), bones, m_kind)
+    expected_floor_y = float(pos[1])
+    snap_y = expected_floor_y - tmin1.y
+    snapped_pos = [float(pos[0]), float(pos[1]) + snap_y, float(pos[2])]
+    root_w = make_root_w(snapped_pos)
+    mats, local_mats, bbs, tot_bb = eval_fk(root_w, bones, m_kind)
+    return root_w, mats, local_mats, bbs, tot_bb
+
 def build_mannequin(col, ch, idx):
     cid = ch["id"]
-    hm = max(float(ch.get("height_m", 1.80)), 0.50)
-    s = hm / 1.80
-    pose_name = str(ch.get("pose", "standing")).strip().lower()
-    pz_r, t_rx, h_rx, h_rz, lau, lal, rau, ral, ll, rl = POSE_PRESETS.get(pose_name, POSE_PRESETS["standing"])
+    hm = max(float(ch.get("height_m", 1.82)), 0.50)
+    root_w, mats, local_mats, bbs, tot_bb = solve_character_rig(ch, use_end=False)
+
     root = bpy.data.objects.new(f"VCUE_Char_{cid}", None)
-    root.empty_display_type = "ARROWS"; root.empty_display_size = 0.35 * s
-    root.location = v_to_b(ch["pos"])
-    root.rotation_euler = Euler((0.0, 0.0, math.radians(float(ch.get("yaw_deg", 0.0)))), "XYZ")
+    root.empty_display_type = "ARROWS"; root.empty_display_size = 0.28
+    root.matrix_basis = B_FROM_W @ root_w
     root["vcue_role"] = "character_root"; root["vcue_char_id"] = cid
-    root["vcue_height_m"] = hm; root["vcue_pose"] = pose_name
-    if ch.get("end_pos") is not None: root["vcue_end_pos"] = [float(v) for v in ch["end_pos"]]
-    if ch.get("end_yaw_deg") is not None: root["vcue_end_yaw_deg"] = float(ch["end_yaw_deg"])
-    if ch.get("end_pose") is not None: root["vcue_end_pose"] = str(ch["end_pose"]).strip().lower()
+    root["vcue_height_m"] = hm
+    root["vcue_char_spec"] = json.dumps(ch)
     col.objects.link(root)
 
     pal = [(0.76, 0.54, 0.36, 1.0), (0.36, 0.56, 0.74, 1.0), (0.50, 0.68, 0.42, 1.0), (0.70, 0.44, 0.58, 1.0)]
-    bmat = make_principled(f"VCUE_CharMat_{cid}", pal[idx % len(pal)], 0.62)
+    rgb = ch.get("color_rgb")
+    bcol = (rgb[0]/255.0, rgb[1]/255.0, rgb[2]/255.0, 1.0) if (isinstance(rgb, list) and len(rgb) == 3) else pal[idx % len(pal)]
+    bmat = make_principled(f"VCUE_CharMat_{cid}", bcol, 0.65)
     hmat = make_principled(f"VCUE_HeadMat_{cid}", (0.86, 0.73, 0.60, 1.0), 0.55)
-    pz, torso_h = pz_r * s, 0.54 * s
-    torso = add_box(col, f"{cid}_torso", (0.36*s, 0.22*s, torso_h), (0.0, 0.0, pz + torso_h*0.5), (t_rx, 0.0, 0.0), root, bmat)
-    torso["vcue_joint"] = "torso"; tag_limb(torso, cid, "torso")
-    head = add_sphere(col, f"{cid}_head", 0.115*s, (0.0, -0.02*s, pz + torso_h + 0.16*s), root, hmat)
-    head.rotation_euler = Euler((h_rx, 0.0, h_rz), "XYZ"); head["vcue_joint"] = "head"; tag_limb(head, cid, "head")
-    tag_limb(add_box(col, f"{cid}_nose", (0.04*s, 0.06*s, 0.04*s), (0.0, -0.12*s, 0.0), (0.0, 0.0, 0.0), head, hmat), cid, "head")
+    nmat = make_principled(f"VCUE_NoseMat_{cid}", (0.95, 0.35, 0.22, 1.0), 0.50)
 
-    sh_z = pz + torso_h - 0.06 * s
-    for side, sx, urot, lrot, upart, lpart in [("L", -0.24*s, lau, lal, "l_upper_arm", "l_lower_arm"), ("R", 0.24*s, rau, ral, "r_upper_arm", "r_lower_arm")]:
-        sh = bpy.data.objects.new(f"{cid}_{side}_sh", None)
-        sh.location = (sx, 0.0, sh_z); sh.rotation_euler = Euler(urot, "XYZ"); sh.parent = root
-        sh["vcue_joint"] = f"{side.lower()}_sh"; col.objects.link(sh)
-        tag_limb(add_cyl(col, f"{cid}_{upart}", 0.048*s, 0.30*s, (0.0, 0.0, -0.15*s), (0.0, 0.0, 0.0), sh, bmat), cid, upart)
-        elb = bpy.data.objects.new(f"{cid}_{side}_el", None)
-        elb.location = (0.0, 0.0, -0.30*s); elb.rotation_euler = Euler(lrot, "XYZ"); elb.parent = sh
-        elb["vcue_joint"] = f"{side.lower()}_el"; col.objects.link(elb)
-        tag_limb(add_cyl(col, f"{cid}_{lpart}", 0.040*s, 0.28*s, (0.0, 0.0, -0.14*s), (0.0, 0.0, 0.0), elb, bmat), cid, lpart)
+    bone_objs = {}
+    for name, parent, _, bmin, bmax, part in BONE_TREE:
+        bobj = bpy.data.objects.new(f"{cid}_{name}", None)
+        bobj.empty_display_type = "PLAIN_AXES"; bobj.empty_display_size = 0.05
+        col.objects.link(bobj)
+        bobj.parent = bone_objs[parent] if parent is not None else root
+        bobj.matrix_parent_inverse = Matrix.Identity(4)
+        bobj.matrix_basis = local_mats[name]
+        bobj["vcue_bone"] = name; bobj["vcue_char_id"] = cid
+        bone_objs[name] = bobj
 
-    leg_len = max(0.32 * s, pz)
-    for side, hx, lrot, lpart in [("L", -0.10*s, ll, "l_leg"), ("R", 0.10*s, rl, "r_leg")]:
-        hip = bpy.data.objects.new(f"{cid}_{side}_hip", None)
-        hip.location = (hx, 0.0, pz); hip.rotation_euler = Euler(lrot, "XYZ"); hip.parent = root
-        hip["vcue_joint"] = f"{side.lower()}_hip"; col.objects.link(hip)
-        tag_limb(add_cyl(col, f"{cid}_{lpart}", 0.062*s, leg_len, (0.0, 0.0, -leg_len*0.5), (0.0, 0.0, 0.0), hip, bmat), cid, lpart)
+        mat = hmat if name == "Head" else bmat
+        mobj = add_local_aabb_mesh(col, f"{cid}_{name}_mesh", bmin, bmax, bobj, mat)
+        tag_limb(mobj, cid, part)
+        mobj["vcue_bone_mesh"] = name
+        if name == "Head":
+            nose = add_nose_wedge(col, f"{cid}_nose", bobj, nmat)
+            tag_limb(nose, cid, "head")
+
+    return {"id": cid, "mats": mats, "bbs": bbs, "tot_bb": tot_bb, "yaw_deg": float(ch.get("yaw_deg", 0.0))}
 
 def apply_end_poses(scene):
     for root in [o for o in scene.objects if o.get("vcue_role") == "character_root"]:
-        if root.get("vcue_end_pos") is not None:
-            root.location = v_to_b(root["vcue_end_pos"])
-        if root.get("vcue_end_yaw_deg") is not None:
-            root.rotation_euler = Euler((0.0, 0.0, math.radians(float(root["vcue_end_yaw_deg"]))), "XYZ")
-        ep = root.get("vcue_end_pose")
-        if ep and ep != root.get("vcue_pose"):
-            s = max(float(root.get("vcue_height_m", 1.80)), 0.50) / 1.80
-            pz_r, t_rx, h_rx, h_rz, lau, lal, rau, ral, ll, rl = POSE_PRESETS.get(str(ep).lower(), POSE_PRESETS["standing"])
-            pz, torso_h = pz_r * s, 0.54 * s
-            sh_z = pz + torso_h - 0.06 * s
-            jmap = {
-                "torso": ((0.0, 0.0, pz + torso_h*0.5), (t_rx, 0.0, 0.0)),
-                "head": ((0.0, -0.02*s, pz + torso_h + 0.16*s), (h_rx, 0.0, h_rz)),
-                "l_sh": ((-0.24*s, 0.0, sh_z), lau), "r_sh": ((0.24*s, 0.0, sh_z), rau),
-                "l_el": ((0.0, 0.0, -0.30*s), lal), "r_el": ((0.0, 0.0, -0.30*s), ral),
-                "l_hip": ((-0.10*s, 0.0, pz), ll), "r_hip": ((0.10*s, 0.0, pz), rl),
-            }
-            stack = list(root.children)
-            while stack:
-                c = stack.pop()
-                stack.extend(c.children)
-                jt = c.get("vcue_joint")
-                if jt in jmap:
-                    c.location = jmap[jt][0]; c.rotation_euler = Euler(jmap[jt][1], "XYZ")
-            root["vcue_pose"] = str(ep).lower()
+        raw = root.get("vcue_char_spec")
+        if not raw: continue
+        ch = json.loads(raw)
+        root_w, _, local_mats, _, _ = solve_character_rig(ch, use_end=True)
+        root.matrix_basis = B_FROM_W @ root_w
+        stack = list(root.children)
+        while stack:
+            c = stack.pop(); stack.extend(c.children)
+            bn = c.get("vcue_bone")
+            if bn in local_mats:
+                c.matrix_basis = local_mats[bn]
     if scene.camera is not None and scene.get("vcue_end_cam_pos") is not None:
         cloc = v_to_b(scene["vcue_end_cam_pos"])
         ctgt = v_to_b(scene.get("vcue_end_cam_look_at") or scene.get("vcue_cam_target") or [0.0, 1.4, 0.0])
@@ -451,15 +330,22 @@ def apply_end_poses(scene):
             scene["vcue_cam_target"] = list(scene["vcue_end_cam_look_at"])
     bpy.context.view_layer.update()
 
+"#;
+
+/// Scene assembly, Cycles multi-pass rendering (Start + End), and CLI entrypoint.
+pub const BLENDER_MAIN_SCRIPT: &str = r#"
 def build_scene(spec):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene; col = scene.collection
     gy = float(spec.get("ground_y", 0.0))
-    g = add_box(col, "VCUE_Ground", (48.0, 48.0, 0.08), (0.0, 0.0, gy - 0.04), (0.0, 0.0, 0.0), None, make_principled("VCUE_GroundMat", (0.40, 0.37, 0.32, 1.0), 0.90))
+    g = add_box(col, "VCUE_Ground", (72.0, 72.0, 0.08), (0.0, 0.0, gy - 0.045), (0.0, 0.0, 0.0), None, make_principled("VCUE_GroundMat", (0.40, 0.37, 0.32, 1.0), 0.90))
     g["vcue_role"] = "ground"
-    wall_mat = make_principled("VCUE_WallMat", (0.58, 0.52, 0.44, 1.0), 0.84)
+    wall_mat = make_principled("VCUE_WallMat", (0.52, 0.45, 0.36, 1.0), 0.84)
+    roof_mat = make_principled("VCUE_RoofMat", (0.64, 0.54, 0.38, 1.0), 0.86)
     prop_mat = make_principled("VCUE_PropMat", (0.50, 0.45, 0.38, 1.0), 0.75)
     frame_mat = make_principled("VCUE_DoorFrameMat", (0.42, 0.30, 0.20, 1.0), 0.78)
+
+    openings = [e for e in spec.get("elements", []) if not e.get("is_hidden_volume", False) and str(e.get("kind", "")).strip().lower() in ("doorway", "door", "opening", "arch")]
 
     for el in spec.get("elements", []):
         eid, kind = el["id"], str(el.get("kind", "box")).strip().lower()
@@ -470,6 +356,8 @@ def build_scene(spec):
         if el.get("is_hidden_volume", False):
             hv = add_box(col, f"VCUE_Hidden_{eid}", (sx, sz_d, sy), center, (0.0, 0.0, yaw))
             hv.display_type = "WIRE"; hv.hide_render = True; hv["vcue_role"] = "hidden_volume"
+        elif kind == "gable_roof" or "gable" in eid.lower():
+            build_gable_roof(col, el, openings, roof_mat, wall_mat)
         elif kind in ("doorway", "door", "opening", "arch"):
             dr = bpy.data.objects.new(f"VCUE_Door_{eid}", None)
             dr.location = Vector((float(pos[0]), -float(pos[2]), float(pos[1]))); dr.rotation_euler = Euler((0.0, 0.0, yaw), "XYZ")
@@ -492,7 +380,9 @@ def build_scene(spec):
             mat = wall_mat if kind in ("wall", "tent", "curtain", "structure", "architecture", "shelter") else prop_mat
             add_box(col, f"VCUE_Set_{eid}", (sx, sz_d, sy), center, (0.0, 0.0, yaw), None, mat)["vcue_role"] = "set_element"
 
-    for idx, ch in enumerate(spec.get("characters", [])): build_mannequin(col, ch, idx)
+    char_evals = [build_mannequin(col, ch, idx) for idx, ch in enumerate(spec.get("characters", []))]
+    build_props(col, spec.get("props", []), char_evals)
+    build_rainbow_arc(col, spec)
 
     cd = bpy.data.cameras.new("VCUE_Camera")
     cd.lens = max(float(spec.get("focal_mm", 35.0)), 8.0); cd.sensor_fit = "VERTICAL"; cd.sensor_height = 24.0
@@ -504,6 +394,7 @@ def build_scene(spec):
     cam.location = cloc; cam.rotation_euler = lv.to_track_quat("-Z", "Y").to_euler()
     col.objects.link(cam); scene.camera = cam
     scene["vcue_cam_target"] = [float(v) for v in spec["camera_look_at"]]
+    scene["vcue_shot_id"] = str(spec.get("shot_id", "shot"))
     if spec.get("end_camera_pos") is not None:
         scene["vcue_end_cam_pos"] = [float(v) for v in spec["end_camera_pos"]]
     if spec.get("end_camera_look_at") is not None:
@@ -511,19 +402,27 @@ def build_scene(spec):
 
     sd = bpy.data.lights.new("VCUE_Sun", type="SUN"); sd.energy = 3.5
     sun = bpy.data.objects.new("VCUE_Sun", sd)
-    az, el = math.radians(float(spec.get("sun_azimuth_deg", 135.0))), math.radians(float(spec.get("sun_elevation_deg", 35.0)))
+    az_d, el_d = float(spec.get("sun_azimuth_deg", 135.0)), float(spec.get("sun_elevation_deg", 35.0))
+    az, el = math.radians(az_d), math.radians(el_d)
     to_sun = Vector((math.sin(az)*math.cos(el), math.cos(az)*math.cos(el), math.sin(el)))
     if to_sun.length < 1e-4: to_sun = Vector((0.5, 0.5, 0.7)).normalized()
     sun.location = (0.0, 0.0, gy + 12.0); sun.rotation_euler = (-to_sun).to_track_quat("-Z", "Y").to_euler()
     col.objects.link(sun)
 
-    set_world_bg(scene, (0.34, 0.42, 0.54, 1.0), 1.0)
+    if el_d <= 15.0 and az_d >= 200.0:
+        sky_rgba = (0.72, 0.48, 0.30, 1.0)
+    elif el_d <= 15.0:
+        sky_rgba = (0.58, 0.56, 0.52, 1.0)
+    else:
+        sky_rgba = (0.38, 0.47, 0.60, 1.0)
+    scene["vcue_sky_rgba"] = list(sky_rgba)
+    set_world_bg(scene, sky_rgba, 1.0)
     scene.render.resolution_x = max(16, int(spec.get("width", 512)))
     scene.render.resolution_y = max(16, int(spec.get("height", 288)))
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"; scene.render.use_file_extension = True
     bpy.context.view_layer.update()
-    return scene
+    return scene, char_evals
 
 def configure_cycles(scene, samples, max_bounces):
     scene.render.engine = "CYCLES"; scene.cycles.device = "CPU"
@@ -541,11 +440,6 @@ def compute_depth_bounds(scene):
             s = max(float(o.get("vcue_height_m", 1.80)), 0.50) / 1.80
             d = (o.matrix_world.translation + Vector((0.0, 0.0, 0.9 * s)) - cp).length
             if d > 0.1: subj_dists.append(d)
-    if not subj_dists:
-        for o in scene.objects:
-            if o.type == "MESH" and not o.hide_render and o.get("vcue_role") == "character_limb":
-                d = (o.matrix_world.translation - cp).length
-                if d > 0.1: subj_dists.append(d)
     tgt_dist = None
     if scene.get("vcue_cam_target") is not None:
         td = (v_to_b(scene["vcue_cam_target"]) - cp).length
@@ -559,14 +453,8 @@ def compute_depth_bounds(scene):
         return (near_m, far_m)
     if tgt_dist is not None:
         near_m = max(0.5, min(tgt_dist * 0.45, 8.0))
-        far_m = min(12.0, max(near_m + 2.0, tgt_dist * 1.6))
-        return (near_m, far_m)
-    dists = [(o.matrix_world.translation - cp).length for o in scene.objects
-             if o.type == "MESH" and not o.hide_render and o.get("vcue_role") != "ground"]
-    dists = [d for d in dists if 0.1 < d <= 15.0]
-    if not dists: return (0.5, 12.0)
-    near_m = max(0.5, min(min(dists) * 0.6, 8.0))
-    return (near_m, min(12.0, max(near_m + 2.0, max(dists) * 1.5)))
+        return (near_m, min(12.0, max(near_m + 2.0, tgt_dist * 1.6)))
+    return (0.5, 12.0)
 
 def render_all_passes(scene, viewport_out, depth_out, pose_out):
     if scene.camera is None:
@@ -577,10 +465,13 @@ def render_all_passes(scene, viewport_out, depth_out, pose_out):
 
     orig_mats = {o.name: list(o.data.materials) for o in scene.objects if o.type == "MESH"}
     orig_vt = getattr(scene.view_settings, "view_transform", None)
+    rainbows = [o for o in scene.objects if o.get("vcue_role") == "rainbow_arc"]
+    sky_rgba = tuple(scene.get("vcue_sky_rgba") or (0.38, 0.47, 0.60, 1.0))
 
     vl.material_override = None; configure_cycles(scene, 4, 2)
     scene.render.filepath = viewport_out; bpy.ops.render.render(write_still=True)
 
+    for rb in rainbows: rb.hide_render = True
     near_m, far_m = compute_depth_bounds(scene)
     try: scene.view_settings.view_transform = "Standard"
     except Exception: pass
@@ -604,6 +495,7 @@ def render_all_passes(scene, viewport_out, depth_out, pose_out):
     scene.render.filepath = pose_out; bpy.ops.render.render(write_still=True)
 
     vl.material_override = None
+    for rb in rainbows: rb.hide_render = False
     for o in scene.objects:
         if o.type == "MESH" and o.name in orig_mats:
             o.data.materials.clear()
@@ -611,7 +503,17 @@ def render_all_passes(scene, viewport_out, depth_out, pose_out):
     if orig_vt is not None:
         try: scene.view_settings.view_transform = orig_vt
         except Exception: pass
-    set_world_bg(scene, (0.34, 0.42, 0.54, 1.0), 1.0)
+    set_world_bg(scene, sky_rgba, 1.0)
+
+def eval_existing_scene_chars(scene):
+    out = []
+    for root in [o for o in scene.objects if o.get("vcue_role") == "character_root"]:
+        raw = root.get("vcue_char_spec")
+        if not raw: continue
+        ch = json.loads(raw)
+        _, mats, _, bbs, tot_bb = solve_character_rig(ch, use_end=False)
+        out.append({"id": ch["id"], "mats": mats, "bbs": bbs, "tot_bb": tot_bb})
+    return out
 
 def main():
     v = bpy.app.version
@@ -620,9 +522,10 @@ def main():
     if "--" not in argv: raise RuntimeError("Missing payload path after --")
     with open(argv[argv.index("--") + 1], "r", encoding="utf-8") as fh: payload = json.load(fh)
     if payload["mode"] == "build":
-        scene = build_scene(payload["spec"])
+        scene, char_evals = build_scene(payload["spec"])
         bpy.ops.wm.save_as_mainfile(filepath=payload["blend_tmp"], compress=False)
         os.replace(payload["blend_tmp"], payload["blend_out"])
+        write_layout_json(scene, payload.get("layout_out"), str(payload["spec"].get("shot_id", "shot")), char_evals)
         render_all_passes(scene, payload["viewport_out"], payload["depth_out"], payload["pose_out"])
         if payload.get("end_viewport_out") and payload.get("end_depth_out") and payload.get("end_pose_out"):
             apply_end_poses(scene)
@@ -632,6 +535,7 @@ def main():
         scene.render.resolution_x = max(16, int(payload["width"]))
         scene.render.resolution_y = max(16, int(payload["height"]))
         scene.render.resolution_percentage = 100
+        write_layout_json(scene, payload.get("layout_out"), str(scene.get("vcue_shot_id", "shot")), eval_existing_scene_chars(scene))
         render_all_passes(scene, payload["viewport_out"], payload["depth_out"], payload["pose_out"])
         if payload.get("end_viewport_out") and payload.get("end_depth_out") and payload.get("end_pose_out"):
             apply_end_poses(scene)
@@ -646,85 +550,27 @@ if __name__ == "__main__": main()
 mod tests {
     use super::*;
 
-    fn sample_el(id: &str, kind: &str, pos: [f32; 3], size: [f32; 3]) -> BlenderSetElement {
-        BlenderSetElement {
-            id: id.to_string(),
-            name: id.to_string(),
-            kind: kind.to_string(),
-            position: pos,
-            size,
-            yaw_deg: 0.0,
-            is_hidden_volume: false,
-        }
-    }
-
-    fn point_inside(el: &BlenderSetElement, p: [f32; 3]) -> bool {
-        let hx = el.size[0].abs() * 0.5;
-        let hz = el.size[2].abs() * 0.5;
-        p[0] > el.position[0] - hx + 1e-3
-            && p[0] < el.position[0] + hx - 1e-3
-            && p[1] > el.position[1] + 1e-3
-            && p[1] < el.position[1] + el.size[1].abs() - 1e-3
-            && p[2] > el.position[2] - hz + 1e-3
-            && p[2] < el.position[2] + hz - 1e-3
+    #[test]
+    fn driver_script_supports_articulated_bones_props_gable_roof_and_rainbow() {
+        let script = blender_driver_script();
+        assert!(script.contains("BONE_TREE"));
+        assert!(script.contains("pose_bones_deg"));
+        assert!(script.contains("build_gable_roof"));
+        assert!(script.contains("build_props"));
+        assert!(script.contains("build_rainbow_arc"));
+        assert!(script.contains("write_layout_json"));
     }
 
     #[test]
-    fn shelter_with_south_doorway_becomes_hollow_with_open_door_hole() {
-        let elements = vec![
-            sample_el("shelter_main", "shelter", [0.0, 0.0, -2.5], [5.0, 3.0, 5.0]),
-            sample_el("door_south", "doorway", [0.0, 0.0, 0.0], [1.6, 1.8, 0.25]),
-        ];
-        let expanded = expand_hollow_architecture(&elements, 0.0);
-        // Should emit floor, roof, north, west, east, plus 3 south wall pieces (left, right, lintel) + doorway
-        assert!(expanded.len() >= 9, "got {} elements: {expanded:#?}", expanded.len());
-        let solids: Vec<&BlenderSetElement> = expanded
-            .iter()
-            .filter(|e| !is_doorway_kind(&e.kind))
-            .collect();
-        // Interior camera position [0.0, 1.4, -2.8] must NOT be inside any solid box
-        assert!(
-            !solids.iter().any(|s| point_inside(s, [0.0, 1.4, -2.8])),
-            "camera inside shelter must be in hollow cavity"
-        );
-        // Ray center through doorway opening [0.0, 1.3, 0.0] must NOT be blocked by any solid box
-        for z in [-0.2, -0.1, 0.0, 0.1] {
-            assert!(
-                !solids.iter().any(|s| point_inside(s, [0.0, 1.3, z])),
-                "doorway opening blocked at z={z}"
-            );
-        }
-        // Left jamb, right jamb, and lintel above doorway MUST exist
-        assert!(solids.iter().any(|s| point_inside(s, [-1.8, 1.2, -0.1])));
-        assert!(solids.iter().any(|s| point_inside(s, [1.8, 1.2, -0.1])));
-        assert!(solids.iter().any(|s| point_inside(s, [0.0, 2.3, -0.1])));
-    }
-
-    #[test]
-    fn standalone_wall_splits_cleanly_around_doorway() {
-        let elements = vec![
-            sample_el("front_wall", "wall", [0.0, 0.0, 0.0], [5.0, 2.6, 0.24]),
-            sample_el("door_01", "doorway", [0.0, 0.0, 0.0], [1.6, 1.8, 0.30]),
-        ];
-        let expanded = expand_hollow_architecture(&elements, 0.0);
-        let wall_segs: Vec<&BlenderSetElement> = expanded
-            .iter()
-            .filter(|e| e.id.starts_with("front_wall_"))
-            .collect();
-        assert_eq!(wall_segs.len(), 3, "expected left jamb + right jamb + lintel");
-        assert!(!wall_segs.iter().any(|s| point_inside(s, [0.0, 1.0, 0.0])));
-        assert!(wall_segs.iter().any(|s| point_inside(s, [0.0, 2.2, 0.0])));
-    }
-
-    #[test]
-    fn walking_backward_cloak_head_yaw_is_zero_in_driver_script() {
-        let line = BLENDER_DRIVER_SCRIPT
+    fn walking_backward_cloak_legacy_bones_keep_forward_head() {
+        let script = blender_driver_script();
+        let line = script
             .lines()
             .find(|l| l.contains("\"walking_backward_cloak\""))
             .expect("walking_backward_cloak preset present");
         assert!(
-            line.contains("(0.92, 0.08, 0.0, 0.0,"),
-            "expected forward-facing head (h_rx=0.0, h_rz=0.0) in: {line}"
+            !line.contains("\"Head\""),
+            "walking_backward_cloak must keep head forward (no yaw turn): {line}"
         );
     }
 }

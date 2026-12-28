@@ -2,13 +2,13 @@
 //! into `ProjectV4` `SpatialSet` and per-shot `ShotBlocking` records.
 
 use crate::director_schema::{
-    DirBlocking, DirBlockingCamera, DirBlockingPerson, DirBlockingTrack, DirPlace, DirScene,
-    DirShot,
+    DirBlocking, DirBlockingCamera, DirBlockingLookAt, DirBlockingPerson, DirBlockingTrack,
+    DirPlace, DirPose, DirPropFull, DirScene, DirShot,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use vcue_model::{
     CameraRig, CharacterPlacement, GuidanceMode, LightingRig, PosePreset, ShotBlocking,
-    SpatialElement, SpatialElementKind, SpatialSet,
+    ShotPropBlocking, SpatialElement, SpatialElementKind, SpatialSet,
 };
 
 const SCHEMA_STUDIO_BLOCKING_V1: &str = "studio.blocking/v1";
@@ -68,13 +68,131 @@ fn compute_end_pos(
     (end_pos, through)
 }
 
-fn mannequin_height_m(mannequin: Option<&str>) -> f32 {
-    match mannequin.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "adult_male" => 1.78,
-        "adult_female" => 1.65,
-        "elderly" => 1.70,
-        "child" => 1.25,
-        _ => 1.72,
+fn resolve_pose_bones_v1(
+    pose: &DirPose,
+    phase: Option<f32>,
+    overrides: &BTreeMap<String, [f32; 3]>,
+) -> (BTreeMap<String, [f32; 3]>, Vec<String>) {
+    let mut bones = BTreeMap::new();
+    let mut contacts = if pose.ground_contacts.is_empty() {
+        vec!["LeftFoot".to_string(), "RightFoot".to_string()]
+    } else {
+        pose.ground_contacts.clone()
+    };
+
+    if !pose.keyframes.is_empty() {
+        let ph = phase.unwrap_or(0.0).rem_euclid(1.0);
+        let kfs = &pose.keyframes;
+        let mut prev_idx = 0usize;
+        for (i, kf) in kfs.iter().enumerate() {
+            if kf.phase <= ph {
+                prev_idx = i;
+            }
+        }
+        let next_idx = (prev_idx + 1) % kfs.len();
+        let p0 = kfs[prev_idx].phase;
+        let p1 = if next_idx == 0 {
+            1.0
+        } else {
+            kfs[next_idx].phase
+        };
+        let span = (p1 - p0).max(1e-4);
+        let alpha = ((ph - p0) / span).clamp(0.0, 1.0);
+
+        if let Some(ref foot) = kfs[prev_idx].stance_foot {
+            contacts = vec![foot.clone()];
+        }
+
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for k in kfs[prev_idx].bones.keys() {
+            names.insert(k.as_str());
+        }
+        for k in kfs[next_idx].bones.keys() {
+            names.insert(k.as_str());
+        }
+        for name in names {
+            let a = kfs[prev_idx].bones.get(name).copied().unwrap_or([0.0; 3]);
+            let b = kfs[next_idx].bones.get(name).copied().unwrap_or([0.0; 3]);
+            bones.insert(
+                name.to_string(),
+                [
+                    a[0] + (b[0] - a[0]) * alpha,
+                    a[1] + (b[1] - a[1]) * alpha,
+                    a[2] + (b[2] - a[2]) * alpha,
+                ],
+            );
+        }
+    } else {
+        bones = pose.bones.clone();
+    }
+
+    for (k, v) in overrides {
+        bones.insert(k.clone(), *v);
+    }
+
+    (bones, contacts)
+}
+
+fn lookup_pose<'a>(poses: &'a BTreeMap<String, DirPose>, raw_pose: &str) -> Option<&'a DirPose> {
+    poses.get(raw_pose).or_else(|| {
+        let lower = raw_pose.to_ascii_lowercase();
+        poses
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == lower)
+            .map(|(_, v)| v)
+    })
+}
+
+fn resolve_look_at_m(
+    look_at: Option<&DirBlockingLookAt>,
+    people_pos: &BTreeMap<String, [f32; 3]>,
+    props_pos: &BTreeMap<String, [f32; 3]>,
+) -> Option<[f32; 3]> {
+    let la = look_at?;
+    if let Some(pt) = la.point_m {
+        return Some(pt);
+    }
+    if let Some(ref pid) = la.person_id {
+        if let Some(&p) = people_pos.get(pid) {
+            return Some([p[0], p[1] + 1.60, p[2]]);
+        }
+    }
+    if let Some(ref prid) = la.prop_id {
+        if let Some(&p) = props_pos.get(prid) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn resolve_character_height_m(
+    person: &DirBlockingPerson,
+    char_heights: &BTreeMap<(String, String), f32>,
+) -> f32 {
+    let stage = person.stage.as_deref().unwrap_or("").trim();
+    if !stage.is_empty() {
+        if let Some(&h) = char_heights.get(&(person.id.clone(), stage.to_string())) {
+            return h;
+        }
+    }
+    if let Some(&h) = char_heights.get(&(person.id.clone(), "*".to_string())) {
+        return h;
+    }
+    if stage.eq_ignore_ascii_case("white80") {
+        return 1.75;
+    }
+    match person
+        .mannequin
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "adult_male" | "elderly" => 1.82,
+        "adult_female" => 1.70,
+        "child" => 1.42,
+        _ => 1.82,
     }
 }
 
@@ -119,7 +237,7 @@ fn pick_blocking_for_shot<'a>(
     dir_shot: Option<&DirShot>,
     scene: Option<&DirScene>,
     blockings: &'a [(String, DirBlocking)],
-) -> Option<(&'a DirBlocking, Option<&'a DirBlockingCamera>)> {
+) -> Option<(&'a str, &'a DirBlocking, Option<&'a DirBlockingCamera>)> {
     let scene_blocking_file = scene
         .and_then(|sc| sc.blocking.as_deref())
         .and_then(|rel| rel.rsplit('/').next());
@@ -129,7 +247,7 @@ fn pick_blocking_for_shot<'a>(
         for (fname, blk) in blockings {
             if is_blocking_v1(blk) && fname == target_name {
                 if let Some(cam) = matches_shot(blk, shot_id, dir_shot) {
-                    return Some((blk, cam));
+                    return Some((fname.as_str(), blk, cam));
                 }
             }
         }
@@ -143,7 +261,7 @@ fn pick_blocking_for_shot<'a>(
             }
             if blk.scene.as_deref() == Some(sc_id) {
                 if let Some(cam) = matches_shot(blk, shot_id, dir_shot) {
-                    return Some((blk, cam));
+                    return Some((fname.as_str(), blk, cam));
                 }
             }
         }
@@ -154,16 +272,16 @@ fn pick_blocking_for_shot<'a>(
             continue;
         }
         if let Some(cam) = matches_shot(blk, shot_id, dir_shot) {
-            return Some((blk, cam));
+            return Some((fname.as_str(), blk, cam));
         }
     }
     // Priority 4: Any `studio.blocking/v1` file matching the shot.
-    for (_, blk) in blockings {
+    for (fname, blk) in blockings {
         if !is_blocking_v1(blk) {
             continue;
         }
         if let Some(cam) = matches_shot(blk, shot_id, dir_shot) {
-            return Some((blk, cam));
+            return Some((fname.as_str(), blk, cam));
         }
     }
     None
@@ -179,8 +297,9 @@ fn classify_place_object(id: &str, kind: Option<&str>, solid: Option<bool>) -> S
     let kind_l = kind.unwrap_or("").trim().to_ascii_lowercase();
     if id_l.contains("altar") {
         SpatialElementKind::Altar
-    } else if kind_l == "gable_roof"
-        || id_l.contains("roof")
+    } else if kind_l == "gable_roof" || id_l.contains("gable") {
+        SpatialElementKind::GableRoof
+    } else if id_l.contains("roof")
         || id_l.contains("shelter")
         || id_l.contains("house")
         || id_l.contains("hut")
@@ -383,14 +502,20 @@ fn fallback_spatial_set(place_id: &str, place_meta: Option<&DirPlace>) -> Spatia
 }
 
 /// Build `SpatialSet` definitions and per-shot `ShotBlocking` specs from `studio.blocking/v1`
-/// JSON files and optional `library/places/` definitions.
+/// JSON files, `library/poses/*.json` (`studio.pose/v1`), `library/props/*/prop.json`, and
+/// `library/places/` definitions. Returns an explicit error if a blocking references a pose name
+/// with no matching `library/poses/<name>.json` and no explicit bone overrides.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_v4_sets_and_blockings(
     ordered_shot_ids: &[String],
     shot_map: &BTreeMap<&str, &DirShot>,
     scene_map: &BTreeMap<&str, &DirScene>,
     blockings: &[(String, DirBlocking)],
     raw_places: &[DirPlace],
-) -> (Vec<SpatialSet>, BTreeMap<String, ShotBlocking>) {
+    poses: &BTreeMap<String, DirPose>,
+    raw_props: &BTreeMap<String, DirPropFull>,
+    char_heights: &BTreeMap<(String, String), f32>,
+) -> Result<(Vec<SpatialSet>, BTreeMap<String, ShotBlocking>), String> {
     let place_map: BTreeMap<&str, &DirPlace> =
         raw_places.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut referenced_places: BTreeSet<String> = BTreeSet::new();
@@ -399,7 +524,8 @@ pub(crate) fn build_v4_sets_and_blockings(
     for shot_id in ordered_shot_ids {
         let dir_shot = shot_map.get(shot_id.as_str()).copied();
         let scene = dir_shot.and_then(|s| scene_map.get(s.scene.as_str()).copied());
-        let Some((blk, cam_opt)) = pick_blocking_for_shot(shot_id, dir_shot, scene, blockings)
+        let Some((blk_name, blk, cam_opt)) =
+            pick_blocking_for_shot(shot_id, dir_shot, scene, blockings)
         else {
             continue;
         };
@@ -428,15 +554,54 @@ pub(crate) fn build_v4_sets_and_blockings(
             None => CameraRig::default(),
         };
 
-        let rainbow_arc = cam_opt
+        let rainbow_mode = cam_opt
             .and_then(|c| c.rainbow.as_deref())
-            .is_some_and(|r| !r.trim().is_empty() && !r.trim().eq_ignore_ascii_case("none"));
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && !r.eq_ignore_ascii_case("none"))
+            .map(sanitize);
+        let rainbow_arc = rainbow_mode.is_some();
         let lighting = LightingRig {
             sun_azimuth_deg: blk.sun.as_ref().map(|s| s.azimuth_deg).unwrap_or(145.0),
             sun_elevation_deg: blk.sun.as_ref().map(|s| s.elevation_deg).unwrap_or(28.0),
             mood: String::new(),
             rainbow_arc,
+            rainbow_mode,
         };
+
+        let mut people_pos_map: BTreeMap<String, [f32; 3]> = BTreeMap::new();
+        for person in &blk.people {
+            if person.shots.iter().any(|s| s == shot_id) {
+                if let Some(p) = person.pos_m {
+                    people_pos_map.insert(person.id.clone(), p);
+                }
+            }
+        }
+        let mut props_pos_map: BTreeMap<String, [f32; 3]> = BTreeMap::new();
+        let mut shot_props: Vec<ShotPropBlocking> = Vec::new();
+        for bp in &blk.props {
+            if let Some(p) = bp.pos_m {
+                props_pos_map.insert(bp.id.clone(), p);
+            }
+            let card = raw_props.get(&bp.id);
+            let label = card
+                .map(|c| sanitize(&c.label_ko))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sanitize(&bp.id));
+            shot_props.push(ShotPropBlocking {
+                id: sanitize(&bp.id),
+                label,
+                pos_m: bp.pos_m,
+                size_m: card.map(|c| c.size_m).unwrap_or([0.3, 0.3, 0.3]),
+                yaw_deg: bp.yaw_deg,
+                color_rgb: card.and_then(|c| c.color_rgb),
+                attach: bp.attach.iter().map(|a| sanitize(a)).collect(),
+                support: bp
+                    .support
+                    .as_deref()
+                    .or_else(|| card.and_then(|c| c.support.as_deref()))
+                    .map(sanitize),
+            });
+        }
 
         let mut characters = Vec::new();
         let mut track_through: Option<String> = None;
@@ -446,11 +611,40 @@ pub(crate) fn build_v4_sets_and_blockings(
             }
             let start_pos = person.pos_m.unwrap_or([0.0, 0.0, 0.0]);
             let start_yaw_deg = person.yaw_deg.unwrap_or(0.0);
+            let raw_pose = person.pose.as_deref().unwrap_or("").trim();
             let (pose, custom_pose_note) = map_blocking_pose(person.pose.as_deref());
+
+            let (pose_name, pose_bones_deg, ground_contacts, head_drop_m) = if raw_pose.is_empty() {
+                if let Some(pf) = lookup_pose(poses, "stand") {
+                    let (b, gc) = resolve_pose_bones_v1(pf, person.phase, &person.bone_overrides_deg);
+                    (Some(pf.name.clone()), b, gc, pf.head_drop_m)
+                } else {
+                    (None, person.bone_overrides_deg.clone(), Vec::new(), None)
+                }
+            } else if let Some(pf) = lookup_pose(poses, raw_pose) {
+                let (b, gc) = resolve_pose_bones_v1(pf, person.phase, &person.bone_overrides_deg);
+                (Some(sanitize(&pf.name)), b, gc, pf.head_drop_m)
+            } else if !person.bone_overrides_deg.is_empty() {
+                (
+                    Some(sanitize(raw_pose)),
+                    person.bone_overrides_deg.clone(),
+                    vec!["LeftFoot".to_string(), "RightFoot".to_string()],
+                    None,
+                )
+            } else {
+                return Err(format!(
+                    "unknown pose '{}' in blocking '{}': missing library/poses/{}.json",
+                    raw_pose, blk_name, raw_pose
+                ));
+            };
+
             let (end_pos, through) = compute_end_pos(person, start_pos, &blk.tracks);
             if track_through.is_none() {
                 track_through = through;
             }
+            let look_at_m =
+                resolve_look_at_m(person.look_at.as_ref(), &people_pos_map, &props_pos_map);
+            let height_m = resolve_character_height_m(person, char_heights);
             characters.push(CharacterPlacement {
                 character_id: sanitize(&person.id),
                 label: human_label(&person.id),
@@ -461,9 +655,19 @@ pub(crate) fn build_v4_sets_and_blockings(
                 end_yaw_deg: start_yaw_deg,
                 end_pose: pose,
                 custom_pose_note,
-                height_m: mannequin_height_m(person.mannequin.as_deref()),
+                height_m,
                 body_width_m: 0.48,
                 is_speaking: false,
+                pose_name,
+                phase: person.phase,
+                pose_bones_deg,
+                ground_contacts,
+                head_drop_m,
+                look_at_m,
+                mannequin: person.mannequin.as_deref().map(sanitize),
+                color_rgb: person.color_rgb,
+                end_pose_name: None,
+                end_pose_bones_deg: BTreeMap::new(),
             });
         }
 
@@ -486,6 +690,7 @@ pub(crate) fn build_v4_sets_and_blockings(
                 mode: GuidanceMode::Blender3D,
                 set_id,
                 characters,
+                props: shot_props,
                 camera,
                 lighting,
                 notes,
@@ -503,5 +708,5 @@ pub(crate) fn build_v4_sets_and_blockings(
         })
         .collect();
 
-    (sets, shot_blockings)
+    Ok((sets, shot_blockings))
 }

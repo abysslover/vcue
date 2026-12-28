@@ -117,12 +117,14 @@ fn sample_project_with_blocking() -> ProjectV4 {
         height_m: 1.78,
         body_width_m: 0.50,
         is_speaking: true,
+        ..CharacterPlacement::default()
     });
     stage_blocking.lighting = LightingRig {
         sun_azimuth_deg: 150.0,
         sun_elevation_deg: 24.0,
         mood: "post-storm golden break".to_string(),
         rainbow_arc: true,
+        rainbow_mode: Some("full".to_string()),
     };
 
     let blender_blocking = ShotBlocking {
@@ -165,7 +167,9 @@ fn sample_project_with_blocking() -> ProjectV4 {
             sun_elevation_deg: 16.0,
             mood: "late afternoon amber".to_string(),
             rainbow_arc: false,
+            rainbow_mode: None,
         },
+        props: Vec::new(),
         animatic_2d: Animatic2DSpec {
             keyframes: vec![
                 fref("blocking/s2_kf01.png", "sha_kf01"),

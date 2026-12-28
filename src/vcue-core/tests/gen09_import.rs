@@ -340,6 +340,86 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
         );
     }
     write_fixture_json(
+        &director.join("library/poses/stoop.json"),
+        &json!({
+            "schema": "studio.pose/v1",
+            "name": "stoop",
+            "ground_contacts": ["LeftFoot", "RightFoot"],
+            "head_drop_m": 0.19,
+            "bones": {
+                "Spine": [24.0, 0.0, 0.0],
+                "Chest": [18.0, 0.0, 0.0],
+                "LeftUpperArm": [-30.0, 0.0, 8.0]
+            },
+            "keyframes": []
+        }),
+    );
+    write_fixture_json(
+        &director.join("library/poses/walk_back.json"),
+        &json!({
+            "schema": "studio.pose/v1",
+            "name": "walk_back",
+            "ground_contacts": ["LeftFoot"],
+            "head_drop_m": 0.14,
+            "bones": { "Spine": [8.0, 0.0, 0.0] },
+            "keyframes": [
+                {
+                    "phase": 0.0,
+                    "stance_foot": "LeftFoot",
+                    "bones": { "Spine": [8.0, 0.0, 0.0], "LeftUpperLeg": [18.0, 0.0, 0.0] }
+                },
+                {
+                    "phase": 0.5,
+                    "stance_foot": "RightFoot",
+                    "bones": { "Spine": [8.0, 0.0, 0.0], "LeftUpperLeg": [-14.0, 0.0, 0.0] }
+                }
+            ]
+        }),
+    );
+    write_fixture_json(
+        &director.join("library/poses/sit_ground.json"),
+        &json!({
+            "schema": "studio.pose/v1",
+            "name": "sit_ground",
+            "ground_contacts": ["Hips", "LeftFoot", "RightFoot"],
+            "head_drop_m": 0.85,
+            "bones": {
+                "Hips": [-12.0, 0.0, 0.0],
+                "LeftUpperLeg": [-105.0, 0.0, 10.0],
+                "RightUpperLeg": [-105.0, 0.0, -10.0],
+                "LeftLowerLeg": [85.0, 0.0, 0.0],
+                "RightLowerLeg": [85.0, 0.0, 0.0]
+            },
+            "keyframes": []
+        }),
+    );
+    write_fixture_json(
+        &director.join("library/props/hemp_cloak/prop.json"),
+        &json!({
+            "schema": "studio.prop/v1",
+            "id": "prop_hemp_cloak",
+            "label_ko": "삼베 겉옷",
+            "size_m": [1.4, 0.05, 1.8],
+            "color_rgb": [174, 152, 122],
+            "support": "ground_or_shoulders",
+            "material": "생삼베",
+            "basis": "history"
+        }),
+    );
+    write_fixture_json(
+        &director.join("library/props/earthen_lamp/prop.json"),
+        &json!({
+            "schema": "studio.prop/v1",
+            "id": "prop_earthen_lamp",
+            "label_ko": "토기 등잔",
+            "size_m": [0.1, 0.06, 0.1],
+            "color_rgb": [136, 94, 68],
+            "support": "ground",
+            "material": "토기",
+            "basis": "history"
+        }),
+    );
+    write_fixture_json(
         &ep.join("blocking/sc4_cover.json"),
         &json!({
             "schema": "studio.blocking/v1",
@@ -354,6 +434,7 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
                     "yaw_deg": 115.0,
                     "pose": "stoop",
                     "mannequin": "adult_male",
+                    "bone_overrides_deg": { "LeftUpperArm": [-45.0, 0.0, 12.0] },
                     "shots": ["ep.a4.01"]
                 },
                 {
@@ -362,6 +443,7 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
                     "pos_m": [-0.35, 0.0, 2.5],
                     "yaw_deg": 0.0,
                     "pose": "walk_back",
+                    "phase": 0.25,
                     "mannequin": "adult_male",
                     "shots": ["ep.a4.03a", "ep.a4.03b"]
                 },
@@ -371,6 +453,7 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
                     "pos_m": [0.35, 0.0, 2.5],
                     "yaw_deg": 0.0,
                     "pose": "walk_back",
+                    "phase": 0.0,
                     "mannequin": "adult_male",
                     "shots": ["ep.a4.03a", "ep.a4.03b"]
                 },
@@ -394,11 +477,15 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
                     "through": "door"
                 }
             ],
+            "props": [
+                { "id": "prop_hemp_cloak", "pos_m": null, "yaw_deg": 0.0, "attach": ["chr_era1_shem:shoulders", "chr_era1_japheth:shoulders"], "support": "shoulders" },
+                { "id": "prop_earthen_lamp", "pos_m": [0.0, 0.0, 3.3], "yaw_deg": 0.0, "attach": [], "support": "ground" }
+            ],
             "cameras": [
                 { "id": "cam_a4_01", "shot": "ep.a4.01", "pos_m": [-3.2, 1.5, 2.6], "target_m": [0.0, 1.28, 0.2], "focal_mm": 35.0, "width": 1344, "height": 768 },
                 { "id": "cam_a4_03a", "shot": "ep.a4.03a", "pos_m": [0.0, 1.55, 6.5], "target_m": [0.0, 1.5, 0.0], "focal_mm": 85.0, "width": 1344, "height": 768 },
                 { "id": "cam_a4_03b", "shot": "ep.a4.03b", "pos_m": [0.0, 1.4, -2.8], "target_m": [0.0, 1.3, 2.5], "focal_mm": 50.0, "width": 1344, "height": 768 },
-                { "id": "cam_a4_06", "shot": "ep.a4.06", "pos_m": [0.0, 1.55, 7.5], "target_m": [0.0, 1.2, 0.0], "focal_mm": 50.0, "width": 1344, "height": 768 }
+                { "id": "cam_a4_06", "shot": "ep.a4.06", "pos_m": [0.0, 1.55, 7.5], "target_m": [0.0, 1.2, 0.0], "focal_mm": 50.0, "width": 1344, "height": 768, "rainbow": "full" }
             ]
         }),
     );
@@ -431,18 +518,18 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
         .expect("import_director_to_v4 should import blocking");
     let project = ProjectV4::load(&report.project_path).expect("load imported ProjectV4");
 
-    // 1. Place imported into project.sets with hollow shelter, doorway, hidden volume, no blocking curtain, horizontal lintel
+    // 1. Place imported into project.sets with true GableRoof, doorway, hidden volume, no blocking curtain, horizontal lintel
     let set = project
         .set("set_era1_F_noah_vineyard")
         .expect("referenced place imported as SpatialSet");
-    assert!(set.elements.iter().any(|e| e.kind == SpatialElementKind::Shelter));
+    assert!(set.elements.iter().any(|e| e.kind == SpatialElementKind::GableRoof));
     assert!(set.elements.iter().any(|e| e.kind == SpatialElementKind::Doorway));
     assert!(set.elements.iter().any(|e| e.is_hidden_volume));
     assert!(!set.elements.iter().any(|e| e.id == "door_curtain"));
     let lintel = set.element("door_lintel_beam").expect("lintel present");
     assert!(lintel.size[0] > lintel.size[1], "90-deg rotated lintel should lie horizontal along X");
 
-    // 2. A4-03b: inside shelter camera, 2 walking_backward_cloak chars with track z: 2.5 -> 0.0
+    // 2. A4-03b: inside shelter camera, 2 walk_back chars with interpolated phase + props + track z: 2.5 -> 0.0
     let b3b = project.shot("ep.a4.03b").unwrap().blocking.as_ref().expect("a4.03b blocking");
     assert_eq!(b3b.mode, GuidanceMode::Blender3D);
     assert_eq!(b3b.set_id.as_deref(), Some("set_era1_F_noah_vineyard"));
@@ -451,21 +538,45 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
     assert_eq!(b3b.camera.focal_mm, 50.0);
     assert_eq!(b3b.lighting.sun_azimuth_deg, 265.0);
     assert_eq!(b3b.lighting.sun_elevation_deg, 8.0);
+    assert_eq!(b3b.props.len(), 2);
+    assert_eq!(b3b.props[0].id, "prop_hemp_cloak");
+    assert_eq!(b3b.props[0].attach.len(), 2);
+    assert_eq!(b3b.props[1].id, "prop_earthen_lamp");
+    assert_eq!(b3b.props[1].pos_m, Some([0.0, 0.0, 3.3]));
     assert_eq!(b3b.characters.len(), 2);
     for ch in &b3b.characters {
         assert_eq!(ch.start_pose, PosePreset::WalkingBackwardCloak);
+        assert_eq!(ch.pose_name.as_deref(), Some("walk_back"));
+        assert!(!ch.pose_bones_deg.is_empty());
         assert_eq!(ch.start_pos[2], 2.5);
         assert_eq!(ch.end_pos[2], 0.0);
         assert_eq!(ch.end_yaw_deg, ch.start_yaw_deg);
     }
+    // Phase 0.25 interpolates midpoint between 18.0 and -14.0 -> 2.0
+    let shem_leg = b3b.characters[0].pose_bones_deg.get("LeftUpperLeg").unwrap();
+    assert!((shem_leg[0] - 2.0).abs() < 1e-3, "expected phase 0.25 interpolation=2.0, got {shem_leg:?}");
 
-    // 3. A4-01 (stoop at z=1.1) and A4-06 (sit_ground at z=3.0) do NOT get erroneously moved by z=2.5->0.0 track
+    // 3. A4-01 (stoop with bone_overrides_deg) and A4-06 (sit_ground + rainbow)
     let b01 = project.shot("ep.a4.01").unwrap().blocking.as_ref().expect("a4.01 blocking");
-    assert_eq!(b01.characters[0].start_pose, PosePreset::Kneeling);
+    assert_eq!(b01.characters[0].pose_name.as_deref(), Some("stoop"));
+    assert_eq!(b01.characters[0].head_drop_m, Some(0.19));
+    assert_eq!(
+        b01.characters[0].pose_bones_deg.get("LeftUpperArm"),
+        Some(&[-45.0, 0.0, 12.0]),
+        "bone_overrides_deg must override base pose bone"
+    );
+    assert_eq!(
+        b01.characters[0].pose_bones_deg.get("Spine"),
+        Some(&[24.0, 0.0, 0.0]),
+        "base pose bones must be preserved"
+    );
     assert_eq!(b01.characters[0].start_pos, [-0.25, 0.0, 1.1]);
     assert_eq!(b01.characters[0].end_pos, [-0.25, 0.0, 1.1]);
     let b06 = project.shot("ep.a4.06").unwrap().blocking.as_ref().expect("a4.06 blocking");
-    assert_eq!(b06.characters[0].start_pose, PosePreset::Sitting);
+    assert_eq!(b06.characters[0].pose_name.as_deref(), Some("sit_ground"));
+    assert_eq!(b06.characters[0].ground_contacts, vec!["Hips", "LeftFoot", "RightFoot"]);
+    assert!(b06.lighting.rainbow_arc);
+    assert_eq!(b06.lighting.rainbow_mode.as_deref(), Some("full"));
     assert_eq!(b06.characters[0].end_pos, [-0.6, 0.0, 3.0]);
 
     // 4. Optional real-Blender E2E render of imported A4-03a and A4-03b (using place.json layout!)
@@ -508,8 +619,8 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
         }
     }
 
-    // 5. Fallback built-in SpatialSet when library/places/ is absent
-    fs::remove_dir_all(director.join("library")).unwrap();
+    // 5. Fallback built-in SpatialSet when library/places/ is absent (poses remain intact)
+    fs::remove_dir_all(director.join("library/places")).unwrap();
     let out_fallback = base.join("v4_out_fallback");
     let rep2 = import_director_to_v4(&director, "ep_synth", &out_fallback)
         .expect("import_director_to_v4 fallback set");
@@ -520,4 +631,67 @@ fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
     assert!(fb_set.elements.iter().any(|e| e.kind == SpatialElementKind::Shelter));
     assert!(fb_set.elements.iter().any(|e| e.kind == SpatialElementKind::Doorway));
     assert!(fb_set.elements.iter().any(|e| e.is_hidden_volume));
+}
+
+#[test]
+fn import_v4_errors_explicitly_on_missing_pose_file() {
+    let base = fresh_out_dir("v4_missing_pose_err");
+    let director = base.join("director_src");
+    let ep = director.join("episodes/ep_badpose");
+
+    write_fixture_json(
+        &ep.join("story.json"),
+        &json!({
+            "id": "ep_badpose",
+            "book": "GEN",
+            "chapter": 9,
+            "title_ko": "누락 포즈 테스트",
+            "era_ko": "신석기 후기",
+            "canon": { "ko": "KRV", "en": "WEB" },
+            "acts": [{ "scenes": ["sc1"] }],
+            "reading": [],
+            "adapted": [],
+            "rules": { "forbid_words": [] }
+        }),
+    );
+    write_fixture_json(
+        &ep.join("scenes/sc1.json"),
+        &json!({
+            "id": "sc1",
+            "blocking": "blocking/sc1.json",
+            "people": [{ "character_id": "chr_era1_noah", "stage_id": "young33" }],
+            "shots": ["ep.s1"]
+        }),
+    );
+    write_fixture_json(
+        &ep.join("shots/ep.s1.json"),
+        &json!({
+            "id": "ep.s1",
+            "scene": "sc1",
+            "camera": "cam1",
+            "frames": 48,
+            "people": [{ "character_id": "chr_era1_noah", "stage_id": "young33" }]
+        }),
+    );
+    write_fixture_json(
+        &ep.join("blocking/sc1.json"),
+        &json!({
+            "schema": "studio.blocking/v1",
+            "scene": "sc1",
+            "place": "set_era1_E_stone_altar",
+            "people": [{
+                "id": "chr_era1_noah",
+                "pos_m": [0.0, 0.0, 0.0],
+                "yaw_deg": 0.0,
+                "pose": "nonexistent_acrobat_pose",
+                "shots": ["ep.s1"]
+            }],
+            "cameras": [{ "id": "cam1", "shot": "ep.s1", "pos_m": [0.0, 1.5, 4.0], "target_m": [0.0, 1.2, 0.0], "focal_mm": 35.0 }]
+        }),
+    );
+
+    let err = import_director_to_v4(&director, "ep_badpose", &base.join("out_err"))
+        .expect_err("missing pose file must return explicit Err instead of silent standing");
+    assert!(err.contains("unknown pose 'nonexistent_acrobat_pose'"), "unexpected err: {err}");
+    assert!(err.contains("missing library/poses/nonexistent_acrobat_pose.json"), "unexpected err: {err}");
 }

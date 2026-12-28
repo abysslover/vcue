@@ -152,6 +152,7 @@ pub enum SpatialElementKind {
     Prop,
     Altar,
     Shelter,
+    GableRoof,
     OcclusionVolume,
     Landmark,
 }
@@ -164,6 +165,7 @@ impl SpatialElementKind {
             Self::Prop => "prop",
             Self::Altar => "altar",
             Self::Shelter => "shelter",
+            Self::GableRoof => "gable_roof",
             Self::OcclusionVolume => "occlusion_volume",
             Self::Landmark => "landmark",
         }
@@ -236,6 +238,36 @@ pub struct CharacterPlacement {
     pub height_m: f32,
     pub body_width_m: f32,
     pub is_speaking: bool,
+    /// Raw `studio.pose/v1` pose name (e.g. `"walk"`, `"crouch"`, `"bow_down"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_name: Option<String>,
+    /// Keyframe phase `[0.0, 1.0)` for keyframed poses like `walk` / `walk_back`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<f32>,
+    /// Resolved base pose bone Euler angles in degrees (`library/poses/<name>.json` + overrides).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pose_bones_deg: BTreeMap<String, [f32; 3]>,
+    /// Ground-contacting bone names from `studio.pose/v1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ground_contacts: Vec<String>,
+    /// Nominal head height drop in meters from `studio.pose/v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_drop_m: Option<f32>,
+    /// Optional world-space point `[x, y, z]` the character is looking toward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_at_m: Option<[f32; 3]>,
+    /// Optional mannequin archetype (`"adult_male"`, `"elderly"`, `"adult_female"`, `"child"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mannequin: Option<String>,
+    /// Optional wardrobe RGB `[r, g, b]` for viewport rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_rgb: Option<[u8; 3]>,
+    /// Optional distinct end-pose name when end pose differs from start pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_pose_name: Option<String>,
+    /// Optional distinct end-pose resolved bone Euler angles in degrees.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub end_pose_bones_deg: BTreeMap<String, [f32; 3]>,
 }
 
 impl Default for CharacterPlacement {
@@ -253,6 +285,49 @@ impl Default for CharacterPlacement {
             height_m: 1.72,
             body_width_m: 0.48,
             is_speaking: false,
+            pose_name: None,
+            phase: None,
+            pose_bones_deg: BTreeMap::new(),
+            ground_contacts: Vec::new(),
+            head_drop_m: None,
+            look_at_m: None,
+            mannequin: None,
+            color_rgb: None,
+            end_pose_name: None,
+            end_pose_bones_deg: BTreeMap::new(),
+        }
+    }
+}
+
+/// A positioned or character-attached prop inside a shot's blocking.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShotPropBlocking {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos_m: Option<[f32; 3]>,
+    pub size_m: [f32; 3],
+    pub yaw_deg: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_rgb: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attach: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<String>,
+}
+
+impl Default for ShotPropBlocking {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            pos_m: None,
+            size_m: [0.3, 0.3, 0.3],
+            yaw_deg: 0.0,
+            color_rgb: None,
+            attach: Vec::new(),
+            support: None,
         }
     }
 }
@@ -288,6 +363,8 @@ pub struct LightingRig {
     pub sun_elevation_deg: f32,
     pub mood: String,
     pub rainbow_arc: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rainbow_mode: Option<String>,
 }
 
 impl Default for LightingRig {
@@ -297,6 +374,7 @@ impl Default for LightingRig {
             sun_elevation_deg: 28.0,
             mood: String::new(),
             rainbow_arc: false,
+            rainbow_mode: None,
         }
     }
 }
@@ -343,6 +421,8 @@ pub struct ShotBlocking {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_id: Option<String>,
     pub characters: Vec<CharacterPlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<ShotPropBlocking>,
     pub camera: CameraRig,
     pub lighting: LightingRig,
     pub animatic_2d: Animatic2DSpec,
@@ -357,6 +437,7 @@ impl Default for ShotBlocking {
             mode: GuidanceMode::None,
             set_id: None,
             characters: Vec::new(),
+            props: Vec::new(),
             camera: CameraRig::default(),
             lighting: LightingRig::default(),
             animatic_2d: Animatic2DSpec::default(),

@@ -301,7 +301,9 @@ pub(crate) fn paint_topdown_stage(
                 let (fill_c, border_c) = match el.kind {
                     SpatialElementKind::Doorway => (0x55F5_9E0B, ACCENT_AMBER),
                     SpatialElementKind::Altar => (0x6647_5569, 0xFF94_A3B8),
-                    SpatialElementKind::Shelter | SpatialElementKind::Architecture => {
+                    SpatialElementKind::Shelter
+                    | SpatialElementKind::GableRoof
+                    | SpatialElementKind::Architecture => {
                         (0x5533_4155, 0xFF64_748B)
                     }
                     SpatialElementKind::Prop => (0x552E_4A3D, STATUS_PASS),

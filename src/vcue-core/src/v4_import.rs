@@ -3,9 +3,9 @@
 //! and `vcue_cluster.json`).
 
 use crate::director_schema::{
-    build_cluster_config, load_props, load_raw_places, read_json_dir, read_json_file,
-    read_named_json_dir, DirAdaptedItem, DirBlocking, DirReadingItem, DirScene, DirShot,
-    DirShotLine, DirStory,
+    build_cluster_config, load_character_heights, load_poses, load_props, load_raw_places,
+    load_raw_props, read_json_dir, read_json_file, read_named_json_dir, DirAdaptedItem,
+    DirBlocking, DirReadingItem, DirScene, DirShot, DirShotLine, DirStory,
 };
 use crate::import_director::validate_episode_id;
 use crate::v4_import_blocking::build_v4_sets_and_blockings;
@@ -485,6 +485,9 @@ pub fn import_director_to_v4(
 
     let raw_places = load_raw_places(&director_root.join("library").join("places"))?;
     let props = load_props(&director_root.join("library").join("props"))?;
+    let raw_props = load_raw_props(&director_root.join("library").join("props"))?;
+    let poses = load_poses(&director_root.join("library").join("poses"))?;
+    let char_heights = load_character_heights(director_root);
     let cluster = build_cluster_config(&director_root.join("config").join("studio_servers.json"))?;
     let dispatcher = ClusterDispatcher::new(cluster.clone())
         .map_err(|e| format!("invalid cluster configuration: {e}"))?;
@@ -553,7 +556,10 @@ pub fn import_director_to_v4(
         &scene_map,
         &blockings,
         &raw_places,
-    );
+        &poses,
+        &raw_props,
+        &char_heights,
+    )?;
 
     let mut lines: Vec<Line> = Vec::new();
     let mut shots: Vec<Shot> = Vec::with_capacity(ordered_shot_ids.len());

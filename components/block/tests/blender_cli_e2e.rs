@@ -138,9 +138,7 @@ fn genesis_altar_scene() -> BlenderSceneSpec {
                 yaw_deg: 20.0,
                 pose: "looking_up".to_string(),
                 height_m: 1.80,
-                end_pos: None,
-                end_yaw_deg: None,
-                end_pose: None,
+                ..BlenderCharacter::default()
             },
             BlenderCharacter {
                 id: "chr_shem".to_string(),
@@ -149,11 +147,10 @@ fn genesis_altar_scene() -> BlenderSceneSpec {
                 yaw_deg: 270.0,
                 pose: "standing".to_string(),
                 height_m: 1.78,
-                end_pos: None,
-                end_yaw_deg: None,
-                end_pose: None,
+                ..BlenderCharacter::default()
             },
         ],
+        props: Vec::new(),
         camera_pos: [0.0, 1.5, 4.2],
         camera_look_at: [0.0, 1.6, 0.0],
         end_camera_pos: None,
@@ -161,6 +158,8 @@ fn genesis_altar_scene() -> BlenderSceneSpec {
         focal_mm: 35.0,
         sun_azimuth_deg: 270.0,
         sun_elevation_deg: 20.0,
+        rainbow_enabled: false,
+        rainbow_mode: None,
         width: 320,
         height: 180,
     }
@@ -210,6 +209,7 @@ fn doorway_occlusion_scene() -> BlenderSceneSpec {
                 end_pos: Some([-0.25, 0.0, 0.0]),
                 end_yaw_deg: Some(0.0),
                 end_pose: Some("walking_backward_cloak".to_string()),
+                ..BlenderCharacter::default()
             },
             BlenderCharacter {
                 id: "chr_japheth".to_string(),
@@ -221,8 +221,10 @@ fn doorway_occlusion_scene() -> BlenderSceneSpec {
                 end_pos: Some([0.25, 0.0, 0.0]),
                 end_yaw_deg: Some(0.0),
                 end_pose: Some("walking_backward_cloak".to_string()),
+                ..BlenderCharacter::default()
             },
         ],
+        props: Vec::new(),
         camera_pos: [0.0, 1.55, 6.5],
         camera_look_at: [0.0, 1.5, 0.0],
         end_camera_pos: None,
@@ -230,6 +232,8 @@ fn doorway_occlusion_scene() -> BlenderSceneSpec {
         focal_mm: 85.0,
         sun_azimuth_deg: 135.0,
         sun_elevation_deg: 35.0,
+        rainbow_enabled: false,
+        rainbow_mode: None,
         width: 320,
         height: 180,
     }
@@ -463,6 +467,7 @@ fn verify_headless_blender_roundtrip(blender_path: &Path) {
         end_pos: Some([-1.5, 0.0, -0.5]),
         end_yaw_deg: Some(110.0),
         end_pose: Some("standing".to_string()),
+        ..BlenderCharacter::default()
     });
     spec.elements.push(BlenderSetElement {
         id: "door_01".to_string(),
@@ -652,6 +657,7 @@ fn hollow_doorway_walk_back_spec(shot_id: &str, cam_pos: [f32; 3], look_at: [f32
                 end_pos: Some([-0.35, 0.0, 0.0]),
                 end_yaw_deg: Some(0.0),
                 end_pose: Some("walking_backward_cloak".to_string()),
+                ..BlenderCharacter::default()
             },
             BlenderCharacter {
                 id: "chr_japheth".to_string(),
@@ -663,8 +669,10 @@ fn hollow_doorway_walk_back_spec(shot_id: &str, cam_pos: [f32; 3], look_at: [f32
                 end_pos: Some([0.35, 0.0, 0.0]),
                 end_yaw_deg: Some(0.0),
                 end_pose: Some("walking_backward_cloak".to_string()),
+                ..BlenderCharacter::default()
             },
         ],
+        props: Vec::new(),
         camera_pos: cam_pos,
         camera_look_at: look_at,
         end_camera_pos: None,
@@ -672,6 +680,8 @@ fn hollow_doorway_walk_back_spec(shot_id: &str, cam_pos: [f32; 3], look_at: [f32
         focal_mm,
         sun_azimuth_deg: 265.0,
         sun_elevation_deg: 8.0,
+        rainbow_enabled: false,
+        rainbow_mode: None,
         width: 240,
         height: 136,
     }

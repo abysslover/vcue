@@ -56,6 +56,14 @@ pub fn evaluate_spatial_blocking(
             hidden_volumes.push((el, aabb));
         } else if is_doorway_kind(&el.kind) {
             doorways.push(el);
+        } else if el.kind.trim().eq_ignore_ascii_case("gable_roof") {
+            let ridge_top = el.position[1] + el.size[1].abs();
+            let hx = el.size[0].abs() * 0.2;
+            let hz = el.size[2].abs() * 0.5;
+            solids.push(Box3f {
+                min: [el.position[0] - hx, ridge_top - 0.16, el.position[2] - hz],
+                max: [el.position[0] + hx, ridge_top, el.position[2] + hz],
+            });
         } else {
             solids.push(aabb);
         }
@@ -151,6 +159,9 @@ fn element_to_box3f(el: &BlenderSetElement) -> Box3f {
 
 fn posed_height_m(ch: &BlenderCharacter) -> f32 {
     let h = ch.height_m.max(0.5);
+    if let Some(drop_m) = ch.head_drop_m {
+        return (h - drop_m).max(0.35);
+    }
     match ch.pose.trim().to_ascii_lowercase().as_str() {
         "kneeling" => h * 0.72,
         "sitting" => h * 0.68,

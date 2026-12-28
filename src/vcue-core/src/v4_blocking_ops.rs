@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_block::{
-    evaluate_spatial_blocking, find_blender_bin, BlenderCharacter, BlenderSceneSpec,
+    evaluate_spatial_blocking, find_blender_bin, BlenderCharacter, BlenderProp, BlenderSceneSpec,
     BlenderSetElement, SpatialEvalReport,
 };
 use vcue_model::{
@@ -198,6 +198,31 @@ fn build_scene_spec_for_shot_ref(
             end_pos: Some(ch.end_pos),
             end_yaw_deg: Some(ch.end_yaw_deg),
             end_pose: Some(ch.end_pose.as_str().to_string()),
+            pose_name: ch.pose_name.clone(),
+            phase: ch.phase,
+            pose_bones_deg: ch.pose_bones_deg.clone(),
+            ground_contacts: ch.ground_contacts.clone(),
+            head_drop_m: ch.head_drop_m,
+            look_at_m: ch.look_at_m,
+            mannequin: ch.mannequin.clone(),
+            color_rgb: ch.color_rgb,
+            end_pose_name: ch.end_pose_name.clone(),
+            end_pose_bones_deg: ch.end_pose_bones_deg.clone(),
+        })
+        .collect();
+
+    let props: Vec<BlenderProp> = blk
+        .props
+        .iter()
+        .map(|pr| BlenderProp {
+            id: pr.id.clone(),
+            label: pr.label.clone(),
+            pos_m: pr.pos_m,
+            size_m: pr.size_m,
+            yaw_deg: pr.yaw_deg,
+            color_rgb: pr.color_rgb,
+            attach: pr.attach.clone(),
+            support: pr.support.clone(),
         })
         .collect();
 
@@ -206,6 +231,7 @@ fn build_scene_spec_for_shot_ref(
         ground_y,
         elements,
         characters,
+        props,
         camera_pos: blk.camera.start_pos,
         camera_look_at: blk.camera.start_look_at,
         end_camera_pos: Some(blk.camera.end_pos),
@@ -213,6 +239,8 @@ fn build_scene_spec_for_shot_ref(
         focal_mm: blk.camera.focal_mm,
         sun_azimuth_deg: blk.lighting.sun_azimuth_deg,
         sun_elevation_deg: blk.lighting.sun_elevation_deg,
+        rainbow_enabled: blk.lighting.rainbow_arc,
+        rainbow_mode: blk.lighting.rainbow_mode.clone(),
         width: width.max(64),
         height: height.max(64),
     }

@@ -377,6 +377,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         sun_elevation_deg: 12.0,
                         mood: "post-rain rainbow breaking through storm clouds".to_string(),
                         rainbow_arc: true,
+                        rainbow_mode: Some("full".to_string()),
                     },
                     ..ShotBlocking::default()
                 }),
