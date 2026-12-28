@@ -4,7 +4,10 @@
 //! are embedded across modular Rust files (`ui_css.rs`, `ui_js_core.rs`, `ui_js_plan_chars.rs`,
 //! `ui_js_audio_video.rs`) and assembled once via `OnceLock`.
 
-use crate::{ui_css, ui_js_audio_video, ui_js_core, ui_js_plan_chars};
+use crate::{
+    ui_css, ui_css_blocking, ui_js_audio_video, ui_js_blocking, ui_js_blocking_stage, ui_js_core,
+    ui_js_plan_chars,
+};
 use std::sync::OnceLock;
 
 const INDEX_HTML_BODY: &str = r#####"<!DOCTYPE html>
@@ -42,7 +45,17 @@ pub fn render_index_html() -> &'static str {
 }
 
 pub fn render_app_css() -> &'static str {
-    ui_css::STUDIO_CSS
+    static CSS_BUNDLE: OnceLock<String> = OnceLock::new();
+    CSS_BUNDLE
+        .get_or_init(|| {
+            let cap = ui_css::STUDIO_CSS.len() + ui_css_blocking::BLOCKING_CSS.len() + 8;
+            let mut out = String::with_capacity(cap);
+            out.push_str(ui_css::STUDIO_CSS);
+            out.push('\n');
+            out.push_str(ui_css_blocking::BLOCKING_CSS);
+            out
+        })
+        .as_str()
 }
 
 pub fn render_app_js() -> &'static str {
@@ -51,17 +64,60 @@ pub fn render_app_js() -> &'static str {
         .get_or_init(|| {
             let cap = ui_js_core::JS_CORE.len()
                 + ui_js_plan_chars::JS_PLAN_CHARS.len()
+                + ui_js_blocking_stage::JS_BLOCKING_STAGE.len()
+                + ui_js_blocking::JS_BLOCKING.len()
                 + ui_js_audio_video::JS_AUDIO_VIDEO.len()
-                + 64;
+                + 96;
             let mut out = String::with_capacity(cap);
             out.push_str("\"use strict\";\n");
             out.push_str(ui_js_core::JS_CORE);
             out.push('\n');
             out.push_str(ui_js_plan_chars::JS_PLAN_CHARS);
             out.push('\n');
+            out.push_str(ui_js_blocking_stage::JS_BLOCKING_STAGE);
+            out.push('\n');
+            out.push_str(ui_js_blocking::JS_BLOCKING);
+            out.push('\n');
             out.push_str(ui_js_audio_video::JS_AUDIO_VIDEO);
             out.push_str("\nwindow.VCUE && window.VCUE.boot && window.VCUE.boot();\n");
             out
         })
         .as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_assets_include_six_tab_blocking_studio_and_endpoints() {
+        let css = render_app_css();
+        assert!(css.contains(".blocking-shot-strip"));
+        assert!(css.contains(".stage-canvas-wrap"));
+        assert!(css.contains(".blender-gallery"));
+        assert!(css.contains(".gate-chip"));
+
+        let js = render_app_js();
+        for needle in [
+            "header.tab.blocking",
+            "stepper.next_blocking",
+            "renderBlockingTab",
+            "afterRenderBlockingTab",
+            "BlockingStage",
+            "/api/blocking/mode",
+            "/api/blocking/shot/update",
+            "/api/blocking/set/upsert",
+            "/api/blocking/set/delete",
+            "/api/blocking/2d/add-keyframe",
+            "/api/blocking/2d/remove-keyframe",
+            "/api/blocking/2d/render",
+            "/api/blocking/2d/import-clip",
+            "/api/blocking/set-blender-bin",
+            "/api/blocking/blender/render",
+            "/api/blocking/blender/open",
+            "/api/blocking/blender/reimport",
+        ] {
+            assert!(js.contains(needle), "missing '{needle}' in embedded /app.js");
+        }
+    }
 }

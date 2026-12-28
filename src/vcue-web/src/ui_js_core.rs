@@ -26,6 +26,16 @@ pub const JS_CORE: &str = r#####"(function () {
       loopStartSec: 0,
       loopEndSec: 0,
       loopArmed: false
+    },
+    blocking: {
+      editPhase: "start",
+      selectedCharIdx: 0,
+      selectedElId: null,
+      showNewSet: false,
+      show2dPanel: false,
+      pxPerMeter: 38,
+      panX: 0,
+      panZ: -2.0
     }
   };
 
@@ -228,12 +238,14 @@ pub const JS_CORE: &str = r#####"(function () {
       langControl = '<button class="btn btn-sm" data-act="set-lang" data-code="' + esc(nextCode) + '" title="Switch Language">' + esc(curLabel) + "</button>";
     }
 
+    const blockingActiveCount = shots.filter((sh) => sh.blocking && sh.blocking.mode && sh.blocking.mode !== "none").length;
     const tabs = [
       { id: "plan", label: t("header.tab.plan", "1. Plan"), count: String(shots.length) },
       { id: "characters", label: t("header.tab.characters", "2. Characters"), count: String(sheets.length) },
-      { id: "audio", label: t("header.tab.audio", "3. Audio"), count: String(lines.length) },
-      { id: "video", label: t("header.tab.video", "4. Video"), count: approvedCount + "/" + shots.length },
-      { id: "export", label: t("header.tab.export", "5. Export"), count: readyCount + "/" + shots.length }
+      { id: "blocking", label: t("header.tab.blocking", "3. Blocking"), count: blockingActiveCount + "/" + shots.length },
+      { id: "audio", label: t("header.tab.web_audio", "4. Audio"), count: String(lines.length) },
+      { id: "video", label: t("header.tab.web_video", "5. Video"), count: approvedCount + "/" + shots.length },
+      { id: "export", label: t("header.tab.web_export", "6. Export"), count: readyCount + "/" + shots.length }
     ];
 
     el.innerHTML =
@@ -546,6 +558,13 @@ pub const JS_CORE: &str = r#####"(function () {
     if (S.modal.type === "picker") root.innerHTML = renderPickerModal();
     else if (S.modal.type === "diag") root.innerHTML = renderDiagModal();
     else if (S.modal.type === "newProject") root.innerHTML = renderNewProjectModal();
+    else if (S.modal.type === "lightbox") {
+      root.innerHTML = '<div class="modal-panel" style="width:min(960px,96vw)">' +
+        '<div class="modal-head"><strong>' + esc(S.modal.title || "Preview") + '</strong><button class="btn btn-xs" data-act="close-modal">X</button></div>' +
+        '<div class="modal-body"><img class="lightbox-img" src="' + esc(S.modal.url || "") + '" alt="' + esc(S.modal.title || "") + '" /></div>' +
+        '<div class="modal-foot"><span></span><button class="btn" data-act="close-modal">Close</button></div>' +
+      "</div>";
+    }
   }
 
   function render() {
@@ -561,6 +580,9 @@ pub const JS_CORE: &str = r#####"(function () {
       main.innerHTML = window.VCUE.renderPlanTab();
     } else if (S.activeTab === "characters") {
       main.innerHTML = window.VCUE.renderCharactersTab();
+    } else if (S.activeTab === "blocking") {
+      main.innerHTML = window.VCUE.renderBlockingTab();
+      if (window.VCUE.afterRenderBlockingTab) window.VCUE.afterRenderBlockingTab();
     } else if (S.activeTab === "audio") {
       main.innerHTML = window.VCUE.renderAudioTab();
     } else if (S.activeTab === "video") {
@@ -659,6 +681,7 @@ pub const JS_CORE: &str = r#####"(function () {
       const act = btn.dataset.act;
       if (await handleCoreAction(act, btn)) return;
       if (window.VCUE.handlePlanCharsAction && await window.VCUE.handlePlanCharsAction(act, btn)) return;
+      if (window.VCUE.handleBlockingAction && await window.VCUE.handleBlockingAction(act, btn)) return;
       if (window.VCUE.handleAudioVideoAction && await window.VCUE.handleAudioVideoAction(act, btn)) return;
     });
 
@@ -671,6 +694,7 @@ pub const JS_CORE: &str = r#####"(function () {
         return;
       }
       if (window.VCUE.handlePlanCharsChange && await window.VCUE.handlePlanCharsChange(act, el)) return;
+      if (window.VCUE.handleBlockingChange && await window.VCUE.handleBlockingChange(act, el)) return;
       if (window.VCUE.handleAudioVideoChange && await window.VCUE.handleAudioVideoChange(act, el)) return;
     });
 
@@ -679,6 +703,7 @@ pub const JS_CORE: &str = r#####"(function () {
       if (!el) return;
       const act = el.dataset.blur;
       if (window.VCUE.handlePlanCharsBlur && await window.VCUE.handlePlanCharsBlur(act, el)) return;
+      if (window.VCUE.handleBlockingBlur && await window.VCUE.handleBlockingBlur(act, el)) return;
       if (window.VCUE.handleAudioVideoBlur && await window.VCUE.handleAudioVideoBlur(act, el)) return;
     }, true);
 
@@ -710,8 +735,8 @@ pub const JS_CORE: &str = r#####"(function () {
       }
       if (isEditableTarget(ev.target) || S.modal) return;
       if (ev.key === "d" || ev.key === "D") { S.modal = { type: "diag" }; renderModal(); return; }
-      if (S.data && S.data.project_loaded && !S.showStart && ["1", "2", "3", "4", "5"].includes(ev.key)) {
-        const map = { "1": "plan", "2": "characters", "3": "audio", "4": "video", "5": "export" };
+      if (S.data && S.data.project_loaded && !S.showStart && ["1", "2", "3", "4", "5", "6"].includes(ev.key)) {
+        const map = { "1": "plan", "2": "characters", "3": "blocking", "4": "audio", "5": "video", "6": "export" };
         S.activeTab = map[ev.key];
         render();
       }

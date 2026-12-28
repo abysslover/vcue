@@ -14,7 +14,10 @@ pub mod state;
 mod state_helpers;
 pub mod ui_assets;
 mod ui_css;
+mod ui_css_blocking;
 mod ui_js_audio_video;
+mod ui_js_blocking;
+mod ui_js_blocking_stage;
 mod ui_js_core;
 mod ui_js_plan_chars;
 

@@ -232,7 +232,7 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
         '<div class="section-sub">' + esc(t("characters.title", "Characters & Reference Sheets")) + "</div></div>" +
         '<div class="row">' +
           '<button class="btn btn-sm btn-primary" data-act="char-add">' + esc(t("characters.add", "+ Add Character")) + "</button>" +
-          '<button class="btn btn-sm btn-primary" data-act="tab" data-tab="audio">' + esc(t("stepper.next_audio", "Next: Audio ->")) + "</button>" +
+          '<button class="btn btn-sm btn-primary" data-act="tab" data-tab="blocking">' + esc(t("stepper.next_blocking", "Go to Blocking ->")) + "</button>" +
         "</div>" +
       "</div>";
 
