@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
 use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
-use vcue_model::RemarkEntry;
+use vcue_model::{ProjectV4, RemarkEntry};
 use vcue_splice::RgbFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +222,8 @@ pub struct V0MainState {
     pub(crate) project_disk_stamp: Option<DiskFileStamp>,
     pub(crate) remarks_disk_stamp: Option<DiskFileStamp>,
     pub(crate) last_watch_poll: Option<Instant>,
+    pub(crate) last_saved_project_sha: Option<String>,
+    pub(crate) last_saved_project_snapshot: Option<ProjectV4>,
 }
 
 impl V0MainState {
@@ -241,5 +243,7 @@ impl V0MainState {
         self.project_disk_stamp = None;
         self.remarks_disk_stamp = None;
         self.last_watch_poll = None;
+        self.last_saved_project_sha = None;
+        self.last_saved_project_snapshot = None;
     }
 }

@@ -15,7 +15,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use vcue_core::{
-    approve_selected_take, collect_shot_recipe_inputs_for_tier, validate_shot_ready_for_video_tier,
+    apply_approve_selected_take_in_memory, collect_shot_recipe_inputs_for_tier,
+    validate_shot_ready_for_video_tier,
 };
 use vcue_job::{plan_production_phase, ModelStage, ProductionPhase};
 use vcue_model::{sha256_bytes, FileRef, FourViews, QualityTier, Recipe, Take, TakeOrigin};
@@ -653,16 +654,28 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
         }
         sel_id
     } else {
-        let ws = st.workspace_dir.clone();
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        match approve_selected_take(&ws, project, history, &shot_id) {
-            Ok(id) => id,
+        let old_project = st.project.clone();
+        let old_history = st.history.clone();
+        let res = {
+            let WebStudioState {
+                ref mut project,
+                ref mut history,
+                ..
+            } = *st;
+            apply_approve_selected_take_in_memory(project, history, &shot_id)
+        };
+        let (id, changed) = match res {
+            Ok(v) => v,
             Err(e) => return HttpResponse::bad_request(e),
+        };
+        if changed {
+            if let Err(e) = st.persist_workspace() {
+                st.project = old_project;
+                st.history = old_history;
+                return HttpResponse::bad_request(e);
+            }
         }
+        id
     };
 
     st.refresh_derived();

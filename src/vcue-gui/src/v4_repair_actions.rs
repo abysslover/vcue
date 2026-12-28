@@ -13,9 +13,9 @@ use crate::state::{SeamLoopMode, WorkbenchState};
 use crate::v4_import_ui::validate_explicit_keyframe_png;
 use crate::workspace::resolve_workspace_path;
 use vcue_core::{
-    acknowledge_seam_warning_for_take_v4, adopt_repair_candidate, allocate_next_candidate_take_id,
-    approve_selected_take, plan_repair_id_for_upsert, upsert_or_fork_repair,
-    validate_repair_keyframe_on_disk,
+    acknowledge_seam_warning_for_take_v4, allocate_next_candidate_take_id,
+    apply_adopt_repair_candidate_in_memory, apply_approve_selected_take_in_memory,
+    plan_repair_id_for_upsert, upsert_or_fork_repair, validate_repair_keyframe_on_disk,
 };
 use vcue_model::{sha256_bytes, FileRef, Repair, RepairAfter};
 
@@ -615,16 +615,19 @@ impl WorkbenchState {
             }
         }
 
-        match adopt_repair_candidate(
+        let old_project = self.project.clone();
+        let old_history = self.history.clone();
+        let res = apply_adopt_repair_candidate_in_memory(
             &self.workspace_dir,
             &mut self.project,
             &mut self.history,
             &rep.id,
             &cand_id,
             false,
-        ) {
+        )
+        .and_then(|()| self.persist_workspace());
+        match res {
             Ok(()) => {
-                self.record_project_disk_stamp();
                 self.note_non_text_mutation();
                 self.refresh_tier_summary();
                 self.refresh_change_impact();
@@ -635,6 +638,8 @@ impl WorkbenchState {
                 );
             }
             Err(reason_ko) => {
+                self.project = old_project;
+                self.history = old_history;
                 self.status_line = reason_ko;
             }
         }
@@ -659,21 +664,32 @@ impl WorkbenchState {
             self.status_line = format!("[데모] 샷 '{}' 승인 완료 (테이크 {sel_id})", shot.title);
             return;
         }
-        match approve_selected_take(
-            &self.workspace_dir,
+        let old_project = self.project.clone();
+        let old_history = self.history.clone();
+        let res = apply_approve_selected_take_in_memory(
             &mut self.project,
             &mut self.history,
             &shot.id,
-        ) {
+        )
+        .and_then(|(sel_id, changed)| {
+            if changed {
+                self.persist_workspace()?;
+            }
+            Ok(sel_id)
+        });
+        match res {
             Ok(sel_id) => {
-                self.record_project_disk_stamp();
                 self.note_non_text_mutation();
                 self.refresh_change_impact();
                 self.dirty = false;
                 self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
                 self.status_line = format!("Approved shot '{}' (take {sel_id})", shot.title);
             }
-            Err(e) => self.status_line = format!("샷 승인 실패: {e}"),
+            Err(e) => {
+                self.project = old_project;
+                self.history = old_history;
+                self.status_line = format!("샷 승인 실패: {e}");
+            }
         }
     }
 

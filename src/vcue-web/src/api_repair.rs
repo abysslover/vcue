@@ -12,9 +12,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use vcue_core::{
-    acknowledge_seam_warning_for_take_v4, adopt_repair_candidate, allocate_next_candidate_take_id,
-    create_repair_and_splice_candidate, export_v4_chapter_for_part, mark_seam_reviewed,
-    merge_detached_splice_result, plan_repair_id_for_upsert, run_repair_splice_detached,
+    acknowledge_seam_warning_for_take_v4, allocate_next_candidate_take_id,
+    apply_adopt_repair_candidate_in_memory, export_v4_chapter_for_part, mark_seam_reviewed,
+    merge_detached_splice_in_memory, plan_repair_id_for_upsert, run_repair_splice_detached,
     validate_repair_keyframe_on_disk, ExportMode,
 };
 use vcue_model::{FileRef, RepairAfter};
@@ -355,51 +355,65 @@ fn handle_repair_splice(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
             Ok(d) => d,
             Err(e) => return HttpResponse::bad_request(e),
         };
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        match merge_detached_splice_result(&ws, project, history, detached) {
-            Ok(r) => r,
+        let old_project = st.project.clone();
+        let old_history = st.history.clone();
+        let merged = {
+            let WebStudioState { ref mut project, ref mut history, .. } = *st;
+            merge_detached_splice_in_memory(project, history, detached)
+        };
+        match merged {
+            Ok(r) => {
+                if let Err(e) = st.persist_workspace() {
+                    st.project = old_project;
+                    st.history = old_history;
+                    return HttpResponse::bad_request(e);
+                }
+                r
+            }
             Err(e) => return HttpResponse::bad_request(e),
         }
     } else {
         let Some(cand_str) = candidate_path_opt else {
-            return HttpResponse::bad_request(
-                "specify 'candidate_path' or set 'mock_bridge': true",
-            );
+            return HttpResponse::bad_request("specify 'candidate_path' or set 'mock_bridge': true");
         };
         st.record_media_file_dir(&cand_str);
         let ws = st.workspace_dir.clone();
         let (_abs, rel) = match copy_into_subdir_if_external(
-            &ws,
-            &mut st.history,
-            &PathBuf::from(&cand_str),
-            "media/candidates",
+            &ws, &mut st.history, &PathBuf::from(&cand_str), "media/candidates",
         ) {
             Ok(v) => v,
             Err(e) => return HttpResponse::bad_request(e),
         };
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        match create_repair_and_splice_candidate(
-            &ws,
-            project,
-            history,
-            &shot.id,
-            defect,
-            before_anchor,
-            after,
-            &instruction,
-            &rel,
-            "default",
-            true,
+        let (repair_id, candidate_take_id) = {
+            let WebStudioState { ref project, ref mut history, .. } = *st;
+            let rid = plan_repair_id_for_upsert(
+                project, history, &shot.id, &base_take.id, defect, before_anchor, &after,
+            );
+            let cid = allocate_next_candidate_take_id(&ws, project, history, &rid);
+            (rid, cid)
+        };
+        let detached = match run_repair_splice_detached(
+            &ws, &st.project, &shot.id, &base_take.id, &repair_id, defect, before_anchor, after,
+            &instruction, &rel, "default", &candidate_take_id, true, None,
         ) {
-            Ok(r) => r,
+            Ok(d) => d,
+            Err(e) => return HttpResponse::bad_request(e),
+        };
+        let old_project = st.project.clone();
+        let old_history = st.history.clone();
+        let merged = {
+            let WebStudioState { ref mut project, ref mut history, .. } = *st;
+            merge_detached_splice_in_memory(project, history, detached)
+        };
+        match merged {
+            Ok(r) => {
+                if let Err(e) = st.persist_workspace() {
+                    st.project = old_project;
+                    st.history = old_history;
+                    return HttpResponse::bad_request(e);
+                }
+                r
+            }
             Err(e) => return HttpResponse::bad_request(e),
         }
     };
@@ -574,12 +588,18 @@ fn handle_repair_adopt(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         }
     } else {
         let ws = st.workspace_dir.clone();
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        if let Err(e) = adopt_repair_candidate(&ws, project, history, &repair_id, &take_id, false) {
+        let old_project = st.project.clone();
+        let old_history = st.history.clone();
+        let res = {
+            let WebStudioState { ref mut project, ref mut history, .. } = *st;
+            apply_adopt_repair_candidate_in_memory(&ws, project, history, &repair_id, &take_id, false)
+        };
+        if let Err(e) = res {
+            return HttpResponse::bad_request(e);
+        }
+        if let Err(e) = st.persist_workspace() {
+            st.project = old_project;
+            st.history = old_history;
             return HttpResponse::bad_request(e);
         }
     }

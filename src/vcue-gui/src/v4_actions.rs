@@ -4,9 +4,7 @@
 
 use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
 use crate::workspace::{load_real_jobs, scan_candidate_videos};
-use vcue_core::{
-    mark_seam_reviewed, redo_v4, save_v4_workspace_pair, undo_v4, update_line_text_safely,
-};
+use vcue_core::{mark_seam_reviewed, update_line_text_safely};
 use vcue_gui_primitives::controls::{Action, FilePickerKind};
 use vcue_model::{sha256_bytes, FileRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME};
 
@@ -26,11 +24,7 @@ impl WorkbenchState {
             };
             return Err(self.i18n.t("status.save_blocked").to_string());
         }
-        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
-        self.history.playhead_frame = self.playhead_frame;
-
-        save_v4_workspace_pair(&self.workspace_dir, &self.project, &self.history)?;
-        self.record_project_disk_stamp();
+        self.persist_workspace_merging_disk()?;
         self.dirty = false;
         self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
         Ok(())
@@ -710,8 +704,8 @@ impl WorkbenchState {
             self.project = prev;
             lbl
         } else {
-            match undo_v4(&self.workspace_dir, &mut self.project, &mut self.history) {
-                Ok(lbl) => { self.record_project_disk_stamp(); lbl }
+            match self.undo_merging_disk() {
+                Ok(lbl) => lbl,
                 Err(_) => { self.status_line = self.i18n.t("status.undo_empty").to_string(); return; }
             }
         };
@@ -752,8 +746,8 @@ impl WorkbenchState {
             self.project = next;
             lbl
         } else {
-            match redo_v4(&self.workspace_dir, &mut self.project, &mut self.history) {
-                Ok(lbl) => { self.record_project_disk_stamp(); lbl }
+            match self.redo_merging_disk() {
+                Ok(lbl) => lbl,
                 Err(_) => { self.status_line = self.i18n.t("status.redo_empty").to_string(); return; }
             }
         };

@@ -256,11 +256,8 @@ pub fn run_repair_splice_detached(
 }
 
 /// Merge ONLY the repair + candidate take delta produced by [`run_repair_splice_detached`]
-/// into `live_project` and `live_history`, preserving every concurrent edit made while the
-/// detached splice ran, pushing a pre-merge undo snapshot, recording hash-bound seam
-/// verification, and atomically persisting `vcue_project.json` + `vcue_history.json`.
-pub fn merge_detached_splice_result(
-    root: &Path,
+/// into `live_project` and `live_history` in memory without persisting to disk yet.
+pub fn merge_detached_splice_in_memory(
     live_project: &mut ProjectV4,
     live_history: &mut ProjectHistoryV4,
     mut res: DetachedSpliceResult,
@@ -359,8 +356,6 @@ pub fn merge_detached_splice_result(
         res.seam_detail,
     );
 
-    save_v4_workspace_pair(root, live_project, live_history)?;
-
     Ok(CandidateBuildReport {
         repair_id: effective_repair_id,
         candidate_take_id,
@@ -370,4 +365,19 @@ pub fn merge_detached_splice_result(
         ledger_png_count: res.ledger_png_count,
         seam_passed: res.seam_passed,
     })
+}
+
+/// Merge ONLY the repair + candidate take delta produced by [`run_repair_splice_detached`]
+/// into `live_project` and `live_history`, preserving every concurrent edit made while the
+/// detached splice ran, pushing a pre-merge undo snapshot, recording hash-bound seam
+/// verification, and atomically persisting `vcue_project.json` + `vcue_history.json`.
+pub fn merge_detached_splice_result(
+    root: &Path,
+    live_project: &mut ProjectV4,
+    live_history: &mut ProjectHistoryV4,
+    res: DetachedSpliceResult,
+) -> Result<CandidateBuildReport, String> {
+    let report = merge_detached_splice_in_memory(live_project, live_history, res)?;
+    save_v4_workspace_pair(root, live_project, live_history)?;
+    Ok(report)
 }

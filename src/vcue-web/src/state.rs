@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use vcue_core::{
     discover_blender, evaluate_all_shots_blocking, load_v4_workspace_recovering_history,
-    pose_presets_catalog, save_v4_workspace_pair, validate_chapter_line_timings,
-    BlenderDiscoveryInfo, LineTimingViolation,
+    pose_presets_catalog, save_v4_workspace_pair_merging_disk, validate_chapter_line_timings,
+    workspace_project_sha256, BlenderDiscoveryInfo, LineTimingViolation,
 };
 use vcue_gui_primitives::i18n::{I18n, DEFAULT_LANG};
 use vcue_gui_primitives::prefs::{UserPrefs, MAX_RECENT_PLANS, MAX_RECENT_PROJECTS};
@@ -116,6 +116,8 @@ pub struct WebStudioState {
     pub remarks_rev: u64,
     project_disk_sig: (u64, u32, u64),
     remarks_disk_sig: (u64, u32, u64),
+    last_saved_project_sha: Option<String>,
+    last_saved_project_snapshot: Option<ProjectV4>,
 }
 
 fn read_file_disk_sig(path: &Path) -> ((u64, u32, u64), u64) {
@@ -167,6 +169,8 @@ impl WebStudioState {
             remarks_rev: 0,
             project_disk_sig: (0, 0, 0),
             remarks_disk_sig: (0, 0, 0),
+            last_saved_project_sha: None,
+            last_saved_project_snapshot: None,
         };
         state.reload_workspace_dir(&dir);
         state
@@ -220,6 +224,16 @@ impl WebStudioState {
         self.jobs = load_real_jobs(&dir);
         self.refresh_blender_info();
         self.refresh_derived();
+        self.last_saved_project_sha = if project_loaded {
+            workspace_project_sha256(&dir)
+        } else {
+            None
+        };
+        self.last_saved_project_snapshot = if project_loaded {
+            Some(self.project.clone())
+        } else {
+            None
+        };
         self.sync_disk_markers(true);
 
         if project_loaded {
@@ -252,23 +266,34 @@ impl WebStudioState {
         self.model_catalog = ModelCatalog::default_pre_gpu();
         self.cluster = demo_cluster();
         self.jobs = Vec::new();
+        self.last_saved_project_sha = None;
+        self.last_saved_project_snapshot = None;
         self.refresh_derived();
         self.status_message = self.i18n.t("status.demo_loaded").to_string();
     }
 
-    pub fn persist_workspace(&self) -> Result<(), String> {
+    pub fn persist_workspace(&mut self) -> Result<(), String> {
         if self.is_demo {
             return Ok(());
         }
         if !self.project_loaded {
             return Err(self.i18n.t("status.save_blocked").to_string());
         }
-        save_v4_workspace_pair(&self.workspace_dir, &self.project, &self.history)
+        let new_sha = save_v4_workspace_pair_merging_disk(
+            &self.workspace_dir,
+            self.last_saved_project_snapshot.as_ref(),
+            self.last_saved_project_sha.as_deref(),
+            &mut self.project,
+            &mut self.history,
+        )?;
+        self.last_saved_project_sha = Some(new_sha);
+        self.last_saved_project_snapshot = Some(self.project.clone());
+        self.sync_project_disk_marker(true);
+        Ok(())
     }
 
-    pub fn sync_disk_markers(&mut self, bump_rev: bool) {
+    fn sync_project_disk_marker(&mut self, bump_rev: bool) {
         let (p_sig, p_ms) = read_file_disk_sig(&self.workspace_dir.join(PROJECT_V4_FILENAME));
-        let (r_sig, r_ms) = read_file_disk_sig(&self.workspace_dir.join(REMARKS_V1_FILENAME));
         if p_sig != self.project_disk_sig || bump_rev {
             self.project_disk_sig = p_sig;
             self.project_mtime_ms = if p_ms > 0 {
@@ -278,6 +303,11 @@ impl WebStudioState {
             };
             self.project_rev = self.project_rev.saturating_add(1);
         }
+    }
+
+    pub fn sync_disk_markers(&mut self, bump_rev: bool) {
+        self.sync_project_disk_marker(bump_rev);
+        let (r_sig, r_ms) = read_file_disk_sig(&self.workspace_dir.join(REMARKS_V1_FILENAME));
         if r_sig != self.remarks_disk_sig || bump_rev {
             self.remarks_disk_sig = r_sig;
             self.remarks_mtime_ms = if r_ms > 0 {
@@ -326,6 +356,8 @@ impl WebStudioState {
                     self.project_loaded = true;
                     self.missing_project = false;
                     self.base_load_errors = errs;
+                    self.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
+                    self.last_saved_project_snapshot = Some(self.project.clone());
                     self.refresh_derived();
                 }
             }

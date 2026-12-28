@@ -15,7 +15,8 @@ use vcue_model::{
 use vcue_splice::{check_cancelled, SeamVerification, SpliceBranch, DEFAULT_OVERLAP_FRAMES};
 
 pub use crate::v4_repair_detached::{
-    merge_detached_splice_result, run_repair_splice_detached, DetachedSpliceResult,
+    merge_detached_splice_in_memory, merge_detached_splice_result, run_repair_splice_detached,
+    DetachedSpliceResult,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -542,11 +543,8 @@ pub fn acknowledge_seam_warning_v4(
     acknowledge_seam_warning_for_take_v4(root, &project, history, repair_id, candidate_take_id)
 }
 
-/// Adopt a verified repair candidate take onto its shot (non-destructively switching
-/// `selected_take_id` while leaving the original base `Take` 100% immutable).
-/// Strictly enforces hash-bound seam review and failed-seam warning acknowledgement
-/// via `ProjectHistoryV4::can_adopt_take`.
-pub fn adopt_repair_candidate(
+/// Validate seam review + candidate video SHA-256 on disk and adopt the candidate take in memory.
+pub fn apply_adopt_repair_candidate_in_memory(
     root: &Path,
     project: &mut ProjectV4,
     history: &mut ProjectHistoryV4,
@@ -600,7 +598,29 @@ pub fn adopt_repair_candidate(
     if let Some(rep) = project.repair_mut(repair_id) {
         rep.chosen_take_id = Some(candidate_take_id.to_string());
     }
+    Ok(())
+}
 
+/// Adopt a verified repair candidate take onto its shot (non-destructively switching
+/// `selected_take_id` while leaving the original base `Take` 100% immutable).
+/// Strictly enforces hash-bound seam review and failed-seam warning acknowledgement
+/// via `ProjectHistoryV4::can_adopt_take`.
+pub fn adopt_repair_candidate(
+    root: &Path,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    repair_id: &str,
+    candidate_take_id: &str,
+    approve: bool,
+) -> Result<(), String> {
+    apply_adopt_repair_candidate_in_memory(
+        root,
+        project,
+        history,
+        repair_id,
+        candidate_take_id,
+        approve,
+    )?;
     save_v4_workspace_pair(root, project, history)?;
     Ok(())
 }

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_core::{
     create_blank_v4_project, create_project_from_markdown_plan, import_director_to_v4,
-    import_markdown_plan_into_project, redo_v4, undo_v4,
+    import_markdown_plan_into_project,
 };
 use vcue_model::PROJECT_V4_FILENAME;
 
@@ -677,16 +677,22 @@ fn handle_undo(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
             None => return HttpResponse::bad_request(st.i18n.t("status.undo_empty").to_string()),
         }
     } else {
-        let ws = st.workspace_dir.clone();
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        match undo_v4(&ws, project, history) {
-            Ok(lbl) => lbl,
-            Err(e) => return HttpResponse::bad_request(e),
+        let old_project = st.project.clone();
+        let old_history = st.history.clone();
+        let Some((lbl, restored)) = st.history.undo(old_project.clone()) else {
+            return HttpResponse::bad_request(st.i18n.t("status.undo_empty").to_string());
+        };
+        if let Err(e) = restored.validate() {
+            st.history = old_history;
+            return HttpResponse::bad_request(format!("undo snapshot failed validation: {e}"));
         }
+        st.project = restored;
+        if let Err(e) = st.persist_workspace() {
+            st.project = old_project;
+            st.history = old_history;
+            return HttpResponse::bad_request(e);
+        }
+        lbl
     };
     st.refresh_derived();
     let cnt = st.history.undo_stack.len().to_string();
@@ -712,16 +718,22 @@ fn handle_redo(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
             None => return HttpResponse::bad_request(st.i18n.t("status.redo_empty").to_string()),
         }
     } else {
-        let ws = st.workspace_dir.clone();
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        match redo_v4(&ws, project, history) {
-            Ok(lbl) => lbl,
-            Err(e) => return HttpResponse::bad_request(e),
+        let old_project = st.project.clone();
+        let old_history = st.history.clone();
+        let Some((lbl, restored)) = st.history.redo(old_project.clone()) else {
+            return HttpResponse::bad_request(st.i18n.t("status.redo_empty").to_string());
+        };
+        if let Err(e) = restored.validate() {
+            st.history = old_history;
+            return HttpResponse::bad_request(format!("redo snapshot failed validation: {e}"));
         }
+        st.project = restored;
+        if let Err(e) = st.persist_workspace() {
+            st.project = old_project;
+            st.history = old_history;
+            return HttpResponse::bad_request(e);
+        }
+        lbl
     };
     st.refresh_derived();
     let cnt = st.history.undo_stack.len().to_string();

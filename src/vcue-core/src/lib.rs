@@ -40,6 +40,7 @@ pub mod v4_take_import;
 pub mod v4_voice_import;
 pub mod v4_waveform;
 pub mod v4_workflow;
+pub mod v4_workspace_merge;
 
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
@@ -116,17 +117,19 @@ pub use v4_workflow::{
     acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4,
     add_character_sheet_to_project, add_line_to_project, add_shot_to_project,
     adjust_shot_duration, adopt_repair_candidate, allocate_next_candidate_take_id,
-    allocate_next_repair_id, approve_selected_take, assign_line_to_shot, backup_corrupt_history,
-    create_blank_v4_project, create_repair_and_splice_candidate,
+    allocate_next_repair_id, apply_adopt_repair_candidate_in_memory,
+    apply_approve_selected_take_in_memory, approve_selected_take, assign_line_to_shot,
+    backup_corrupt_history, create_blank_v4_project, create_repair_and_splice_candidate,
     create_repair_and_splice_candidate_with_cancel, delete_line_from_project,
     delete_shot_from_project, export_v4_chapter, export_v4_chapter_for_part,
     export_v4_chapter_with_cancel, export_v4_chapter_with_mode, export_v4_chapter_with_options,
-    line_assigned_shot_id,
-    line_audio_duration_frames, load_v4_workspace, load_v4_workspace_recovering_history,
-    mark_seam_reviewed, merge_detached_splice_result, move_shot_in_project,
-    next_free_line_offset_frames, plan_repair_id_for_upsert, redo_v4, run_repair_splice_detached,
-    save_v4_workspace, save_v4_workspace_pair, set_shot_line_offset, unassign_line_from_shot,
-    undo_v4, update_line_text_safely, upsert_or_fork_repair, validate_chapter_line_timings,
-    validate_repair_keyframe_on_disk, CandidateBuildReport, ChapterExportReport,
-    DetachedSpliceResult, ExportMode, LineTimingViolation, V4ExportReport,
+    line_assigned_shot_id, line_audio_duration_frames, load_v4_workspace,
+    load_v4_workspace_recovering_history, mark_seam_reviewed, merge_detached_splice_in_memory,
+    merge_detached_splice_result, move_shot_in_project, next_free_line_offset_frames,
+    plan_repair_id_for_upsert, redo_v4, run_repair_splice_detached, save_v4_workspace,
+    save_v4_workspace_pair, save_v4_workspace_pair_merging_disk, set_shot_line_offset,
+    unassign_line_from_shot, undo_v4, update_line_text_safely, upsert_or_fork_repair,
+    validate_chapter_line_timings, validate_repair_keyframe_on_disk, workspace_project_sha256,
+    CandidateBuildReport, ChapterExportReport, DetachedSpliceResult, ExportMode,
+    LineTimingViolation, V4ExportReport,
 };

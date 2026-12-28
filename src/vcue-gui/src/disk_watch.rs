@@ -14,7 +14,10 @@ use crate::workspace::scan_candidate_videos;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use vcue_core::{load_remarks, load_v4_workspace_recovering_history, ReviewLoopMode};
+use vcue_core::{
+    load_remarks, load_v4_workspace_recovering_history, save_v4_workspace_pair_merging_disk,
+    workspace_project_sha256, ReviewLoopMode,
+};
 use vcue_gui_primitives::controls::TextInputTarget;
 use vcue_model::{
     audit_project_tiers_with_history, PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
@@ -37,13 +40,94 @@ pub(crate) fn file_disk_stamp(path: &Path) -> Option<DiskFileStamp> {
 }
 
 impl WorkbenchState {
-    /// Record the current on-disk stamp of `vcue_project.json` after an internal load or save.
+    /// Record the current on-disk stamp, SHA-256, and baseline snapshot of `vcue_project.json`
+    /// after an internal load or save.
     pub(crate) fn record_project_disk_stamp(&mut self) {
         if self.is_demo || !self.project_loaded {
             return;
         }
         self.v0.project_disk_stamp =
             file_disk_stamp(&self.workspace_dir.join(PROJECT_V4_FILENAME));
+        self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
+        self.v0.last_saved_project_snapshot = Some(self.project.clone());
+    }
+
+    /// Persist `vcue_project.json` + `vcue_history.json` under the workspace mutation lock,
+    /// performing a 3-way merge of any externally written takes/selections/first_frames/audio/BGM
+    /// so concurrent CLI/GPU writers are never silently overwritten.
+    pub(crate) fn persist_workspace_merging_disk(&mut self) -> Result<(), String> {
+        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
+        self.history.playhead_frame = self.playhead_frame;
+
+        let prev_takes = self.project.takes.len();
+        let prev_cur_sel = self.current_shot().and_then(|s| s.selected_take_id.clone());
+
+        let new_sha = save_v4_workspace_pair_merging_disk(
+            &self.workspace_dir,
+            self.v0.last_saved_project_snapshot.as_ref(),
+            self.v0.last_saved_project_sha.as_deref(),
+            &mut self.project,
+            &mut self.history,
+        )?;
+        self.v0.last_saved_project_sha = Some(new_sha);
+        self.v0.last_saved_project_snapshot = Some(self.project.clone());
+        self.v0.project_disk_stamp =
+            file_disk_stamp(&self.workspace_dir.join(PROJECT_V4_FILENAME));
+
+        let new_cur_sel = self.current_shot().and_then(|s| s.selected_take_id.clone());
+        if self.project.takes.len() != prev_takes || new_cur_sel != prev_cur_sel {
+            self.proxy_prefetcher.reset();
+            self.proxy_cache.clear();
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.take_hash_cache.clear();
+            self.v0.waveform_cache_gen = None;
+            self.bgm_ui.chapter_mix_cache_gen = None;
+            self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
+            self.candidate_files = scan_candidate_videos(&self.workspace_dir);
+        }
+        Ok(())
+    }
+
+    /// Perform persistent Undo via 3-way disk-aware merge save (preserving any external takes
+    /// added after the last snapshot while strictly reverting the user's undone change).
+    pub(crate) fn undo_merging_disk(&mut self) -> Result<String, String> {
+        let old_project = self.project.clone();
+        let old_history = self.history.clone();
+        let Some((label, restored)) = self.history.undo(old_project.clone()) else {
+            return Err("되돌릴 작업 이력이 없습니다".to_string());
+        };
+        if let Err(e) = restored.validate() {
+            self.history = old_history;
+            return Err(format!("undo snapshot failed validation: {e}"));
+        }
+        self.project = restored;
+        if let Err(e) = self.persist_workspace() {
+            self.project = old_project;
+            self.history = old_history;
+            return Err(e);
+        }
+        Ok(label)
+    }
+
+    /// Perform persistent Redo via 3-way disk-aware merge save.
+    pub(crate) fn redo_merging_disk(&mut self) -> Result<String, String> {
+        let old_project = self.project.clone();
+        let old_history = self.history.clone();
+        let Some((label, restored)) = self.history.redo(old_project.clone()) else {
+            return Err("다시 실행할 작업 이력이 없습니다".to_string());
+        };
+        if let Err(e) = restored.validate() {
+            self.history = old_history;
+            return Err(format!("redo snapshot failed validation: {e}"));
+        }
+        self.project = restored;
+        if let Err(e) = self.persist_workspace() {
+            self.project = old_project;
+            self.history = old_history;
+            return Err(e);
+        }
+        Ok(label)
     }
 
     /// Record the current on-disk stamp of `vcue_remarks.json` after an internal load or save.
@@ -127,6 +211,8 @@ impl WorkbenchState {
         self.project = new_project;
         self.history = new_history;
         self.v0.project_disk_stamp = new_stamp;
+        self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
+        self.v0.last_saved_project_snapshot = Some(self.project.clone());
 
         // Invalidate media / proxy / waveform caches so new takes render immediately
         self.proxy_prefetcher.reset();

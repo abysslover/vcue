@@ -26,12 +26,17 @@ pub use crate::v4_export::{
 };
 pub use crate::v4_repair::{
     acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4, adopt_repair_candidate,
-    allocate_next_candidate_take_id, allocate_next_repair_id, create_repair_and_splice_candidate,
+    allocate_next_candidate_take_id, allocate_next_repair_id,
+    apply_adopt_repair_candidate_in_memory, create_repair_and_splice_candidate,
     create_repair_and_splice_candidate_with_cancel, mark_seam_reviewed,
-    merge_detached_splice_result, plan_repair_id_for_upsert, run_repair_splice_detached,
-    upsert_or_fork_repair, validate_repair_keyframe_on_disk, CandidateBuildReport,
-    DetachedSpliceResult,
+    merge_detached_splice_in_memory, merge_detached_splice_result, plan_repair_id_for_upsert,
+    run_repair_splice_detached, upsert_or_fork_repair, validate_repair_keyframe_on_disk,
+    CandidateBuildReport, DetachedSpliceResult,
 };
+pub use crate::v4_workspace_merge::{
+    save_v4_workspace_pair_merging_disk, workspace_project_sha256,
+};
+use crate::v4_workspace_merge::WorkspaceLockGuard;
 
 pub(crate) fn resolve_workspace_path(root: &Path, rel_or_abs: &str) -> PathBuf {
     let p = Path::new(rel_or_abs);
@@ -163,9 +168,30 @@ fn restore_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Validate `project` and `history`, then atomically save `vcue_project.json` and
-/// `vcue_history.json` as a consistent pair. If saving `vcue_history.json` fails,
-/// restores the previous `vcue_project.json` backup so project and history never drift.
+/// `vcue_history.json` as a consistent pair under `work/.vcue_workspace.lock`. If saving
+/// `vcue_history.json` fails, restores the previous `vcue_project.json` backup so project
+/// and history never drift.
 pub fn save_v4_workspace_pair(
+    root: &Path,
+    project: &ProjectV4,
+    history: &ProjectHistoryV4,
+) -> Result<(), String> {
+    project
+        .validate()
+        .map_err(|e| format!("refusing to save invalid project: {e}"))?;
+    if history.schema != SCHEMA_HISTORY_V4 {
+        return Err(format!(
+            "refusing to save invalid history schema '{}', expected '{}'",
+            history.schema, SCHEMA_HISTORY_V4
+        ));
+    }
+    fs::create_dir_all(root)
+        .map_err(|e| format!("create workspace dir {}: {e}", root.display()))?;
+    let _lock = WorkspaceLockGuard::acquire(root)?;
+    save_v4_workspace_pair_unlocked(root, project, history)
+}
+
+pub(crate) fn save_v4_workspace_pair_unlocked(
     root: &Path,
     project: &ProjectV4,
     history: &ProjectHistoryV4,
@@ -228,14 +254,13 @@ pub fn save_v4_workspace(
     save_v4_workspace_pair(root, project, history)
 }
 
-/// Approve the currently selected take on `shot_id` (making `shot.is_selected_approved() == true`),
-/// pushing an undo snapshot and atomically saving `vcue_project.json` + `vcue_history.json`.
-pub fn approve_selected_take(
-    root: &Path,
+/// Apply shot selected-take approval in memory (validating shot/take ownership and pushing undo).
+/// Returns `(approved_take_id, changed)` where `changed == false` if already approved.
+pub fn apply_approve_selected_take_in_memory(
     project: &mut ProjectV4,
     history: &mut ProjectHistoryV4,
     shot_id: &str,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let shot = project
         .shot(shot_id)
         .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
@@ -254,7 +279,7 @@ pub fn approve_selected_take(
         ));
     }
     if shot.is_selected_approved() {
-        return Ok(sel_id);
+        return Ok((sel_id, false));
     }
 
     let pre_snapshot = project.clone();
@@ -262,7 +287,21 @@ pub fn approve_selected_take(
     if let Some(s) = project.shot_mut(shot_id) {
         s.approved_take_id = Some(sel_id.clone());
     }
-    save_v4_workspace_pair(root, project, history)?;
+    Ok((sel_id, true))
+}
+
+/// Approve the currently selected take on `shot_id` (making `shot.is_selected_approved() == true`),
+/// pushing an undo snapshot and atomically saving `vcue_project.json` + `vcue_history.json`.
+pub fn approve_selected_take(
+    root: &Path,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_id: &str,
+) -> Result<String, String> {
+    let (sel_id, changed) = apply_approve_selected_take_in_memory(project, history, shot_id)?;
+    if changed {
+        save_v4_workspace_pair(root, project, history)?;
+    }
     Ok(sel_id)
 }
 

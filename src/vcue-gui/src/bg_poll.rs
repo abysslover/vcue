@@ -10,7 +10,7 @@ use crate::workspace::resolve_workspace_path;
 use std::fs;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use vcue_core::merge_detached_splice_result;
+use vcue_core::merge_detached_splice_in_memory;
 use vcue_model::{sha256_file, Take};
 use vcue_splice::{FrameRingBuffer, ProxyDecoder, ProxyFrameWindow, PROXY_HEIGHT, PROXY_WIDTH};
 
@@ -549,14 +549,21 @@ impl WorkbenchState {
                 );
             }
             BgJobResult::CandidateBuilt { detached } => {
-                let report = match merge_detached_splice_result(
-                    &self.workspace_dir,
+                let old_project = self.project.clone();
+                let old_history = self.history.clone();
+                let report = match merge_detached_splice_in_memory(
                     &mut self.project,
                     &mut self.history,
                     detached,
-                ) {
+                )
+                .and_then(|r| {
+                    self.persist_workspace()?;
+                    Ok(r)
+                }) {
                     Ok(r) => r,
                     Err(e) => {
+                        self.project = old_project;
+                        self.history = old_history;
                         self.persist_history_only();
                         self.status_line = format!("수리 후보 병합 실패: {e}");
                         return;
