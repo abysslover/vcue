@@ -118,6 +118,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-job"],
         ),
         spec(
+            "import-take",
+            "Import one shot MP4 or a directory of <shot_id>.mp4 takes non-destructively with undo history",
+            "vcue import-take --root <dir> (--shot <id> --video <file.mp4> | --dir <folder>) [--approve] [--json] [--dry-run]",
+            &["vcue-model", "vcue-splice"],
+        ),
+        spec(
             "import-bgm-plan",
             "Import a multi-piece shot-anchored BGM plan JSON into chapter.bgm_regions with undo history",
             "vcue import-bgm-plan --root <dir> --plan <bgm_pieces.json> [--json] [--dry-run]",
@@ -161,8 +167,8 @@ pub fn all_commands() -> Vec<CommandSpec> {
         ),
         spec(
             "remarks",
-            "List, add, or reply to workspace director remarks with auto-captured context in vcue_remarks.json",
-            "vcue remarks --root <dir> [--since <seq|id|ts>] [--open-only] | --add <text> [--tab <t>] [--shot <id>] [--frame <n>] [--global-frame <n>] [--bgm-id <id>] [--bgm-sec <f>] | --reply <id> --text <reply> [--status done|open|wont_fix] [--json]",
+            "List, add, reply, or forward workspace director remarks to a configured Lico session",
+            "vcue remarks --root <dir> [--since <seq|id|ts>] [--open-only] | --set-session <name> | --clear-session | --add <text> [--tab <t>] [--shot <id>] [--frame <n>] [--range-start <n> --range-end <n>] [--send-lico] | --reply <id> --text <reply> [--status done|open|wont_fix] [--json]",
             &["vcue-model"],
         ),
         spec(

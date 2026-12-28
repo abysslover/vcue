@@ -28,7 +28,7 @@ pub use v4_blocking::*;
 pub use v4_history::*;
 pub use v4_impact::*;
 pub use v4_remarks::{
-    RemarkContext, RemarkEntry, RemarkStatus, RemarksStore, REMARKS_V1_FILENAME,
+    RemarkContext, RemarkEntry, RemarkStatus, RemarksFile, RemarksStore, REMARKS_V1_FILENAME,
     SCHEMA_REMARKS_V1,
 };
 pub use v4_tiers::*;

@@ -110,6 +110,32 @@ fn handle_add_remark(
             .or_else(|| body.get("global_frame"))
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok()),
+        range_start_frame: ctx_src
+            .get("range_start_frame")
+            .or_else(|| body.get("range_start_frame"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        range_end_frame: ctx_src
+            .get("range_end_frame")
+            .or_else(|| body.get("range_end_frame"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        range_start_global: ctx_src
+            .get("range_start_global")
+            .or_else(|| body.get("range_start_global"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        range_end_global: ctx_src
+            .get("range_end_global")
+            .or_else(|| body.get("range_end_global"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+        chapter_time_sec: ctx_src
+            .get("chapter_time_sec")
+            .or_else(|| body.get("chapter_time_sec"))
+            .and_then(Value::as_f64),
+        video_path: opt_str(ctx_src, &["video_path"])
+            .or_else(|| opt_str(&body, &["video_path"])),
         bgm_candidate_id: opt_str(ctx_src, &["bgm_candidate_id", "bgm_id"])
             .or_else(|| opt_str(&body, &["bgm_candidate_id", "bgm_id"])),
         bgm_label: opt_str(ctx_src, &["bgm_label"])

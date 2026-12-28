@@ -155,6 +155,14 @@ fn open_browser_detached(url: &str) {
         .spawn();
 }
 
+fn native_startup_hint(lang_code: &str) -> &'static str {
+    if lang_code.eq_ignore_ascii_case("ko") {
+        "VCUE: 'vcue -h'로 명령을 볼 수 있습니다."
+    } else {
+        "VCUE: Run 'vcue -h' to see all CLI commands."
+    }
+}
+
 fn run_web_studio(launch: WebLaunchArgs) -> i32 {
     let workspace_dir = launch
         .root
@@ -174,7 +182,7 @@ fn run_web_studio(launch: WebLaunchArgs) -> i32 {
         }
     };
     let url = format!("{}/", handle.url());
-    println!("VCUE Web Studio: {url}");
+    println!("VCUE Web Studio: {url} (run 'vcue -h' for CLI commands)");
     println!("Press Ctrl+C to stop. (Run `vcue` with no flags for the native desktop window.)");
 
     if should_open_browser(launch.no_open) {
@@ -320,6 +328,7 @@ fn main() {
                 };
                 state.active_tab = WorkbenchTab::from_index(launch.tab_idx);
                 state.show_diagnostics = launch.diag;
+                println!("{}", native_startup_hint(state.i18n.active_code()));
                 if let Err(err) = run_native_window(state) {
                     eprintln!("vcue gui error: {err}");
                     std::process::exit(1);
@@ -338,7 +347,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_launch_mode, LaunchMode, NativeLaunchArgs, WebLaunchArgs, DEFAULT_WEB_PORT,
+        native_startup_hint, parse_launch_mode, LaunchMode, NativeLaunchArgs, WebLaunchArgs,
+        DEFAULT_WEB_PORT,
     };
     use std::path::PathBuf;
 
@@ -505,11 +515,43 @@ mod tests {
             None
         );
         assert_eq!(parse_launch_mode(&sv(&["prefilter"])), None);
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "import-take",
+                "--root",
+                "dir",
+                "--shot",
+                "sh_01",
+                "--video",
+                "clip.mp4"
+            ])),
+            None
+        );
         assert_eq!(parse_launch_mode(&sv(&["--help"])), None);
         assert_eq!(parse_launch_mode(&sv(&["--version"])), None);
         assert_eq!(
             parse_launch_mode(&sv(&["--render-frame", "out.png", "--diag"])),
             None
+        );
+    }
+
+    #[test]
+    fn startup_hint_matches_effective_language() {
+        assert_eq!(
+            native_startup_hint("en"),
+            "VCUE: Run 'vcue -h' to see all CLI commands."
+        );
+        assert_eq!(
+            native_startup_hint("ko"),
+            "VCUE: 'vcue -h'로 명령을 볼 수 있습니다."
+        );
+        assert_eq!(
+            native_startup_hint("KO"),
+            "VCUE: 'vcue -h'로 명령을 볼 수 있습니다."
+        );
+        assert_eq!(
+            native_startup_hint("ja"),
+            "VCUE: Run 'vcue -h' to see all CLI commands."
         );
     }
 }

@@ -5,6 +5,7 @@ use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::v4_plan_import::create_project_from_markdown_plan;
 use crate::v4_sample::create_gen09_sample_project;
 use crate::v4_subtitles::export_v4_subtitles_srt;
+use crate::v4_take_import::{import_take_for_shot, import_takes_from_dir};
 use crate::v4_workflow::{export_v4_chapter_with_options, load_v4_workspace, ExportMode};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -345,5 +346,106 @@ pub(crate) fn cmd_export_subtitles(
             )
         }
         Err(e) => CommandOutcome::err("export-subtitles", 1, false, e),
+    }
+}
+
+pub(crate) fn cmd_import_take(
+    root: &Path,
+    args: &Value,
+    opts: &DispatchOptions,
+) -> CommandOutcome {
+    let shot_opt = args.get("shot").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let video_opt = args.get("video").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let dir_opt = args.get("dir").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let approve = is_flag_true(args, "approve");
+
+    if dir_opt.is_some() && (shot_opt.is_some() || video_opt.is_some()) {
+        return CommandOutcome::err(
+            "import-take",
+            2,
+            opts.dry_run,
+            "cannot combine --dir with --shot/--video",
+        );
+    }
+
+    if opts.dry_run {
+        let mode = if dir_opt.is_some() { "dir" } else { "shot" };
+        let data = json!({
+            "status": "dry_run",
+            "mode": mode,
+            "root": root.display().to_string(),
+            "shot": shot_opt,
+            "video": video_opt,
+            "dir": dir_opt,
+            "approve": approve,
+        });
+        let human = format!(
+            "import-take (dry-run): mode={mode} root={} shot={} video={} dir={} approve={approve}",
+            root.display(),
+            shot_opt.unwrap_or("<unset>"),
+            video_opt.unwrap_or("<unset>"),
+            dir_opt.unwrap_or("<unset>")
+        );
+        return CommandOutcome::ok("import-take", true, data, human);
+    }
+
+    if let Some(dir_str) = dir_opt {
+        return match import_takes_from_dir(root, Path::new(dir_str), approve) {
+            Ok(summary) => {
+                let human = format!(
+                    "import-take: imported {} shot(s) from {} (skipped={}, remarks_fixed={}, approve={approve})",
+                    summary.imported.len(),
+                    dir_str,
+                    summary.skipped_files.len(),
+                    summary.total_remarks_marked_fixed
+                );
+                CommandOutcome::ok(
+                    "import-take",
+                    false,
+                    json!({ "status": "ok", "summary": summary }),
+                    human,
+                )
+            }
+            Err(e) => CommandOutcome::err("import-take", 1, false, e),
+        };
+    }
+
+    let Some(shot_id) = shot_opt else {
+        return CommandOutcome::err(
+            "import-take",
+            2,
+            false,
+            "missing required flags: specify --shot <shot_id> --video <file.mp4> OR --dir <folder>",
+        );
+    };
+    let Some(video_str) = video_opt else {
+        return CommandOutcome::err(
+            "import-take",
+            2,
+            false,
+            "missing required flag --video <file.mp4> with --shot",
+        );
+    };
+
+    match import_take_for_shot(root, shot_id, Path::new(video_str), approve) {
+        Ok(item) => {
+            let human = format!(
+                "import-take: shot={} take={} ({}f, planned={}f, approve={}, remarks_fixed={}) -> {}",
+                item.shot_id,
+                item.take_id,
+                item.frame_count,
+                item.planned_duration_frames,
+                item.approved,
+                item.remarks_marked_fixed,
+                item.video_rel_path
+            );
+            CommandOutcome::ok(
+                "import-take",
+                false,
+                json!({ "status": "ok", "item": item }),
+                human,
+            )
+        }
+        Err(e) => CommandOutcome::err("import-take", 1, false, e),
     }
 }

@@ -51,6 +51,18 @@ pub struct RemarkContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_frame: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_start_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_end_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_start_global: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_end_global: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_time_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm_candidate_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm_label: Option<String>,
@@ -71,6 +83,12 @@ pub struct RemarkEntry {
     pub reply: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replied_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_watch_again: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,9 +97,13 @@ pub struct RemarksStore {
     pub schema: String,
     #[serde(default)]
     pub next_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_session: Option<String>,
     #[serde(default)]
     pub remarks: Vec<RemarkEntry>,
 }
+
+pub type RemarksFile = RemarksStore;
 
 impl Default for RemarksStore {
     fn default() -> Self {
@@ -94,6 +116,7 @@ impl RemarksStore {
         Self {
             schema: SCHEMA_REMARKS_V1.to_string(),
             next_seq: 1,
+            lico_session: None,
             remarks: Vec::new(),
         }
     }
@@ -135,6 +158,12 @@ mod tests {
                 shot_id: Some("sh_01".to_string()),
                 local_frame: Some(57),
                 global_frame: Some(157),
+                range_start_frame: Some(48),
+                range_end_frame: Some(72),
+                range_start_global: Some(148),
+                range_end_global: Some(172),
+                chapter_time_sec: Some(6.54),
+                video_path: Some("media/takes/sh_01_imp_0001.mp4".to_string()),
                 bgm_candidate_id: None,
                 bgm_label: None,
                 bgm_pos_sec: None,
@@ -142,6 +171,9 @@ mod tests {
             status: RemarkStatus::Open,
             reply: None,
             replied_at: None,
+            lico_session: None,
+            lico_status: None,
+            fixed_watch_again: None,
         });
         store.next_seq = 2;
 

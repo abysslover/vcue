@@ -62,11 +62,27 @@ impl WorkbenchState {
             (None, None, None)
         };
 
+        let video_path = self
+            .current_shot()
+            .and_then(|s| s.selected_take_id.as_deref())
+            .and_then(|tid| self.project.take(tid))
+            .map(|t| t.video.path.clone());
+        let chapter_time_sec = global_frame.map(|gf| {
+            let fps = self.project.chapter.fps.max(1) as f64;
+            ((gf as f64 / fps) * 100.0).round() / 100.0
+        });
+
         RemarkContext {
             tab,
             shot_id,
             local_frame,
             global_frame,
+            range_start_frame: None,
+            range_end_frame: None,
+            range_start_global: None,
+            range_end_global: None,
+            chapter_time_sec,
+            video_path,
             bgm_candidate_id,
             bgm_label,
             bgm_pos_sec,

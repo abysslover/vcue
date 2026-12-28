@@ -17,6 +17,7 @@ pub mod v4_export;
 pub mod v4_import;
 mod v4_import_blocking;
 pub mod v4_keyframe_ops;
+pub mod v4_lico_bridge;
 pub mod v4_pipeline;
 pub mod v4_pipeline_audio;
 mod v4_pipeline_backends;
@@ -32,6 +33,7 @@ pub mod v4_review_timeline;
 pub mod v4_sample;
 pub mod v4_script;
 pub mod v4_subtitles;
+pub mod v4_take_import;
 pub mod v4_waveform;
 pub mod v4_workflow;
 
@@ -76,8 +78,17 @@ pub use v4_plan_import::{
     parse_markdown_chapter_plan, ParsedChapterPlan, ParsedCharacter, ParsedLine, ParsedShot,
     PlanImportSummary,
 };
+pub use v4_lico_bridge::{
+    find_lico_bin, format_lico_remark_message, send_remark_to_lico_and_store_reply,
+    spawn_lico_remark_send,
+};
 pub use v4_remarks_ops::{
-    add_remark, format_unix_secs_rfc3339, list_remarks, load_remarks, reply_remark, utc_now_rfc3339,
+    add_remark, format_unix_secs_rfc3339, get_remarks_lico_session, list_remarks, load_remarks,
+    mark_shot_remarks_fixed, reply_remark, set_remarks_lico_session, update_remark_lico_state,
+    utc_now_rfc3339,
+};
+pub use v4_take_import::{
+    import_take_for_shot, import_takes_from_dir, TakeImportItem, TakeImportSummary,
 };
 pub use v4_review_timeline::{
     format_review_ref, parse_review_ref, ChapterTimeline, ChapterTimelineSpan, ParsedReviewJump,
