@@ -207,11 +207,59 @@ pub(crate) fn find_drop_matches_any_key(
     Ok(Vec::new())
 }
 
-pub(crate) fn collect_shot_recipe_inputs(project: &ProjectV4, shot_id: &str) -> Vec<FileRef> {
+pub fn collect_shot_recipe_inputs(project: &ProjectV4, shot_id: &str) -> Vec<FileRef> {
+    collect_shot_recipe_inputs_for_tier(project, shot_id, None)
+}
+
+/// Collects deterministic recipe inputs for a shot in strict priority order:
+/// 1. `sheet.views.face` (V6 — frontal close-up face reference first)
+/// 2. Approved first-frame image (or selected first frame for Draft tier), unless `shot.no_first_frame`
+/// 3. Remaining turnaround sheet views (`front`/`left`/`right`/`back`)
+/// 4. Shot dialogue line audio WAVs
+pub fn collect_shot_recipe_inputs_for_tier(
+    project: &ProjectV4,
+    shot_id: &str,
+    tier_override: Option<QualityTier>,
+) -> Vec<FileRef> {
     let mut inputs = Vec::new();
     let Some(shot) = project.shot(shot_id) else {
         return inputs;
     };
+
+    // 1. Character face references FIRST (V6)
+    for sheet_id in &shot.sheet_ids {
+        if let Some(sheet) = project.sheet(sheet_id) {
+            if let Some(ref face) = sheet.views.face {
+                inputs.push(face.clone());
+            }
+        }
+    }
+
+    // 2. Approved (or selected if Draft) first-frame image (V2), unless text-only mode
+    if !shot.no_first_frame {
+        let eff_tier = tier_override.unwrap_or(shot.quality_tier);
+        let kf_opt = shot.approved_first_frame().or_else(|| {
+            if eff_tier == QualityTier::Draft {
+                shot.selected_first_frame()
+            } else {
+                None
+            }
+        });
+        if let Some(kf) = kf_opt {
+            inputs.push(kf.image.clone());
+        }
+    }
+
+    // 3. Remaining turnaround sheet views (front / left / right / back)
+    for sheet_id in &shot.sheet_ids {
+        if let Some(sheet) = project.sheet(sheet_id) {
+            for (_, view_ref) in sheet.views.iter_turnaround_named() {
+                inputs.push(view_ref.clone());
+            }
+        }
+    }
+
+    // 4. Shot dialogue line audio WAVs
     for line_ref in &shot.lines {
         if let Some(line) = project.line(&line_ref.line_id) {
             if let Some(ref audio) = line.audio {
@@ -219,13 +267,7 @@ pub(crate) fn collect_shot_recipe_inputs(project: &ProjectV4, shot_id: &str) -> 
             }
         }
     }
-    for sheet_id in &shot.sheet_ids {
-        if let Some(sheet) = project.sheet(sheet_id) {
-            for (_, view_ref) in sheet.views.iter_named() {
-                inputs.push(view_ref.clone());
-            }
-        }
-    }
+
     inputs
 }
 

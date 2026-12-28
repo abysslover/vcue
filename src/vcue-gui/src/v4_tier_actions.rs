@@ -487,6 +487,7 @@ impl WorkbenchState {
                 FileRef::from_file(abs, rel).map_err(|e| format!("{e}"))
             };
             vcue_model::FourViews {
+                face: sheet.views.face.clone(),
                 front: Some(mk_ref(&paths.front, "front")?),
                 left: Some(mk_ref(&paths.left, "left")?),
                 right: Some(mk_ref(&paths.right, "right")?),

@@ -1,13 +1,15 @@
 //! Video shot and repair bridge stage executors (`VideoShot`, `VideoRepairBridge`)
 //! for `v4_pipeline`.
 
+use crate::v4_keyframe_ops::validate_shot_ready_for_final_video;
 use crate::v4_pipeline::{StageItemOutcome, StageRunReport, StageRunRequest};
 use crate::v4_pipeline_backends::{
     allocate_unique_drop_video_take, allocate_unique_mock_bridge_rel,
     allocate_unique_mock_video_take, collect_shot_negative_prompts, collect_shot_recipe_inputs,
-    copy_drop_file_to_workspace, deterministic_seed, emit_comfyui_dry_run_ticket, file_ref_for_rel,
-    find_drop_matches_any_key, load_or_default_dispatcher, resolve_drop_dir,
-    resolve_workspace_path, slugify_id, tier_to_repair_engine, tier_to_synth_style,
+    collect_shot_recipe_inputs_for_tier, copy_drop_file_to_workspace, deterministic_seed,
+    emit_comfyui_dry_run_ticket, file_ref_for_rel, find_drop_matches_any_key,
+    load_or_default_dispatcher, resolve_drop_dir, resolve_workspace_path, slugify_id,
+    tier_to_repair_engine, tier_to_synth_style,
 };
 use crate::v4_pipeline_stages::target_shot_ids;
 use crate::v4_workflow::{
@@ -44,6 +46,14 @@ pub(crate) fn run_stage_video_shots(
             continue;
         };
         let tier = req.tier_override.unwrap_or(shot.quality_tier);
+        if tier != QualityTier::Draft {
+            validate_shot_ready_for_final_video(&shot)?;
+        } else if !shot.is_first_frame_ready_for_final_video() {
+            warnings.push(format!(
+                "초안 영상: 샷 '{}'에 승인된 첫 프레임이 없습니다 (표준/하이라이트 생성 전 승인 필요)",
+                shot.id
+            ));
+        }
         let profile = catalog
             .profile(ModelStage::VideoShot, tier)
             .ok_or_else(|| format!("missing VideoShot profile for tier '{}'", tier.as_str()))?;
@@ -69,7 +79,8 @@ pub(crate) fn run_stage_video_shots(
                 };
                 let fps = project.chapter.fps.max(1);
                 let frames = shot.duration_frames.max(1);
-                let recipe_inputs = collect_shot_recipe_inputs(&project, &shot.id);
+                let recipe_inputs =
+                    collect_shot_recipe_inputs_for_tier(&project, &shot.id, Some(tier));
                 let prompt = format!(
                     "{}: {}",
                     shot.title.replace('\u{00B7}', " "),
@@ -240,7 +251,7 @@ pub(crate) fn run_stage_video_shots(
                     negative_prompt: collect_shot_negative_prompts(&project, &shot.id),
                     seed: deterministic_seed(&shot.id, tier, 100),
                     frame_count: shot.duration_frames,
-                    inputs: collect_shot_recipe_inputs(&project, &shot.id),
+                    inputs: collect_shot_recipe_inputs_for_tier(&project, &shot.id, Some(tier)),
                 };
                 let stem = format!("video_{}_{}", shot.id, tier.as_str());
                 let (ticket_rel, ticket) = emit_comfyui_dry_run_ticket(

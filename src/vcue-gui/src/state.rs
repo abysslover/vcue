@@ -751,10 +751,11 @@ impl WorkbenchState {
             return;
         };
         let slots = [
-            (0usize, sheet.views.front.as_ref()),
-            (1usize, sheet.views.left.as_ref()),
-            (2usize, sheet.views.right.as_ref()),
-            (3usize, sheet.views.back.as_ref()),
+            (0usize, sheet.views.face.as_ref()),
+            (1usize, sheet.views.front.as_ref()),
+            (2usize, sheet.views.left.as_ref()),
+            (3usize, sheet.views.right.as_ref()),
+            (4usize, sheet.views.back.as_ref()),
         ];
         for (idx, maybe_ref) in slots {
             if let Some(fref) = maybe_ref {

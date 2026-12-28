@@ -234,7 +234,7 @@ pub fn run_production_phase(
                     sh.sheet_ids.iter().any(|sh_id| {
                         cur_proj
                             .sheet(sh_id)
-                            .is_some_and(|sheet| sheet.views.iter_named().count() < 4)
+                            .is_some_and(|sheet| sheet.views.turnaround_count() < 4)
                     })
                 });
                 if needs_sheet {
@@ -326,7 +326,7 @@ fn run_highlight_shot_sequence(
             let missing_views = shot.sheet_ids.iter().any(|sh_id| {
                 cur_proj
                     .sheet(sh_id)
-                    .is_some_and(|sheet| sheet.views.iter_named().count() < 4)
+                    .is_some_and(|sheet| sheet.views.turnaround_count() < 4)
             });
             if missing_views {
                 stage_reports.push(run_stage(
@@ -349,7 +349,7 @@ fn run_highlight_shot_sequence(
                     .unwrap_or_default();
                 for sh_id in sids_to_lock {
                     if let Some(sheet_mut) = p_lock.sheet_mut(&sh_id) {
-                        if !sheet_mut.locked && sheet_mut.views.iter_named().count() == 4 {
+                        if !sheet_mut.locked && sheet_mut.views.turnaround_count() == 4 {
                             sheet_mut.locked = true;
                             locked_any = true;
                         }
@@ -362,16 +362,22 @@ fn run_highlight_shot_sequence(
         }
     }
 
-    stage_reports.push(run_stage(
-        root,
-        &StageRunRequest {
-            stage: ModelStage::ShotKeyframe,
-            tier_override: Some(QualityTier::Highlight),
-            shot_id: Some(sid.to_string()),
-            backend_override: Some(backend),
-            max_items: Some(1),
-        },
-    )?);
+    let (kf_proj, _) = load_v4_workspace(root)?;
+    let needs_keyframe = kf_proj
+        .shot(sid)
+        .is_some_and(|s| !s.is_first_frame_ready_for_final_video());
+    if needs_keyframe {
+        stage_reports.push(run_stage(
+            root,
+            &StageRunRequest {
+                stage: ModelStage::ShotKeyframe,
+                tier_override: Some(QualityTier::Highlight),
+                shot_id: Some(sid.to_string()),
+                backend_override: Some(backend),
+                max_items: Some(1),
+            },
+        )?);
+    }
     stage_reports.push(run_stage(
         root,
         &StageRunRequest {

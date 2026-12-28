@@ -211,6 +211,10 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
                 blocking: Some(stage_blocking),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -223,6 +227,10 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
                 blocking: Some(blender_blocking),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s3".to_string(),
@@ -237,6 +245,10 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 blocking: Some(ShotBlocking::default_stage(Some(
                     "set_altar_ridge".to_string(),
                 ))),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![],

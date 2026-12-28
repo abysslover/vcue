@@ -333,6 +333,10 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     }],
                     ..ShotBlocking::default()
                 }),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -376,6 +380,10 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     },
                     ..ShotBlocking::default()
                 }),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s3".to_string(),
@@ -403,6 +411,10 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     }],
                     ..ShotBlocking::default()
                 }),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s4".to_string(),
@@ -425,6 +437,10 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     set_id: Some("set_era1_E_stone_altar".to_string()),
                     ..ShotBlocking::default()
                 }),
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![
@@ -562,6 +578,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 age: "노년".to_string(),
                 outfit: "거친 아마포 겉옷".to_string(),
                 views: FourViews {
+                    face: None,
                     front: Some(noah_front),
                     left: Some(noah_left),
                     right: Some(noah_right),
@@ -581,6 +598,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 age: "장년".to_string(),
                 outfit: "양모 어깨망토".to_string(),
                 views: FourViews {
+                    face: None,
                     front: Some(shem_front),
                     left: None,
                     right: None,

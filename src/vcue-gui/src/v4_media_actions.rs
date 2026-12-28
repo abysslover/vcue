@@ -10,7 +10,9 @@ use crate::v4_tier_actions::{seed_for_tag, synth_style};
 use crate::workspace::{load_real_jobs, resolve_workspace_path};
 use serde_json::json;
 use std::fs;
-use vcue_core::{allocate_next_candidate_take_id, plan_repair_id_for_upsert};
+use vcue_core::{
+    allocate_next_candidate_take_id, collect_shot_recipe_inputs_for_tier, plan_repair_id_for_upsert,
+};
 use vcue_job::{prepare_gpu_job_ticket, ClusterDispatcher, ComfyUiPayloadRequest, ModelStage};
 use vcue_model::{
     save_json_atomic, sha256_bytes, FileRef, QualityTier, Recipe, Repair, RepairAfter, Take,
@@ -42,26 +44,12 @@ impl WorkbenchState {
         }
     }
 
-    fn collect_shot_recipe_inputs(&self, shot: &vcue_model::Shot) -> Vec<FileRef> {
-        let mut inputs = Vec::new();
-        for lref in &shot.lines {
-            if let Some(line) = self.project.line(&lref.line_id) {
-                if let Some(ref a) = line.audio {
-                    inputs.push(a.clone());
-                }
-            }
-        }
-        for sid in &shot.sheet_ids {
-            if let Some(sh) = self.project.sheet(sid) {
-                for f in [&sh.views.front, &sh.views.left, &sh.views.right, &sh.views.back]
-                    .into_iter()
-                    .flatten()
-                {
-                    inputs.push(f.clone());
-                }
-            }
-        }
-        inputs
+    fn collect_shot_recipe_inputs(
+        &self,
+        shot: &vcue_model::Shot,
+        tier: QualityTier,
+    ) -> Vec<FileRef> {
+        collect_shot_recipe_inputs_for_tier(&self.project, &shot.id, Some(tier))
     }
 
     fn dispatch_mock_shot_video(
@@ -130,7 +118,7 @@ impl WorkbenchState {
         let fps = self.project.chapter.fps.max(1);
         let frames = shot.duration_frames.max(12);
         let seed = seed_for_tag(&format!("shot:{}:{}:{take_seq}", shot.id, tier.as_str()));
-        let inputs = self.collect_shot_recipe_inputs(&shot);
+        let inputs = self.collect_shot_recipe_inputs(&shot, tier);
         let title_for_status = shot.title.clone();
 
         self.start_bg_job(spawn_mock_shot_video_job(
@@ -531,24 +519,7 @@ impl WorkbenchState {
             FileRef::from_file(&abs, rel).map_err(|e| format!("{e}"))?
         };
 
-        let mut inputs = Vec::new();
-        for lref in &shot.lines {
-            if let Some(line) = self.project.line(&lref.line_id) {
-                if let Some(ref a) = line.audio {
-                    inputs.push(a.clone());
-                }
-            }
-        }
-        for sid in &shot.sheet_ids {
-            if let Some(sh) = self.project.sheet(sid) {
-                for f in [&sh.views.front, &sh.views.left, &sh.views.right, &sh.views.back]
-                    .into_iter()
-                    .flatten()
-                {
-                    inputs.push(f.clone());
-                }
-            }
-        }
+        let inputs = self.collect_shot_recipe_inputs(&shot, tier);
 
         let new_take = Take {
             id: take_id.clone(),

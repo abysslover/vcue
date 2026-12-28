@@ -80,6 +80,7 @@
   "characters.name_placeholder": "Click to edit character name...",
   "characters.import_sheet": "Import Sheet",
   "characters.generate_mock": "Generate Sheet (Mock)",
+  "characters.view.face": "Face",
   "characters.view.front": "Front",
   "characters.view.left": "Left",
   "characters.view.right": "Right",

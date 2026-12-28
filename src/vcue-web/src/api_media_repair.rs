@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use vcue_core::approve_selected_take;
+use vcue_core::{approve_selected_take, collect_shot_recipe_inputs_for_tier};
 use vcue_job::{plan_production_phase, ModelStage, ProductionPhase};
 use vcue_model::{sha256_bytes, FileRef, FourViews, QualityTier, Recipe, Take, TakeOrigin};
 use vcue_splice::{
@@ -285,21 +285,7 @@ fn synthesize_shot_take_inner(
         FileRef::from_file(&abs, rel).map_err(|e| format!("{e}"))?
     };
 
-    let mut inputs = Vec::new();
-    for lref in &shot.lines {
-        if let Some(line) = st.project.line(&lref.line_id) {
-            if let Some(ref a) = line.audio {
-                inputs.push(a.clone());
-            }
-        }
-    }
-    for sid in &shot.sheet_ids {
-        if let Some(sh) = st.project.sheet(sid) {
-            for (_, v) in sh.views.iter_named() {
-                inputs.push(v.clone());
-            }
-        }
-    }
+    let inputs = collect_shot_recipe_inputs_for_tier(&st.project, &shot.id, Some(tier));
 
     let new_take = Take {
         id: take_id.clone(),
@@ -436,6 +422,7 @@ fn handle_video_batch_tier(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
                                 sha256: sha256_bytes(format!("{stem}:{a}").as_bytes()),
                             };
                             Ok(FourViews {
+                                face: sheet.views.face.clone(),
                                 front: Some(mk("front")),
                                 left: Some(mk("left")),
                                 right: Some(mk("right")),
@@ -451,6 +438,7 @@ fn handle_video_batch_tier(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
                                             .map_err(|e| format!("{e}"))
                                     };
                                     Ok(FourViews {
+                                        face: sheet.views.face.clone(),
                                         front: Some(mk(&p.front, "front")?),
                                         left: Some(mk(&p.left, "left")?),
                                         right: Some(mk(&p.right, "right")?),

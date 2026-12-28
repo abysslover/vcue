@@ -70,6 +70,10 @@ fn base_project() -> ProjectV4 {
                 approved_take_id: Some("t1_real".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -82,6 +86,10 @@ fn base_project() -> ProjectV4 {
                 approved_take_id: Some("t2_real".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![
@@ -152,6 +160,10 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
         approved_take_id: None,
         quality_tier: QualityTier::Highlight,
         blocking: None,
+        first_frames: Vec::new(),
+        selected_first_frame_id: None,
+        approved_first_frame_id: None,
+        no_first_frame: false,
     });
 
     // 1. Mock base -> repaired child -> repaired grandchild (clean IDs/engines on children)

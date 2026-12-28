@@ -17,8 +17,8 @@ use vcue_grid::DEFAULT_FPS;
 use vcue_job::{ClusterDispatcher, ModelCatalog, MODELS_V1_FILENAME};
 use vcue_model::{
     audit_project_tiers, classify_shot_tier, load_json, save_json_atomic, Chapter,
-    ComputeClusterConfig, FourViews, Line, ProjectHistoryV4, ProjectV4, Sheet, Shot, ShotLineRef,
-    HISTORY_V4_FILENAME, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
+    ComputeClusterConfig, FileRef, FourViews, Line, ProjectHistoryV4, ProjectV4, Sheet, Shot,
+    ShotLineRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
 };
 
 const DEFAULT_OUTFIT_KO: &str = "신석기 생삼베 의복";
@@ -352,6 +352,88 @@ fn build_shot_direction(shot: &DirShot) -> String {
     }
 }
 
+fn find_character_face_master(
+    director_root: &Path,
+    ep_dir: &Path,
+    character_id: &str,
+    age: &str,
+) -> Option<PathBuf> {
+    let base_dirs = [
+        director_root.join("library").join("characters"),
+        director_root.join("characters"),
+        ep_dir.join("characters"),
+        director_root.join("library").join("people"),
+    ];
+    let short_key = short_char_key(character_id);
+    let mut char_names = vec![character_id.to_string()];
+    if short_key != character_id {
+        char_names.push(short_key);
+    }
+    let slug_age = slugify(age);
+    let mut age_names = vec![age.to_string()];
+    if slug_age != age {
+        age_names.push(slug_age);
+    }
+
+    for base in &base_dirs {
+        if !base.is_dir() {
+            continue;
+        }
+        for cname in &char_names {
+            let char_dir = base.join(cname);
+            if !char_dir.is_dir() {
+                continue;
+            }
+            for aname in &age_names {
+                let cand1 = char_dir.join("visual").join("ages").join(aname).join("master.png");
+                if cand1.is_file() {
+                    return Some(cand1);
+                }
+                let cand2 = char_dir.join("ages").join(aname).join("master.png");
+                if cand2.is_file() {
+                    return Some(cand2);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn populate_sheet_face_masters(
+    director_root: &Path,
+    ep_dir: &Path,
+    out_dir: &Path,
+    sheets: &mut [Sheet],
+) -> Result<(), String> {
+    for sheet in sheets {
+        if sheet.views.face.is_some() {
+            continue;
+        }
+        let Some(src_master) =
+            find_character_face_master(director_root, ep_dir, &sheet.character_id, &sheet.age)
+        else {
+            continue;
+        };
+        let rel = format!("sheets/{}_face.png", slugify(&sheet.id));
+        let dest_abs = out_dir.join(&rel);
+        if let Some(parent) = dest_abs.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+        }
+        fs::copy(&src_master, &dest_abs).map_err(|e| {
+            format!(
+                "failed to copy face master '{}' -> '{}': {e}",
+                src_master.display(),
+                dest_abs.display()
+            )
+        })?;
+        let fref = FileRef::from_file(&dest_abs, rel)
+            .map_err(|e| format!("failed to hash face master '{}': {e}", dest_abs.display()))?;
+        sheet.views.face = Some(fref);
+    }
+    Ok(())
+}
+
 /// Import a read-only `03_director` episode directly into a `vcue.project/v4` workspace:
 /// writes `vcue_project.json`, `vcue_history.json`, `vcue_models.json` (`allow_live_gpu=false`),
 /// and `vcue_cluster.json` (preserving `reserved-llm:gpu7` ban) atomically.
@@ -527,12 +609,16 @@ pub fn import_director_to_v4(
             approved_take_id: None,
             quality_tier,
             blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: false,
         });
     }
 
     let chapter_id = format!("ch_{}", slugify(&story.id));
     let chapter_title = sanitize_text(&story.title_ko);
-    let project = ProjectV4 {
+    let mut project = ProjectV4 {
         schema: SCHEMA_PROJECT_V4.to_string(),
         chapter: Chapter {
             schema: "vcue.chapter/v4".to_string(),
@@ -568,6 +654,8 @@ pub fn import_director_to_v4(
 
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create out_dir '{}': {e}", out_dir.display()))?;
+
+    populate_sheet_face_masters(director_root, &ep_dir, out_dir, &mut project.sheets)?;
 
     let project_path = out_dir.join(PROJECT_V4_FILENAME);
     let history_path = out_dir.join(HISTORY_V4_FILENAME);

@@ -191,7 +191,7 @@ pub fn plan_production_phase(
                 if let Some(shot) = project.shot(&shot_id) {
                     for sheet_id in &shot.sheet_ids {
                         if let Some(sheet) = project.sheet(sheet_id) {
-                            if sheet.views.iter_named().count() < 4
+                            if sheet.views.turnaround_count() < 4
                                 && scheduled_sheets.insert(sheet.id.clone())
                             {
                                 b.push_job(
@@ -248,7 +248,7 @@ pub fn plan_production_phase(
 
                     for sheet_id in &shot.sheet_ids {
                         if let Some(sheet) = project.sheet(sheet_id) {
-                            let view_count = sheet.views.iter_named().count();
+                            let view_count = sheet.views.turnaround_count();
                             if view_count < 4 && scheduled_sheets.insert(sheet.id.clone()) {
                                 b.push_job(
                                     Some(shot.id.clone()),

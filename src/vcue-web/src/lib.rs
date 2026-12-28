@@ -5,6 +5,7 @@
 pub mod api_blocking;
 pub mod api_edit;
 mod api_edit_audio;
+pub mod api_keyframe;
 pub mod api_media_repair;
 pub mod api_project;
 mod api_repair;

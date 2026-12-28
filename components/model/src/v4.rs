@@ -128,6 +128,15 @@ pub struct ShotLineRef {
     pub offset_frames: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyframeCandidate {
+    pub id: String,
+    pub image: FileRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Recipe>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
@@ -147,12 +156,43 @@ pub struct Shot {
     pub quality_tier: QualityTier,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking: Option<ShotBlocking>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_frames: Vec<KeyframeCandidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_first_frame_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_first_frame_id: Option<String>,
+    #[serde(default)]
+    pub no_first_frame: bool,
 }
 
 impl Shot {
     /// Returns true only when this shot has an approved take and it is currently selected.
     pub fn is_selected_approved(&self) -> bool {
         self.approved_take_id.is_some() && self.selected_take_id == self.approved_take_id
+    }
+
+    pub fn first_frame(&self, id: &str) -> Option<&KeyframeCandidate> {
+        self.first_frames.iter().find(|k| k.id == id)
+    }
+
+    pub fn approved_first_frame(&self) -> Option<&KeyframeCandidate> {
+        self.approved_first_frame_id
+            .as_deref()
+            .and_then(|id| self.first_frame(id))
+    }
+
+    pub fn selected_first_frame(&self) -> Option<&KeyframeCandidate> {
+        self.selected_first_frame_id
+            .as_deref()
+            .and_then(|id| self.first_frame(id))
+    }
+
+    pub fn is_first_frame_ready_for_final_video(&self) -> bool {
+        self.no_first_frame
+            || (self.approved_first_frame_id.is_some()
+                && self.selected_first_frame_id == self.approved_first_frame_id
+                && self.approved_first_frame().is_some())
     }
 }
 
@@ -251,6 +291,8 @@ impl Repair {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FourViews {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<FileRef>,
     #[serde(default)]
     pub front: Option<FileRef>,
     #[serde(default)]
@@ -264,6 +306,7 @@ pub struct FourViews {
 impl FourViews {
     pub fn iter_named(&self) -> impl Iterator<Item = (&'static str, &FileRef)> {
         [
+            ("face", self.face.as_ref()),
             ("front", self.front.as_ref()),
             ("left", self.left.as_ref()),
             ("right", self.right.as_ref()),
@@ -271,6 +314,55 @@ impl FourViews {
         ]
         .into_iter()
         .filter_map(|(name, opt)| opt.map(|f| (name, f)))
+    }
+
+    pub fn iter_turnaround_named(&self) -> impl Iterator<Item = (&'static str, &FileRef)> {
+        [
+            ("front", self.front.as_ref()),
+            ("left", self.left.as_ref()),
+            ("right", self.right.as_ref()),
+            ("back", self.back.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, opt)| opt.map(|f| (name, f)))
+    }
+
+    pub fn turnaround_count(&self) -> usize {
+        self.iter_turnaround_named().count()
+    }
+
+    pub fn is_valid_angle(angle: &str) -> bool {
+        matches!(
+            angle.trim().to_ascii_lowercase().as_str(),
+            "face" | "front" | "left" | "right" | "back"
+        )
+    }
+
+    pub fn view(&self, angle: &str) -> Option<&FileRef> {
+        match angle.trim().to_ascii_lowercase().as_str() {
+            "face" => self.face.as_ref(),
+            "front" => self.front.as_ref(),
+            "left" => self.left.as_ref(),
+            "right" => self.right.as_ref(),
+            "back" => self.back.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn set_view(&mut self, angle: &str, file: Option<FileRef>) -> Result<(), String> {
+        match angle.trim().to_ascii_lowercase().as_str() {
+            "face" => self.face = file,
+            "front" => self.front = file,
+            "left" => self.left = file,
+            "right" => self.right = file,
+            "back" => self.back = file,
+            other => {
+                return Err(format!(
+                    "invalid angle '{other}' (expected face, front, left, right, or back)"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

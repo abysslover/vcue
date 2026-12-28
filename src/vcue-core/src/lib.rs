@@ -13,6 +13,7 @@ mod v4_cli_pipeline;
 mod v4_crud;
 pub mod v4_export;
 pub mod v4_import;
+pub mod v4_keyframe_ops;
 pub mod v4_pipeline;
 pub mod v4_pipeline_audio;
 mod v4_pipeline_backends;
@@ -43,12 +44,17 @@ pub use v4_blocking_ops::{
     DetachedBlenderRenderPlan, DetachedBlenderRenderResult, DetachedClip2DPlan, PosePresetInfo,
 };
 pub use v4_import::{import_director_to_v4, ImportV4Report};
+pub use v4_keyframe_ops::{
+    approve_shot_first_frame, attach_shot_first_frame, select_shot_first_frame,
+    set_shot_no_first_frame, validate_shot_ready_for_final_video,
+};
 pub use v4_pipeline::{
     prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,
     BgmPrefilterEntry, ExternalPluginStatus, LinePrefilterEntry, PhaseRunReport, StageItemOutcome,
     StageRunReport, StageRunRequest, TierPromoteReport,
 };
 pub use v4_pipeline_audio::{run_chapter_prefilter, ChapterPrefilterReport};
+pub use v4_pipeline_backends::{collect_shot_recipe_inputs, collect_shot_recipe_inputs_for_tier};
 pub use v4_plan_import::{
     create_project_from_markdown_plan, import_markdown_plan_into_project,
     parse_markdown_chapter_plan, ParsedChapterPlan, ParsedCharacter, ParsedLine, ParsedShot,

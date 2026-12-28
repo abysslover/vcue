@@ -421,9 +421,9 @@ fn handle_character_import_view(
         return HttpResponse::bad_request("missing required field 'angle'");
     };
     let angle_norm = angle.to_ascii_lowercase();
-    if !matches!(angle_norm.as_str(), "front" | "left" | "right" | "back") {
+    if !FourViews::is_valid_angle(&angle_norm) {
         return HttpResponse::bad_request(format!(
-            "invalid angle '{angle}' (expected front, left, right, or back)"
+            "invalid angle '{angle}' (expected face, front, left, right, or back)"
         ));
     }
     let Some(src_str) = body
@@ -463,12 +463,8 @@ fn handle_character_import_view(
     };
 
     let mut new_views = sheet.views.clone();
-    match angle_norm.as_str() {
-        "front" => new_views.front = Some(fref),
-        "left" => new_views.left = Some(fref),
-        "right" => new_views.right = Some(fref),
-        "back" => new_views.back = Some(fref),
-        _ => {}
+    if let Err(e) = new_views.set_view(&angle_norm, Some(fref)) {
+        return HttpResponse::bad_request(e);
     }
 
     let prev = st.project.clone();
@@ -524,6 +520,7 @@ fn handle_character_mock_sheet(
             sha256: sha256_bytes(format!("{stem}:{angle}:{seed}").as_bytes()),
         };
         FourViews {
+            face: sheet.views.face.clone(),
             front: Some(mk("front")),
             left: Some(mk("left")),
             right: Some(mk("right")),
@@ -551,6 +548,7 @@ fn handle_character_mock_sheet(
             mk_ref(&paths.back, "back"),
         ) {
             (Ok(f), Ok(l), Ok(r), Ok(b)) => FourViews {
+                face: sheet.views.face.clone(),
                 front: Some(f),
                 left: Some(l),
                 right: Some(r),

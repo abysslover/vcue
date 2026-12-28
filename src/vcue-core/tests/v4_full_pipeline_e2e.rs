@@ -3,10 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_core::v4_pipeline_audio::{synthesize_voice_line_wav, PIPELINE_AUDIO_SAMPLE_RATE};
 use vcue_core::{
-    adopt_repair_candidate, dispatch, export_v4_chapter, export_v4_chapter_with_mode,
-    import_director_to_v4, load_v4_workspace, mark_seam_reviewed, prepare_live_gpu_ticket_guarded,
-    promote_shot_tier, run_chapter_prefilter, run_production_phase, run_stage, save_v4_workspace,
-    undo_v4, DispatchOptions, ExportMode, StageRunRequest,
+    adopt_repair_candidate, approve_shot_first_frame, dispatch, export_v4_chapter,
+    export_v4_chapter_with_mode, import_director_to_v4, load_v4_workspace, mark_seam_reviewed,
+    prepare_live_gpu_ticket_guarded, promote_shot_tier, run_chapter_prefilter,
+    run_production_phase, run_stage, save_v4_workspace, set_shot_no_first_frame, undo_v4,
+    DispatchOptions, ExportMode, StageRunRequest,
 };
 use vcue_job::{
     ComfyUiPayloadRequest, GpuJobTicket, GpuTicketMode, ModelBackendKind, ModelCatalog,
@@ -91,6 +92,10 @@ fn seed_three_tier_workspace(dir: &Path) {
                 approved_take_id: None,
                 quality_tier: QualityTier::Draft,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "sh_std".to_string(),
@@ -106,6 +111,10 @@ fn seed_three_tier_workspace(dir: &Path) {
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "sh_hero".to_string(),
@@ -121,6 +130,10 @@ fn seed_three_tier_workspace(dir: &Path) {
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: Vec::new(),
@@ -314,7 +327,22 @@ fn test2_full_three_tier_lifecycle_repair_prefilter_and_zero_drift_export() {
     let bgm_cli = dispatch("run-stage", &json!({"stage": "bgm", "tier": "standard"}), &opts);
     assert!(bgm_cli.ok, "BgmMusic stage failed: {}", bgm_cli.human_text);
 
-    // 3. Phase 2: StandardFillPass (upgrades sh_std and sh_hero to Standard; sh_draft stays Draft)
+    // 3. Phase 2: StandardFillPass (mark sh_std text-only; generate & approve sh_hero first frame)
+    let (mut p_gate, mut h_gate) = load_v4_workspace(&dir).expect("reload before std pass");
+    set_shot_no_first_frame(&mut p_gate, &mut h_gate, "sh_std", true).expect("sh_std text-only");
+    save_v4_workspace(&dir, &p_gate, &h_gate).expect("save sh_std mode");
+    run_stage(&dir, &StageRunRequest {
+        stage: ModelStage::ShotKeyframe,
+        tier_override: Some(QualityTier::Highlight),
+        shot_id: Some("sh_hero".to_string()),
+        backend_override: Some(ModelBackendKind::MockSynthetic),
+        max_items: Some(1),
+    }).expect("generate sh_hero keyframe candidate");
+    let (mut p_kf, mut h_kf) = load_v4_workspace(&dir).expect("reload after sh_hero keyframe");
+    let hero_kf_id = p_kf.shot("sh_hero").unwrap().selected_first_frame_id.clone().expect("kf");
+    approve_shot_first_frame(&mut p_kf, &mut h_kf, "sh_hero", &hero_kf_id).expect("approve kf");
+    save_v4_workspace(&dir, &p_kf, &h_kf).expect("save sh_hero approval");
+
     // Under R4 honesty rules, MockSynthetic takes are flagged as MockOnly (not production-ready).
     let std_rep = run_production_phase(
         &dir,
@@ -489,6 +517,10 @@ fn test2_full_three_tier_lifecycle_repair_prefilter_and_zero_drift_export() {
 fn test3_comfyui_dry_run_tickets_refuse_live_gpu_and_gpu7() {
     let dir = test_workspace("comfyui_dry_run");
     seed_three_tier_workspace(&dir);
+    let (mut p_dry, mut h_dry) = load_v4_workspace(&dir).expect("load comfyui dry-run ws");
+    set_shot_no_first_frame(&mut p_dry, &mut h_dry, "sh_draft", true)
+        .expect("allow text-only on sh_draft for highlight ticket test");
+    save_v4_workspace(&dir, &p_dry, &h_dry).expect("save dry-run mode");
     let opts = DispatchOptions {
         json: true,
         dry_run: false,
@@ -632,12 +664,11 @@ fn test4_local_file_drop_ingestion_e2e_and_honest_cli_errors() {
     )
     .expect("synth drop shot mp4");
 
-    // 2. Run LocalFileDrop stages for TTS, Sheet, Keyframe, and VideoShot
+    // 2. Run LocalFileDrop stages for TTS, Sheet, Keyframe -> approve keyframe -> VideoShot
     for (stage, shot_opt) in [
         (ModelStage::TtsVoice, Some("sh_std")),
         (ModelStage::CharacterSheet4View, Some("sh_std")),
         (ModelStage::ShotKeyframe, Some("sh_std")),
-        (ModelStage::VideoShot, Some("sh_std")),
     ] {
         let rep = run_stage(
             &dir,
@@ -652,6 +683,19 @@ fn test4_local_file_drop_ingestion_e2e_and_honest_cli_errors() {
         .unwrap_or_else(|e| panic!("drop stage {stage} failed: {e}"));
         assert_eq!(rep.executed_count, 1, "expected 1 executed for {stage}");
     }
+    let (mut p_kf_drop, mut h_kf_drop) = load_v4_workspace(&dir).expect("reload after kf drop");
+    let drop_kf_id = p_kf_drop.shot("sh_std").unwrap().selected_first_frame_id.clone().expect("kf");
+    assert!(p_kf_drop.shot("sh_std").unwrap().approved_first_frame_id.is_none());
+    approve_shot_first_frame(&mut p_kf_drop, &mut h_kf_drop, "sh_std", &drop_kf_id).expect("approve");
+    save_v4_workspace(&dir, &p_kf_drop, &h_kf_drop).expect("save approved keyframe");
+    let vid_drop_rep = run_stage(&dir, &StageRunRequest {
+        stage: ModelStage::VideoShot,
+        tier_override: Some(QualityTier::Standard),
+        shot_id: Some("sh_std".to_string()),
+        backend_override: Some(ModelBackendKind::LocalFileDrop),
+        max_items: None,
+    }).expect("drop stage VideoShot after keyframe approval");
+    assert_eq!(vid_drop_rep.executed_count, 1);
 
     let (mut p_after_drop, hist_after_drop) = load_v4_workspace(&dir).expect("reload after drop");
     let line_audio = p_after_drop.line("line_god_01").unwrap().audio.as_ref().unwrap();

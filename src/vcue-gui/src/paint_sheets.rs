@@ -12,7 +12,8 @@ use vcue_gui_primitives::{
     TEXT_MUTED, TEXT_PRIMARY,
 };
 
-const VIEW_KEYS: [&str; 4] = [
+const VIEW_KEYS: [&str; 5] = [
+    "characters.view.face",
     "characters.view.front",
     "characters.view.left",
     "characters.view.right",
@@ -264,6 +265,7 @@ pub(crate) fn paint_sheets_tab(
     cy += 34.0;
 
     let mut bx = cx0;
+    let btn_w = ((cw - 24.0) / 5.0).clamp(48.0, 68.0);
     for (idx, key) in VIEW_KEYS.iter().enumerate() {
         let active = idx == state.selected_view_angle;
         controls.button(
@@ -272,38 +274,47 @@ pub(crate) fn paint_sheets_tab(
             buf,
             width,
             height,
-            [bx, cy, bx + 68.0, cy + 26.0],
+            [bx, cy, bx + btn_w, cy + 26.0],
             i18n.t(key),
             if active { ACCENT_BLUE } else { SURFACE_ALT },
             color_from_argb(TEXT_PRIMARY),
             Action::SelectViewAngle(idx),
         );
-        bx += 74.0;
+        bx += btn_w + 6.0;
     }
 
     let canvas_top = cy + 34.0;
     let forbid_h = 116.0;
     let canvas_bottom = (center[3] - forbid_h - 14.0).max(canvas_top + 120.0);
     let ch = (canvas_bottom - canvas_top).max(100.0);
-    let cell_w = (cw - 10.0) * 0.5;
+    let face_w = (cw * 0.30).clamp(96.0, 180.0);
+    let grid_x0 = cx0 + face_w + 10.0;
+    let grid_w = (cw - face_w - 10.0).max(120.0);
+    let cell_w = (grid_w - 10.0) * 0.5;
     let cell_h = (ch - 10.0) * 0.5;
 
     let view_refs = [
+        sheet.views.face.as_ref(),
         sheet.views.front.as_ref(),
         sheet.views.left.as_ref(),
         sheet.views.right.as_ref(),
         sheet.views.back.as_ref(),
     ];
 
-    for idx in 0..4 {
-        let col = (idx % 2) as f32;
-        let row = (idx / 2) as f32;
-        let cell: Rect = [
-            cx0 + col * (cell_w + 10.0),
-            canvas_top + row * (cell_h + 10.0),
-            cx0 + col * (cell_w + 10.0) + cell_w,
-            canvas_top + row * (cell_h + 10.0) + cell_h,
-        ];
+    for idx in 0..5 {
+        let cell: Rect = if idx == 0 {
+            [cx0, canvas_top, cx0 + face_w, canvas_bottom]
+        } else {
+            let g = idx - 1;
+            let col = (g % 2) as f32;
+            let row = (g / 2) as f32;
+            [
+                grid_x0 + col * (cell_w + 10.0),
+                canvas_top + row * (cell_h + 10.0),
+                grid_x0 + col * (cell_w + 10.0) + cell_w,
+                canvas_top + row * (cell_h + 10.0) + cell_h,
+            ]
+        };
         let active = idx == state.selected_view_angle;
         rect(
             buf,

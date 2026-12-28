@@ -96,6 +96,10 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 approved_take_id: Some("t1".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -111,6 +115,10 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 approved_take_id: Some("t2".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s3".to_string(),
@@ -123,6 +131,10 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 approved_take_id: Some("t3".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![
@@ -188,6 +200,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
             age: "40s".to_string(),
             outfit: "raw hemp robe".to_string(),
             views: FourViews {
+                face: None,
                 front: Some(noah_front),
                 left: None,
                 right: None,
@@ -227,6 +240,10 @@ fn p0_1_repair_immutability_and_shot_selected_approved_helpers() {
         approved_take_id: None,
         quality_tier: QualityTier::Standard,
         blocking: None,
+        first_frames: Vec::new(),
+        selected_first_frame_id: None,
+        approved_first_frame_id: None,
+        no_first_frame: false,
     };
     assert!(!shot.is_selected_approved());
 

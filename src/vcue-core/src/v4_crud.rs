@@ -101,6 +101,10 @@ pub fn create_blank_v4_project(
             approved_take_id: None,
             quality_tier: QualityTier::Standard,
             blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: false,
         }],
         takes: Vec::new(),
         repairs: Vec::new(),
@@ -169,6 +173,10 @@ pub fn add_shot_to_project(
         approved_take_id: None,
         quality_tier: tier,
         blocking: None,
+        first_frames: Vec::new(),
+        selected_first_frame_id: None,
+        approved_first_frame_id: None,
+        no_first_frame: false,
     });
     project.chapter.shot_ids.push(shot_id.clone());
     history.selected_shot_id = Some(shot_id);

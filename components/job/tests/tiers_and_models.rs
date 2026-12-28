@@ -141,6 +141,10 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -156,6 +160,10 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s3".to_string(),
@@ -168,6 +176,10 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 approved_take_id: Some("t3_draft".to_string()),
                 quality_tier: QualityTier::Draft,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![
@@ -212,6 +224,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
             age: "40s".to_string(),
             outfit: "raw hemp robe".to_string(),
             views: FourViews {
+                face: None,
                 front: Some(fref("sheets/noah_front.png", "sha_nf")),
                 left: Some(fref("sheets/noah_left.png", "sha_nl")),
                 right: None,

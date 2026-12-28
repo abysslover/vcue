@@ -1,6 +1,7 @@
 //! Audio, 4-view sheet, and keyframe stage executors (`TtsVoice`, `BgmMusic`,
 //! `CharacterSheet4View`, `ShotKeyframe`) for `v4_pipeline`.
 
+use crate::v4_keyframe_ops::attach_shot_first_frame;
 use crate::v4_pipeline::{StageItemOutcome, StageRunReport, StageRunRequest};
 use crate::v4_pipeline_audio::{synthesize_bgm_wav, synthesize_voice_line_wav};
 use crate::v4_pipeline_backends::{
@@ -21,7 +22,7 @@ use vcue_job::{
     ComfyUiPayloadRequest, LocalFileDropResolver, ModelBackendKind, ModelCatalog, ModelStage,
 };
 use vcue_model::{
-    sha256_bytes, BgmRegion, FourViews, ProjectV4, QualityTier, ShotAnchor, HISTORY_V4_FILENAME,
+    sha256_bytes, BgmRegion, FourViews, ProjectV4, QualityTier, Recipe, ShotAnchor,
 };
 use vcue_splice::{synthesize_four_view_sheet_pngs, synthesize_keyframe_png};
 
@@ -507,6 +508,7 @@ pub(crate) fn run_stage_sheets(
                 let rel_right = format!("sheets/mock/{stem}_right.png");
                 let rel_back = format!("sheets/mock/{stem}_back.png");
                 let views = FourViews {
+                    face: sheet_clone.views.face.clone(),
                     front: Some(file_ref_for_rel(root, &rel_front)?),
                     left: Some(file_ref_for_rel(root, &rel_left)?),
                     right: Some(file_ref_for_rel(root, &rel_right)?),
@@ -557,7 +559,9 @@ pub(crate) fn run_stage_sheets(
                 let mut produced = Vec::new();
                 for df in &matches {
                     let lower = df.file_name.to_ascii_lowercase();
-                    let angle = if lower.contains("left") {
+                    let angle = if lower.contains("face") || lower.contains("master") {
+                        "face"
+                    } else if lower.contains("left") {
                         "left"
                     } else if lower.contains("right") {
                         "right"
@@ -574,12 +578,7 @@ pub(crate) fn run_stage_sheets(
                     );
                     let fref = copy_drop_file_to_workspace(root, &mut history, &df.path, &rel)?;
                     produced.push(fref.path.clone());
-                    match angle {
-                        "left" => views.left = Some(fref),
-                        "right" => views.right = Some(fref),
-                        "back" => views.back = Some(fref),
-                        _ => views.front = Some(fref),
-                    }
+                    let _ = views.set_view(angle, Some(fref));
                 }
                 let effective_id = project
                     .update_sheet_preserving_locked(
@@ -669,9 +668,9 @@ pub(crate) fn run_stage_keyframes(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history) = load_v4_workspace(root)?;
     let shot_ids = target_shot_ids(&project, req.shot_id.as_deref(), req.max_items)?;
-    let mut history_dirty = false;
+    let mut mutated = false;
     let mut items = Vec::new();
     let mut tickets_emitted = Vec::new();
     let mut skipped_count = 0usize;
@@ -679,77 +678,83 @@ pub(crate) fn run_stage_keyframes(
     let resolver = LocalFileDropResolver::new(resolve_drop_dir(root, catalog));
 
     for sid in &shot_ids {
-        let Some(shot) = project.shot(sid) else {
+        let Some(shot) = project.shot(sid).cloned() else {
             continue;
         };
         let tier = req.tier_override.unwrap_or(shot.quality_tier);
         let profile = catalog
             .profile(ModelStage::ShotKeyframe, tier)
             .ok_or_else(|| format!("missing ShotKeyframe profile for tier '{}'", tier.as_str()))?;
+        let prompt = format!(
+            "{}: {}",
+            shot.title.replace('\u{00B7}', " "),
+            shot.direction.replace('\u{00B7}', " ")
+        );
 
         match backend {
             ModelBackendKind::MockSynthetic => {
                 let rel = allocate_unique_mock_keyframe_rel(root, &mut history, &shot.id, tier);
-                history_dirty = true;
                 let abs = root.join(&rel);
                 let seed = deterministic_seed(&shot.id, tier, 11);
-                let w = profile.width.max(64);
-                let h = profile.height.max(64);
+                let (w, h) = (profile.width.max(64), profile.height.max(64));
                 synthesize_keyframe_png(&abs, w, h, seed, tier_to_synth_style(tier))
                     .map_err(|e| format!("synthesize keyframe '{}': {e}", shot.id))?;
-                let _ = file_ref_for_rel(root, &rel)?;
+                let recipe = Recipe {
+                    engine: profile.model_id.clone(),
+                    workflow_sha: profile.workflow_sha.clone(),
+                    prompt,
+                    seed,
+                    inputs: collect_shot_recipe_inputs(&project, &shot.id),
+                };
+                let cand = attach_shot_first_frame(
+                    root, &mut project, &mut history, &shot.id, &abs, Some(recipe),
+                )?;
+                mutated = true;
                 items.push(StageItemOutcome {
                     target_id: shot.id.clone(),
                     stage: ModelStage::ShotKeyframe,
                     tier,
                     backend,
-                    produced_files: vec![rel],
+                    produced_files: vec![cand.image.path],
                     produced_take_ids: Vec::new(),
                     ticket_path: None,
                     prefilter_passed: None,
-                    note: format!("키프레임 PNG 생성 완료 ({}x{})", w, h),
+                    note: format!("키프레임 후보 {} 생성/연결 ({}x{}, 승인 대기)", cand.id, w, h),
                 });
             }
             ModelBackendKind::LocalFileDrop => {
                 let matches = find_drop_matches_any_key(
-                    &resolver,
-                    &[shot.id.clone()],
-                    ModelStage::ShotKeyframe,
-                    tier,
+                    &resolver, &[shot.id.clone()], ModelStage::ShotKeyframe, tier,
                 )?;
                 let Some(df) = matches.last() else {
                     skipped_count += 1;
                     warnings.push(format!(
                         "드롭 파일 없음: shot='{}' stage=shot_keyframe tier={}",
-                        shot.id,
-                        tier.as_str()
+                        shot.id, tier.as_str()
                     ));
                     continue;
                 };
-                let rel = format!("keyframes/{}_{}_drop.png", slugify_id(&shot.id), tier.as_str());
-                let fref = copy_drop_file_to_workspace(root, &mut history, &df.path, &rel)?;
-                history_dirty |= fref.path != rel;
+                let cand = attach_shot_first_frame(
+                    root, &mut project, &mut history, &shot.id, &df.path, None,
+                )?;
+                mutated = true;
                 items.push(StageItemOutcome {
                     target_id: shot.id.clone(),
                     stage: ModelStage::ShotKeyframe,
                     tier,
                     backend,
-                    produced_files: vec![fref.path],
+                    produced_files: vec![cand.image.path],
                     produced_take_ids: Vec::new(),
                     ticket_path: None,
                     prefilter_passed: None,
-                    note: format!("로컬 드롭 키프레임 반영: {}", df.file_name),
+                    note: format!("로컬 드롭 키프레임 후보 {} 연결: {}", cand.id, df.file_name),
                 });
             }
             ModelBackendKind::ComfyUiWorkflow => {
                 let dispatcher = load_or_default_dispatcher(root)?;
                 let payload_req = ComfyUiPayloadRequest {
                     shot_id: Some(shot.id.clone()),
-                    prompt: format!(
-                        "{}: {}",
-                        shot.title.replace('\u{00B7}', " "),
-                        shot.direction.replace('\u{00B7}', " ")
-                    ),
+                    prompt,
                     negative_prompt: collect_shot_negative_prompts(&project, &shot.id),
                     seed: deterministic_seed(&shot.id, tier, 11),
                     frame_count: 1,
@@ -777,11 +782,8 @@ pub(crate) fn run_stage_keyframes(
         }
     }
 
-    if history_dirty {
-        let hist_path = root.join(HISTORY_V4_FILENAME);
-        history
-            .save_atomic(&hist_path)
-            .map_err(|e| format!("save {}: {e}", hist_path.display()))?;
+    if mutated {
+        save_v4_workspace_pair(root, &project, &history)?;
     }
     Ok(StageRunReport {
         stage: ModelStage::ShotKeyframe,

@@ -307,8 +307,9 @@ impl WorkbenchState {
                 }
             }
             Action::SelectViewAngle(idx) => {
-                self.selected_view_angle = idx % 4;
+                self.selected_view_angle = idx % 5;
                 let keys = [
+                    "characters.view.face",
                     "characters.view.front",
                     "characters.view.left",
                     "characters.view.right",

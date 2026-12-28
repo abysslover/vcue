@@ -1,8 +1,10 @@
 //! ProjectV4 structural validation and dynamic change-impact / stale-status analysis.
 //! Derived statuses are always computed on demand and never persisted in `vcue_project.json`.
 
-use crate::io::sha256_file;
 use crate::v4::{FileRef, ProjectV4, RepairAfter, Shot, Take, TakeOrigin, SCHEMA_PROJECT_V4};
+use crate::v4_impact_check::{
+    check_shot_first_frame_stale, validate_shot_first_frames, DiskCheck, DiskVerifyContext,
+};
 use crate::ModelError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,82 +32,6 @@ pub struct ChangeImpactReport {
     pub missing_files: Vec<String>,
     #[serde(default)]
     pub disk_changed_files: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-enum DiskReadResult {
-    Hash(String),
-    Missing,
-    IoError(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DiskCheck {
-    Ok,
-    Missing,
-    Changed,
-    ReadError(String),
-}
-
-struct DiskVerifyContext<'a> {
-    root: &'a Path,
-    hash_cache: BTreeMap<String, DiskReadResult>,
-    missing_files: BTreeSet<String>,
-    disk_changed_files: BTreeSet<String>,
-}
-
-impl<'a> DiskVerifyContext<'a> {
-    fn new(root: &'a Path) -> Self {
-        Self {
-            root,
-            hash_cache: BTreeMap::new(),
-            missing_files: BTreeSet::new(),
-            disk_changed_files: BTreeSet::new(),
-        }
-    }
-
-    fn check(&mut self, file: &FileRef) -> DiskCheck {
-        let result = if let Some(cached) = self.hash_cache.get(&file.path) {
-            cached.clone()
-        } else {
-            let computed = if file.path.is_empty() {
-                DiskReadResult::Missing
-            } else {
-                let abs = self.root.join(&file.path);
-                if !abs.exists() {
-                    DiskReadResult::Missing
-                } else {
-                    match sha256_file(&abs) {
-                        Ok(sha) => DiskReadResult::Hash(sha),
-                        Err(ModelError::Io { source, .. })
-                            if source.kind() == std::io::ErrorKind::NotFound =>
-                        {
-                            DiskReadResult::Missing
-                        }
-                        Err(e) => DiskReadResult::IoError(e.to_string()),
-                    }
-                }
-            };
-            self.hash_cache.insert(file.path.clone(), computed.clone());
-            computed
-        };
-
-        match result {
-            DiskReadResult::Hash(actual) => {
-                if actual == file.sha256 {
-                    DiskCheck::Ok
-                } else {
-                    self.disk_changed_files.insert(file.path.clone());
-                    DiskCheck::Changed
-                }
-            }
-            DiskReadResult::Missing => {
-                self.missing_files.insert(file.path.clone());
-                DiskCheck::Missing
-            }
-            DiskReadResult::IoError(err) => DiskCheck::ReadError(err),
-        }
-    }
 }
 
 impl ProjectV4 {
@@ -203,6 +129,7 @@ impl ProjectV4 {
                     )));
                 }
             }
+            validate_shot_first_frames(shot)?;
         }
 
         for take in &self.takes {
@@ -460,6 +387,15 @@ impl ProjectV4 {
             }
         }
 
+        check_shot_first_frame_stale(
+            shot,
+            recipe,
+            &mut current_pairs,
+            &mut drifted_paths,
+            &mut reasons,
+            disk.as_deref_mut(),
+        );
+
         // Check BGM regions overlapping this shot via dynamically resolved timeline spans.
         let spans = self.computed_shot_spans();
         if let Some(shot_span) = spans.iter().find(|s| s.shot_id == shot.id) {
@@ -656,6 +592,13 @@ impl ProjectV4 {
             for sheet in &self.sheets {
                 for (_, view) in sheet.views.iter_named() {
                     let _ = disk_ctx.check(view);
+                }
+            }
+            for shot in &self.shots {
+                if !shot.no_first_frame {
+                    if let Some(kf) = shot.approved_first_frame() {
+                        let _ = disk_ctx.check(&kf.image);
+                    }
                 }
             }
             for region in &self.chapter.bgm_regions {

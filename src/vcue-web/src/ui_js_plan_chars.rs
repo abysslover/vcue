@@ -220,6 +220,7 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
     const sheets = proj.sheets || [];
     const shots = orderedShots();
     const angles = [
+      { key: "face", label: t("characters.view.face", "Face") },
       { key: "front", label: t("characters.view.front", "Front") },
       { key: "left", label: t("characters.view.left", "Left") },
       { key: "right", label: t("characters.view.right", "Right") },

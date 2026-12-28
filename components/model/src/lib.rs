@@ -7,6 +7,7 @@ pub mod v4;
 pub mod v4_blocking;
 pub mod v4_history;
 pub mod v4_impact;
+mod v4_impact_check;
 pub mod v4_tiers;
 
 pub use assets::*;
@@ -17,9 +18,9 @@ pub use io::{
 pub use story::*;
 pub use timeline::*;
 pub use v4::{
-    is_mock_asset_path, BgmRegion, Chapter, ComputedShotSpan, FileRef, FourViews, Line, ProjectV4,
-    Recipe, Repair, RepairAfter, Sheet, Shot, ShotAnchor, ShotLineRef, Take, TakeOrigin,
-    PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
+    is_mock_asset_path, BgmRegion, Chapter, ComputedShotSpan, FileRef, FourViews,
+    KeyframeCandidate, Line, ProjectV4, Recipe, Repair, RepairAfter, Sheet, Shot, ShotAnchor,
+    ShotLineRef, Take, TakeOrigin, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
 };
 pub use v4_blocking::*;
 pub use v4_history::*;

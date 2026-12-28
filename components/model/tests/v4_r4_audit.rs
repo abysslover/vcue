@@ -90,6 +90,10 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 approved_take_id: Some("t1".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -102,6 +106,10 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 approved_take_id: Some("t2".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![
@@ -333,6 +341,10 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             approved_take_id: None,
             quality_tier: QualityTier::Standard,
             blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: false,
         },
         Shot {
             id: "s4".to_string(),
@@ -345,6 +357,10 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             approved_take_id: None,
             quality_tier: QualityTier::Highlight,
             blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: false,
         },
         Shot {
             id: "s5".to_string(),
@@ -357,6 +373,10 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             approved_take_id: None,
             quality_tier: QualityTier::Highlight,
             blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: false,
         },
     ]);
 

@@ -80,6 +80,7 @@
   "characters.name_placeholder": "클릭하여 캐릭터 이름을 입력하세요...",
   "characters.import_sheet": "시트 불러오기",
   "characters.generate_mock": "시트 생성 (목업)",
+  "characters.view.face": "얼굴",
   "characters.view.front": "정면",
   "characters.view.left": "좌측",
   "characters.view.right": "우측",

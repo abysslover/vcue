@@ -3,6 +3,7 @@
 
 use crate::api_blocking;
 use crate::api_edit;
+use crate::api_keyframe;
 use crate::api_media_repair;
 use crate::api_project;
 use crate::http::{read_http_request, verify_localhost_security, HttpRequest, HttpResponse};
@@ -203,6 +204,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
 
     // Shot, character, line, audio/BGM editing routes
     if let Some(resp) = api_edit::try_route(method, req, state) {
+        return resp;
+    }
+
+    // Shot first-frame (keyframe) candidate/approval/mode routes
+    if let Some(resp) = api_keyframe::try_route(method, req, state) {
         return resp;
     }
 

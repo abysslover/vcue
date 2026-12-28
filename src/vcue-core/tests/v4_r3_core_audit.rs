@@ -386,6 +386,10 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
             approved_take_id: Some("t1".to_string()),
             quality_tier: QualityTier::Standard,
             blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: false,
         }],
         takes: vec![Take {
             id: "t1".to_string(),

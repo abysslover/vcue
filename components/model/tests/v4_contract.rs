@@ -94,6 +94,10 @@ fn sample_project() -> ProjectV4 {
                 approved_take_id: Some("t1".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -109,6 +113,10 @@ fn sample_project() -> ProjectV4 {
                 approved_take_id: Some("t2".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s3".to_string(),
@@ -121,6 +129,10 @@ fn sample_project() -> ProjectV4 {
                 approved_take_id: Some("t3".to_string()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![
@@ -190,6 +202,7 @@ fn sample_project() -> ProjectV4 {
             age: "40s".to_string(),
             outfit: "oatmeal raw hemp robe".to_string(),
             views: FourViews {
+                face: None,
                 front: Some(noah_front),
                 left: Some(noah_left),
                 right: None,
@@ -381,6 +394,7 @@ fn take_immutability_and_locked_sheet_lineage_and_stale_detection() {
     // Update locked sheet -> creates sheet_noah_v2 (unlocked), preserves locked sheet_noah,
     // updates shot.sheet_ids, NEVER deletes approved_take_id!
     let new_views = FourViews {
+        face: None,
         front: Some(fref("sheets/noah_front_v2.png", "sha_noah_front_v2")),
         left: Some(fref("sheets/noah_left.png", "sha_noah_left")),
         right: None,
@@ -639,6 +653,10 @@ fn classify_audit_and_shots_needing_tier_pass_contract() {
         approved_take_id: None,
         quality_tier: QualityTier::Draft,
         blocking: None,
+        first_frames: Vec::new(),
+        selected_first_frame_id: None,
+        approved_first_frame_id: None,
+        no_first_frame: false,
     });
 
     // s1: target Highlight, only has Draft take (BelowTarget)

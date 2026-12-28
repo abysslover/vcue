@@ -350,6 +350,7 @@ fn build_four_views(
         refs.push(file_ref_checked(root, &rel)?);
     }
     Ok(FourViews {
+        face: None,
         front: Some(refs[0].clone()),
         left: Some(refs[1].clone()),
         right: Some(refs[2].clone()),
@@ -555,6 +556,10 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 approved_take_id: Some(take_shot1.id.clone()),
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: SAMPLE_SHOT2_ID.to_string(),
@@ -567,6 +572,10 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![take_shot1, take_shot2],

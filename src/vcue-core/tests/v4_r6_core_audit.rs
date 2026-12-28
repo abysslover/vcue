@@ -24,7 +24,8 @@ use vcue_core::{
     assign_line_to_shot, create_gen09_sample_project, dispatch, export_v4_chapter,
     export_v4_chapter_with_mode, export_v4_chapter_with_options, line_assigned_shot_id,
     line_audio_duration_frames, load_v4_workspace, next_free_line_offset_frames, run_cli,
-    run_stage, save_v4_workspace_pair, set_shot_line_offset, undo_v4, update_line_text_safely,
+    run_stage, save_v4_workspace_pair, set_shot_line_offset, set_shot_no_first_frame, undo_v4,
+    update_line_text_safely,
     validate_chapter_line_timings, DispatchOptions, ExportMode, StageRunRequest,
 };
 use vcue_job::{ModelBackendKind, ModelCatalog, ModelStage, MODELS_V1_FILENAME};
@@ -202,6 +203,10 @@ fn p0_2_export_overwrite_guard_outside_exports_and_project_asset_protection() {
 fn p0_3_pipeline_video_generated_and_imported_takes_have_none_parent_take_id() {
     let dir = r6_dir("p0_3_parent_take_id");
     create_gen09_sample_project(&dir).expect("create sample project");
+    let (mut p0, mut h0) = load_v4_workspace(&dir).expect("load sample");
+    set_shot_no_first_frame(&mut p0, &mut h0, SAMPLE_SHOT2_ID, true)
+        .expect("allow text-only on shot 2");
+    save_v4_workspace_pair(&dir, &p0, &h0).expect("save shot 2 mode");
 
     // 1. Run VideoShot MockSynthetic at Highlight tier (2 independent generated candidates)
     let gen_rep = run_stage(

@@ -6,11 +6,12 @@ use std::sync::Arc;
 use vcue_core::v4_sample::{SAMPLE_SHOT1_ID, SAMPLE_SHOT2_ID};
 use vcue_core::{
     acknowledge_seam_warning_for_take_v4, adopt_repair_candidate, allocate_next_candidate_take_id,
-    backup_corrupt_history, create_gen09_sample_project, create_repair_and_splice_candidate,
-    dispatch, export_v4_chapter, export_v4_chapter_with_mode, import_director_to_v4,
-    load_v4_workspace, load_v4_workspace_recovering_history, mark_seam_reviewed,
-    merge_detached_splice_result, plan_repair_id_for_upsert, run_repair_splice_detached, run_stage,
-    save_v4_workspace_pair, undo_v4, DispatchOptions, ExportMode, StageRunRequest,
+    approve_shot_first_frame, backup_corrupt_history, create_gen09_sample_project,
+    create_repair_and_splice_candidate, dispatch, export_v4_chapter, export_v4_chapter_with_mode,
+    import_director_to_v4, load_v4_workspace, load_v4_workspace_recovering_history,
+    mark_seam_reviewed, merge_detached_splice_result, plan_repair_id_for_upsert,
+    run_repair_splice_detached, run_stage, save_v4_workspace_pair, set_shot_no_first_frame,
+    undo_v4, DispatchOptions, ExportMode, StageRunRequest,
 };
 use vcue_job::{ModelBackendKind, ModelStage};
 use vcue_model::{
@@ -199,6 +200,18 @@ fn p0_2_mock_generation_never_overwrites_original_files_and_sets_text_hash() {
         ModelStage::ShotKeyframe,
         ModelStage::VideoShot,
     ] {
+        if stage == ModelStage::VideoShot {
+            let (mut p_kf, mut h_kf) = load_v4_workspace(&dir).expect("reload before VideoShot");
+            let kf_id = p_kf
+                .shot(SAMPLE_SHOT1_ID)
+                .unwrap()
+                .selected_first_frame_id
+                .clone()
+                .expect("ShotKeyframe must attach candidate");
+            approve_shot_first_frame(&mut p_kf, &mut h_kf, SAMPLE_SHOT1_ID, &kf_id)
+                .expect("approve first frame before Standard VideoShot");
+            save_v4_workspace_pair(&dir, &p_kf, &h_kf).expect("save approved first frame");
+        }
         let r1 = run_stage(
             &dir,
             &StageRunRequest {
@@ -605,6 +618,10 @@ fn p0_7_export_sha256_integrity_and_final_vs_draft_preview_gating() {
     assert!(draft_stale_rep.verified_ok);
 
     // 5. Mock take rejected in FinalMaster, allowed in DraftPreview with has_mock_takes=true
+    let (mut p_pre_mock, mut h_pre_mock) = load_v4_workspace(&dir).expect("reload before mock");
+    set_shot_no_first_frame(&mut p_pre_mock, &mut h_pre_mock, SAMPLE_SHOT1_ID, true)
+        .expect("set no_first_frame for mock test");
+    save_v4_workspace_pair(&dir, &p_pre_mock, &h_pre_mock).expect("save no_first_frame");
     run_stage(
         &dir,
         &StageRunRequest {
