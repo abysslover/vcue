@@ -1,7 +1,14 @@
+pub mod blender_cli;
 pub mod blender_mcp;
 pub mod cpu_fallback;
 pub mod router;
+pub mod spatial_eval;
 
+pub use blender_cli::{
+    build_and_render_blender_passes, find_blender_bin, launch_blender_gui,
+    render_passes_from_existing_blend, BlenderBinaryInfo, BlenderCharacter, BlenderPassArtifacts,
+    BlenderSceneSpec, BlenderSetElement,
+};
 pub use blender_mcp::{
     validate_method_allowed, AhujasidRequest, AhujasidResponse, BlenderCommand, BlenderMcpClient,
     BlenderMcpError, BlenderWireProtocol, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
@@ -15,4 +22,7 @@ pub use cpu_fallback::{
 pub use router::{
     route_camera_by_yaw, route_camera_to_canonical_views, select_character_sheet_refs,
     RoutedViewRef, ViewRouteDecision,
+};
+pub use spatial_eval::{
+    evaluate_spatial_blocking, RoutedCharacterView, SpatialEvalCheck, SpatialEvalReport,
 };
