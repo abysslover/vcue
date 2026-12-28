@@ -4,10 +4,11 @@
 //! mixes voice and BGM spans with voice-active ducking and cosine fade-in/out, leaves
 //! uncovered regions bit-exact silent (`0.0`), and writes a PCM16 master WAV.
 
-use crate::wav::{read_wav_file, write_wav_pcm16, WavAudio};
+use crate::wav::{read_wav_file, read_wav_frames_f32, read_wav_header, write_wav_pcm16, WavAudio};
 use crate::{AudioError, AudioResult};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 const VOICE_ACTIVITY_RMS_THRESHOLD: f64 = 0.005;
@@ -390,6 +391,82 @@ fn sample_looped_bgm(
     }
 }
 
+/// Read only the bounded source excerpt `[source_in_ms, needed_end_ms)` when `loop_audio` is
+/// false, avoiding loading multi-minute BGM WAVs into RAM for short piece or shot previews.
+fn read_bgm_span_excerpt(b: &BgmMixSpan) -> AudioResult<(WavAudio, bool)> {
+    if b.loop_audio {
+        return Ok((read_wav_file(&b.audio_path)?, false));
+    }
+    let header = read_wav_header(&b.audio_path)?;
+    if header.sample_rate == 0 || header.channels == 0 || header.total_frames == 0 {
+        return Ok((
+            WavAudio {
+                sample_rate: header.sample_rate.max(1),
+                channels: header.channels.max(1),
+                samples: Vec::new(),
+            },
+            true,
+        ));
+    }
+    let src_sr = header.sample_rate as f64;
+    let in_f = (((b.source_in_ms as f64) / 1000.0) * src_sr)
+        .round()
+        .max(0.0) as u64;
+    let span_ms = if b.end_sec > b.start_sec {
+        Some(((b.end_sec - b.start_sec) * 1000.0).ceil() as u64 + 50)
+    } else {
+        None
+    };
+    let max_end_ms = match (b.source_out_ms, span_ms) {
+        (Some(out_ms), Some(sm)) => out_ms.min(b.source_in_ms.saturating_add(sm)),
+        (Some(out_ms), None) => out_ms,
+        (None, Some(sm)) => b.source_in_ms.saturating_add(sm),
+        (None, None) => return Ok((read_wav_file(&b.audio_path)?, false)),
+    };
+    let out_f = ((((max_end_ms as f64) / 1000.0) * src_sr)
+        .round()
+        .max(0.0) as u64)
+        .min(header.total_frames);
+    if in_f >= out_f {
+        return Ok((
+            WavAudio {
+                sample_rate: header.sample_rate,
+                channels: header.channels,
+                samples: Vec::new(),
+            },
+            true,
+        ));
+    }
+    let total_need = (out_f - in_f) as usize;
+    let ch = header.channels as usize;
+    let path_label = b.audio_path.display().to_string();
+    let mut file = File::open(&b.audio_path).map_err(|source| AudioError::Io {
+        path: path_label.clone(),
+        source,
+    })?;
+    let mut samples = Vec::with_capacity(total_need * ch);
+    let mut raw_buf = Vec::with_capacity(8192 * header.bytes_per_frame());
+    let mut f32_buf = Vec::with_capacity(8192 * ch);
+    let mut cursor = in_f;
+    while cursor < out_f {
+        let want = ((out_f - cursor) as usize).min(8192);
+        let n = read_wav_frames_f32(&mut file, &path_label, &header, cursor, want, &mut raw_buf, &mut f32_buf)?;
+        if n == 0 {
+            break;
+        }
+        samples.extend_from_slice(&f32_buf[..n * ch]);
+        cursor += n as u64;
+    }
+    Ok((
+        WavAudio {
+            sample_rate: header.sample_rate,
+            channels: header.channels,
+            samples,
+        },
+        true,
+    ))
+}
+
 /// Internal deterministic mixer returning `(out_channels, voice_mix, bgm_mix)`.
 fn mix_chapter_tracks(
     total_duration_sec: f64,
@@ -428,7 +505,7 @@ fn mix_chapter_tracks(
         loaded_voices.push((start_frame, wav));
     }
 
-    let mut loaded_bgms: Vec<(&BgmMixSpan, WavAudio)> = Vec::with_capacity(bgms.len());
+    let mut loaded_bgms: Vec<(&BgmMixSpan, WavAudio, bool)> = Vec::with_capacity(bgms.len());
     for b in bgms {
         if !b.start_sec.is_finite()
             || !b.end_sec.is_finite()
@@ -448,11 +525,11 @@ fn mix_chapter_tracks(
                 )));
             }
         }
-        let wav = read_wav_file(&b.audio_path)?;
+        let (wav, already_trimmed) = read_bgm_span_excerpt(b)?;
         if wav.channels >= 2 {
             any_stereo = true;
         }
-        loaded_bgms.push((b, wav));
+        loaded_bgms.push((b, wav, already_trimmed));
     }
 
     let out_channels: usize = if any_stereo { 2 } else { 1 };
@@ -492,7 +569,7 @@ fn mix_chapter_tracks(
 
     let sr_f = sample_rate as f64;
     let mut prepared: Vec<PreparedBgm<'_>> = Vec::with_capacity(loaded_bgms.len());
-    for (span, wav) in &loaded_bgms {
+    for (span, wav, already_trimmed) in &loaded_bgms {
         let eff_end_sec = if span.end_sec <= span.start_sec {
             if let Some(out_ms) = span.source_out_ms {
                 span.start_sec + ((out_ms - span.source_in_ms) as f64) / 1000.0
@@ -515,7 +592,9 @@ fn mix_chapter_tracks(
             continue;
         }
 
-        let (buf, src_total_frames, src_offset) = if let Some(out_ms) = span.source_out_ms {
+        let (buf, src_total_frames, src_offset) = if *already_trimmed {
+            (conformed, full_src_frames, 0usize)
+        } else if let Some(out_ms) = span.source_out_ms {
             let in_f = (((span.source_in_ms as f64) / 1000.0) * sr_f).round() as usize;
             let out_f =
                 ((((out_ms as f64) / 1000.0) * sr_f).round() as usize).min(full_src_frames);

@@ -268,11 +268,9 @@ impl WorkbenchState {
                     self.refresh_selected_shot_first_frames();
                     self.refresh_review_fallback_first_frame();
                     self.refresh_v0_blocking_fallback();
-                } else if matches!(
-                    self.active_tab,
-                    WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export
-                ) {
+                } else if matches!(self.active_tab, WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export) {
                     self.refresh_change_impact();
+                    if self.active_tab == WorkbenchTab::Sound { self.ensure_bgm_prefilter_loaded(); }
                 }
                 let tab_lbl = self.i18n.t(self.active_tab.label_key()).to_string();
                 self.status_line = self.i18n.tf("status.tab_switched", &[("tab", &tab_lbl)]);

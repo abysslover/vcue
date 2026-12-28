@@ -15,7 +15,8 @@ use crate::v4_review_actions::ReviewPlayerState;
 use crate::v4_text_input::{init_i18n_and_prefs, should_record_recent_path};
 use crate::workspace::{
     build_line_audio_cache, load_or_init_model_catalog, load_real_jobs, load_sheet_view_thumbnail,
-    run_bgm_prefilter_cache, run_line_prefilter_cache, scan_candidate_videos,
+    run_bgm_prefilter_cache, run_bgm_prefilter_cache_bounded, run_line_prefilter_cache,
+    scan_candidate_videos,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -203,7 +204,7 @@ impl WorkbenchState {
             BTreeMap::new()
         };
         let bgm_prefilter_cache = if project_loaded {
-            run_bgm_prefilter_cache(&dir, &project)
+            run_bgm_prefilter_cache_bounded(&dir, &project, 8 * 1024 * 1024)
         } else {
             BTreeMap::new()
         };
@@ -256,16 +257,8 @@ impl WorkbenchState {
             i18n.t("status.save_blocked_note").to_string()
         };
 
-        let change_impact = if project_loaded {
-            project.compute_change_impact_on_disk(&dir)
-        } else {
-            project.compute_change_impact()
-        };
-        let line_timing_violations = if project_loaded {
-            validate_chapter_line_timings(&dir, &project)
-        } else {
-            Vec::new()
-        };
+        let change_impact = project.compute_change_impact();
+        let line_timing_violations = Vec::new();
         let base_load_errors = load_errors.clone();
 
         let mut state = Self {
@@ -636,6 +629,16 @@ impl WorkbenchState {
     }
 
     /// Recompute honest on-disk change impact and reflect missing/modified media in `load_errors`.
+    pub fn ensure_bgm_prefilter_loaded(&mut self) {
+        if self.bgm_prefilter_cache.is_empty()
+            && !self.project.chapter.bgm_regions.is_empty()
+            && self.project_loaded
+            && !self.is_demo
+        {
+            self.bgm_prefilter_cache = run_bgm_prefilter_cache(&self.workspace_dir, &self.project);
+        }
+    }
+
     pub fn refresh_change_impact(&mut self) {
         self.change_impact = if self.is_demo || !self.project_loaded {
             self.project.compute_change_impact()

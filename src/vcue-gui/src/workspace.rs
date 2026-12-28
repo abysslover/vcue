@@ -7,7 +7,7 @@
 
 use crate::state::{ClusterJobView, LineAudioPreview};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -326,7 +326,33 @@ pub(crate) fn run_line_prefilter_cache(
     out
 }
 
-/// Run streaming `DspBaselineEvaluator` across all `BgmRegion`s with existing WAVs on disk.
+/// Startup-fast variant of [`run_bgm_prefilter_cache`]: runs immediately when total unique
+/// BGM WAV size is `<= max_total_bytes`, otherwise defers scanning until the Audio tab opens
+/// so large multi-minute chapter BGM tracks never stall initial V0 startup (`< 2s`).
+pub(crate) fn run_bgm_prefilter_cache_bounded(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    max_total_bytes: u64,
+) -> BTreeMap<String, AudioPrefilterReport> {
+    let mut seen = BTreeSet::new();
+    let mut total_bytes = 0u64;
+    for region in &project.chapter.bgm_regions {
+        let path = resolve_workspace_path(workspace_dir, &region.audio.path);
+        if seen.insert(path.clone()) {
+            if let Ok(meta) = fs::metadata(&path) {
+                total_bytes = total_bytes.saturating_add(meta.len());
+                if total_bytes > max_total_bytes {
+                    return BTreeMap::new();
+                }
+            }
+        }
+    }
+    run_bgm_prefilter_cache(workspace_dir, project)
+}
+
+/// Run streaming `DspBaselineEvaluator` across all `BgmRegion`s with existing WAVs on disk,
+/// deduplicating repeated audio paths so multi-piece plans sharing the same BGM WAV only scan
+/// each unique file once.
 pub(crate) fn run_bgm_prefilter_cache(
     workspace_dir: &Path,
     project: &ProjectV4,
@@ -334,15 +360,23 @@ pub(crate) fn run_bgm_prefilter_cache(
     let eval = DspBaselineEvaluator::new();
     let thresholds =
         AudioPrefilterThresholds::for_tier(PrefilterTier::Standard, PrefilterTargetKind::BgmTrack);
+    let mut by_path: BTreeMap<PathBuf, AudioPrefilterReport> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for region in &project.chapter.bgm_regions {
         let path = resolve_workspace_path(workspace_dir, &region.audio.path);
         if !path.is_file() {
             continue;
         }
+        if let Some(cached) = by_path.get(&path) {
+            let mut cloned = cached.clone();
+            cloned.target_id = region.id.clone();
+            out.insert(region.id.clone(), cloned);
+            continue;
+        }
         if let Ok(rep) =
             eval.evaluate(&region.id, PrefilterTargetKind::BgmTrack, &path, &thresholds)
         {
+            by_path.insert(path, rep.clone());
             out.insert(region.id.clone(), rep);
         }
     }

@@ -1,13 +1,13 @@
 {
   "component": "vcue-audio",
-  "content_hash": "5c768e5c807531d1bc72757b2df70c8e17c8359e542ca3c27d05149525d350f6",
+  "content_hash": "e26216a97d4fd1e881b8475cf3568d3805070fee067d4ad7aef255bbf6ba6bc0",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 85.2,
-    "wall_s": 4.59
+    "peak_mib": 82.2,
+    "wall_s": 4.33
   },
   "inputs": {
     "dependencies": [
@@ -55,7 +55,7 @@
       ],
       [
         "src/sync.rs",
-        "05a84832479c46177a5f13ec60e36a73f88db911c4429043696df399905f2fc0"
+        "26bfd07e6ca40e6586067d9fd260882b09b26a2bbea8d336de03ea8afb68aa61"
       ],
       [
         "src/wav.rs",
