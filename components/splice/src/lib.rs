@@ -1,0 +1,58 @@
+pub mod ffmpeg_pipe;
+pub mod laplacian;
+pub mod pipeline;
+pub mod png_io;
+pub mod proxy;
+mod proxy_decoder;
+pub mod repair;
+pub mod ring_buffer;
+pub mod seam;
+pub mod span_splice;
+pub mod synth_media;
+mod synth_render;
+
+pub use ffmpeg_pipe::{
+    build_assemble_bt709_ledger_cmd, build_extract_bt709_png_ledger_cmd, check_cancelled,
+    is_cancelled, run_command_cancellable, FfmpegPipeCommand,
+};
+pub use laplacian::{
+    composite_roi_laplacian, composite_roi_multiband, feathered_mask_from_roi_box,
+    fit_donut_ring_gain_bias, verify_pixel_lock, PixelLockReport, RoiCompositeResult, RoiMask,
+    DONUT_RING_PX,
+};
+pub use pipeline::{
+    execute_one_take_repair_on_ledger, find_ffmpeg_bin, list_ledger_pngs, read_process_rss_kib,
+    read_rgb_png, run_assemble_bt709_mp4, run_extract_bt709_png_ledger,
+    run_generate_synthetic_test_mp4, write_rgb_png, BridgeSource, ExecutedRepairResult,
+    RepairExecutionConfig,
+};
+pub use proxy::{
+    decode_proxy_window, decode_proxy_window_with_in_frame, extract_anchor_candidates,
+    extract_anchor_candidates_with_in_frame, measure_playback_rss_profile, probe_video_info,
+    probe_video_info_cancellable, read_process_hwm_kib, AnchorCandidateFrame, PlaybackRssReport,
+    ProxyDecoder, ProxyFrame, ProxyFrameWindow, ProxyVideoInfo, DEFAULT_PROXY_RING_FRAMES,
+    DEFAULT_PROXY_RING_MAX_BYTES, PROXY_HEIGHT, PROXY_WIDTH,
+};
+pub use repair::{
+    plan_one_take_repair, plan_one_take_repair_timeline, timeline_to_local_repair_range,
+    BridgeWorkflowKind, OneTakeRepairPlan, RepairRequest, RepairStep,
+};
+pub use ring_buffer::{
+    resolve_ledger_frame_path, FrameRingBuffer, DEFAULT_RING_MAX_BYTES, DEFAULT_RING_MAX_FRAMES,
+};
+pub use seam::{
+    apply_rgb_gain_bias, blend_seam_frame, blend_seam_overlap, compute_psnr_db, fit_rgb_gain_bias,
+    seam_fade_sequence, verify_seam_boundary, verify_seam_overlap, ColorGainBias, RgbFrame,
+    SeamBlendResult, SeamOverlapAccumulator, SeamVerification, SpliceError, DEFAULT_OVERLAP_FRAMES,
+    MAX_OVERLAP_FRAMES, MAX_SEAM_LUMA_DRIFT, MAX_SEAM_MOTION_DIVERGENCE, MIN_OVERLAP_FRAMES,
+    MIN_SEAM_PSNR_DB,
+};
+pub use span_splice::{
+    splice_repair_candidate_mp4, splice_repair_candidate_mp4_cancellable,
+    splice_repair_candidate_mp4_with_options, SpanSpliceRequest, SpanSpliceResult, SpliceBranch,
+};
+pub use synth_media::{
+    accent_rgb_from_seed, synthesize_four_view_sheet_pngs, synthesize_keyframe_png,
+    synthesize_repair_bridge_mp4, synthesize_shot_mp4, SpliceResult, SynthSheetPaths,
+    SynthTierStyle, SynthVisualSpec,
+};

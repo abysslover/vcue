@@ -1,0 +1,18 @@
+pub mod blender_mcp;
+pub mod cpu_fallback;
+pub mod router;
+
+pub use blender_mcp::{
+    validate_method_allowed, AhujasidRequest, AhujasidResponse, BlenderCommand, BlenderMcpClient,
+    BlenderMcpError, BlenderWireProtocol, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+    RenderPassKind,
+};
+pub use cpu_fallback::{
+    check_camera_clearance, check_ground_contact, check_passage_clearance, check_rainbow_arc,
+    count_visible_hidden_volume_samples, face_height_ratio, screen_gaze_direction, sun_dir,
+    yaw_to_azimuth, yaw_to_forward, Box3f, Vec3f, RAINBOW_HALF_ANGLE_DEG, SENSOR_HEIGHT_MM,
+};
+pub use router::{
+    route_camera_by_yaw, route_camera_to_canonical_views, select_character_sheet_refs,
+    RoutedViewRef, ViewRouteDecision,
+};

@@ -1,0 +1,144 @@
+//! Native hand-drawn VCUE Korean-first 5-tab desktop workbench (`winit` + `softbuffer` + `cosmic-text`).
+//!
+//! Supports both interactive native desktop windows (`run_native_window`) and headless
+//! offscreen software-buffer rendering (`render_frame_to_png`) for CI/visual inspection
+//! and strict `<= 100 MiB` Peak RSS verification without requiring X11/Wayland.
+
+mod bg_poll;
+pub mod bg_worker;
+pub mod paint;
+mod paint_chapter;
+mod paint_chapter_detail;
+mod paint_diag;
+mod paint_export;
+mod paint_sheets;
+mod paint_sound;
+mod paint_video;
+mod paint_video_anchors;
+mod paint_video_drawer;
+mod paint_welcome;
+pub mod state;
+mod state_types;
+mod v4_actions;
+mod v4_demo;
+mod v4_import_ui;
+mod v4_media_actions;
+mod v4_project_actions;
+mod v4_repair_actions;
+mod v4_text_input;
+mod v4_tier_actions;
+pub mod window;
+mod workspace;
+
+pub use bg_worker::BgJobKind;
+pub use paint::render_to_buffer;
+pub use state::{
+    ClusterJobView, ExportSummary, LineAudioPreview, SeamLoopMode, WorkbenchState, WorkbenchTab,
+};
+pub use window::run_native_window;
+
+use cosmic_text::{FontSystem, SwashCache};
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use vcue_gui_primitives::controls::Controls;
+use vcue_memguard::Level;
+
+static OFFSCREEN_FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+pub struct RenderReport {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub rss_kib: u64,
+    pub rss_mib: f64,
+    pub mem_level: Level,
+}
+
+/// Read current process resident set size (`VmRSS`) in KiB from `/proc/self/status` on Linux.
+pub fn read_self_rss_kib() -> u64 {
+    let Ok(text) = fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                if let Ok(v) = tok.parse::<u64>() {
+                    return v;
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Render the native software workbench offscreen into a PNG file without X11/Wayland.
+pub fn render_frame_to_png(
+    state: &mut WorkbenchState,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+) -> Result<RenderReport, String> {
+    let w = width.clamp(640, 2560) as usize;
+    let h = height.clamp(420, 1600) as usize;
+
+    let mut controls = Controls::default();
+    let mut swash = SwashCache::new();
+    let mut argb = vec![0u32; w * h];
+
+    {
+        let lock = OFFSCREEN_FONTS.get_or_init(|| Mutex::new(FontSystem::new()));
+        let mut fs_ctx = lock
+            .lock()
+            .map_err(|_| "offscreen font lock poisoned".to_string())?;
+
+        state.rss_kib = read_self_rss_kib();
+        render_to_buffer(state, &mut controls, &mut fs_ctx, &mut swash, &mut argb, w, h);
+
+        let rss_kib = read_self_rss_kib();
+        state.rss_kib = rss_kib;
+        render_to_buffer(state, &mut controls, &mut fs_ctx, &mut swash, &mut argb, w, h);
+    }
+    drop(swash);
+    drop(controls);
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+        }
+    }
+
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for px in &argb {
+        rgb.push(((px >> 16) & 0xFF) as u8);
+        rgb.push(((px >> 8) & 0xFF) as u8);
+        rgb.push((px & 0xFF) as u8);
+    }
+    drop(argb);
+
+    let file = File::create(out_path).map_err(|e| format!("create {}: {e}", out_path.display()))?;
+    let writer = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, w as u32, h as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder
+        .write_header()
+        .map_err(|e| format!("png header error: {e}"))?;
+    png_writer
+        .write_image_data(&rgb)
+        .map_err(|e| format!("png write error: {e}"))?;
+
+    let final_rss_kib = read_self_rss_kib();
+    let mem_level = state.limits.level(final_rss_kib);
+
+    Ok(RenderReport {
+        path: out_path.to_path_buf(),
+        width: w as u32,
+        height: h as u32,
+        rss_kib: final_rss_kib,
+        rss_mib: (final_rss_kib as f64) / 1024.0,
+        mem_level,
+    })
+}

@@ -1,0 +1,14 @@
+[package]
+name = "vcue-xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pure-Rust manifest check, surface hashing, receipt-driven testing, and RSS budget enforcer for VCUE"
+
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"

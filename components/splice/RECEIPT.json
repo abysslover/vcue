@@ -1,0 +1,114 @@
+{
+  "component": "vcue-splice",
+  "content_hash": "b2f41fc2144fdcd6c1d7ca1555079efb863edfdfce2cdce2d9bb69c26fd08555",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 25
+    },
+    "peak_mib": 79.1,
+    "wall_s": 11.44
+  },
+  "inputs": {
+    "dependencies": [
+      {
+        "name": "vcue-grid",
+        "surface_hash": "2add0d4ced5af20f1e828fcb099e551d199c3ffe3bf423a27e6a88105320946f"
+      },
+      {
+        "name": "vcue-model",
+        "surface_hash": "46d8d71ba288f1f669702e5ebac3e2ebc5293b4e651fd2e0a262a85bf595b151"
+      }
+    ],
+    "files": [
+      [
+        "Cargo.toml",
+        "4f148e5c9c487be1fc3e7cbe4df8b487ba1e7191ded658c07d80f48da2ecbf7f"
+      ],
+      [
+        "SPEC.md",
+        "6b3933f0e4310dc2075c143fe0ef7e007f3a99a3137b244d0fad58dedaddcb01"
+      ],
+      [
+        "src/ffmpeg_pipe.rs",
+        "847f354144c2b71faced24a92c571000ca5a50861c44407a0e0bbb986f21053b"
+      ],
+      [
+        "src/laplacian.rs",
+        "f31766aaca8e641ed438212058dcaf72e8ec9420eb09c0088e3853f9922f4cf4"
+      ],
+      [
+        "src/lib.rs",
+        "621968997cfdb69e1ccf6e75164980f2e851b15214cc4606b5af60bbf6d2764b"
+      ],
+      [
+        "src/pipeline.rs",
+        "249d0619253f97ecdb96c1bbfb3f23ef53cd12391621866c5e6bc5ad548cff93"
+      ],
+      [
+        "src/png_io.rs",
+        "aca325445893a14c1f13dd03977a214bd4779b53bc6e38a3e4c6448ffc52b1e5"
+      ],
+      [
+        "src/proxy.rs",
+        "04fc6bd328a884ff04c915295b9ce251af94b7a9406efe32dac0bd6977b478db"
+      ],
+      [
+        "src/proxy_decoder.rs",
+        "12154694ae2e3d9ca1f95d271118b20c3a0a2743eee52276edddd79fcb7263b0"
+      ],
+      [
+        "src/repair.rs",
+        "a4e605e1b6ae0461aee6cbec21d04d0565c72234854be13ac17875b649a26e42"
+      ],
+      [
+        "src/ring_buffer.rs",
+        "9b8668d230e70f6a7d56f2494bbec87ff5593326a52a73c3f564004ab953de50"
+      ],
+      [
+        "src/seam.rs",
+        "9b233dbda7c64a3085a302f8f318786b0eca351310499ebb198335f1127bea68"
+      ],
+      [
+        "src/span_splice.rs",
+        "52a60fadd51cf3be756f613e20c98594b99addf02937c24808fe39adb09c6a8a"
+      ],
+      [
+        "src/synth_media.rs",
+        "0fc570cc1a5f85e4a961e198a69148aa981ca302d1550c46b5151bf6835f93ba"
+      ],
+      [
+        "src/synth_render.rs",
+        "82cb02f0a507dd6e8a2549a4e7dff9fda115816f0721cf53e8855c42fe5c9a71"
+      ],
+      [
+        "tests/contract.rs",
+        "05ff03575243137a60aeca8afcce59ece8d0abe1a76feeba36200aadc53a5672"
+      ],
+      [
+        "tests/e2e_ffmpeg.rs",
+        "accf938bd231b40d653d099dc2c66e4286a826048c1d55837586b45c393ae33d"
+      ],
+      [
+        "tests/proxy_and_span_e2e.rs",
+        "9da3dc22200f618353c405aa0ecfac33749352c085d17c176de11dab05c58364"
+      ],
+      [
+        "tests/synth_media_e2e.rs",
+        "f2b92215a3a6d4a0c997276725674c14c95b56f3fb9b9df42c882bd4394b7c52"
+      ]
+    ],
+    "lock": "ca114508ef601d0f96aaf5d57a315896f2b72f4804b19309b92621a7731d5022",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 1,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 19
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "83792853a6371dcdc0857c521273c8135108eff19bbdc1339c8e20de5d8e3810",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

@@ -1,0 +1,575 @@
+//! Tab 2 (`2. Characters`): character reference sheets with `+ Add Character`, editable
+//! Character Name (`TextInputTarget::CharacterName`), 4-view PNG turnaround (`Front`/`Left`/
+//! `Right`/`Back`), wardrobe notes, lock/fork controls, and primary `Next: Audio ->` stepper.
+
+use crate::paint::paint_panel;
+use crate::state::WorkbenchState;
+use cosmic_text::{FontSystem, SwashCache};
+use vcue_gui_primitives::{
+    controls::{Action, Controls, Rect, TextInputTarget},
+    pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
+    ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_FAIL, STATUS_LOCKED, STATUS_PASS, SURFACE_ALT,
+    TEXT_MUTED, TEXT_PRIMARY,
+};
+
+const VIEW_KEYS: [&str; 4] = [
+    "characters.view.front",
+    "characters.view.left",
+    "characters.view.right",
+    "characters.view.back",
+];
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_sheets_tab(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) {
+    let i18n = &state.i18n;
+    let gap = 12.0;
+    let total_w = bounds[2] - bounds[0];
+    let left_w = (total_w * 0.28).clamp(240.0, 350.0);
+    let right_w = (total_w * 0.28).clamp(250.0, 350.0);
+    let left: Rect = [bounds[0], bounds[1], bounds[0] + left_w, bounds[3]];
+    let center: Rect = [left[2] + gap, bounds[1], bounds[2] - right_w - gap, bounds[3]];
+    let right: Rect = [center[2] + gap, bounds[1], bounds[2], bounds[3]];
+
+    paint_panel(buf, width, height, left);
+    paint_panel(buf, width, height, center);
+    paint_panel(buf, width, height, right);
+
+    // Left: Character list + `+ Add Character`
+    let cnt_s = state.project.sheets.len().to_string();
+    let hdr = i18n.tf("characters.count", &[("count", &cnt_s)]);
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        left[0] + 12.0,
+        left[1] + 10.0,
+        (left[2] - 134.0) as i32,
+        &hdr,
+        true,
+        98,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [left[2] - 128.0, left[1] + 8.0, left[2] - 10.0, left[1] + 32.0],
+        i18n.t("characters.add"),
+        ACCENT_BLUE,
+        color_from_argb(TEXT_PRIMARY),
+        Action::AddCharacter,
+    );
+
+    let mut ly = left[1] + 42.0;
+    if state.project.sheets.is_empty() {
+        controls.text_wrapped(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            left[0] + 12.0,
+            ly,
+            left[2] - left[0] - 24.0,
+            left[3] - 12.0,
+            i18n.t("characters.empty"),
+            false,
+            88,
+            color_from_argb(TEXT_MUTED),
+        );
+    } else {
+        let card_h = 74.0;
+        for (idx, sheet) in state.project.sheets.iter().enumerate() {
+            if ly + card_h > left[3] - 8.0 {
+                break;
+            }
+            let selected = idx == state.selected_sheet;
+            let card: Rect = [left[0] + 10.0, ly, left[2] - 10.0, ly + card_h];
+            rect(
+                buf,
+                width,
+                height,
+                card[0] as i32,
+                card[1] as i32,
+                (card[2] - card[0]) as i32,
+                card_h as i32,
+                if selected { 0xFF21_2D3D } else { SURFACE_ALT },
+            );
+            rect_border(
+                buf,
+                width,
+                height,
+                card[0] as i32,
+                card[1] as i32,
+                (card[2] - card[0]) as i32,
+                card_h as i32,
+                if selected { 2 } else { 1 },
+                if selected { ACCENT_BLUE } else { BORDER },
+            );
+
+            controls.text_styled(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                card[0] + 10.0,
+                card[1] + 8.0,
+                (card[2] - 8.0) as i32,
+                &format!("{} ({})", sheet.character_id, sheet.age),
+                true,
+                94,
+                color_from_argb(TEXT_PRIMARY),
+            );
+            let outfit_line = i18n.tf("characters.wardrobe_fmt", &[("outfit", &sheet.outfit)]);
+            controls.text_styled(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                card[0] + 10.0,
+                card[1] + 29.0,
+                (card[2] - 8.0) as i32,
+                &outfit_line,
+                false,
+                82,
+                color_from_argb(TEXT_MUTED),
+            );
+            let (badge, color) = if sheet.locked {
+                (i18n.t("characters.locked"), STATUS_LOCKED)
+            } else {
+                (i18n.t("characters.unlocked"), STATUS_PASS)
+            };
+            controls.pill(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                card[0] + 10.0,
+                card[1] + 49.0,
+                badge,
+                color,
+                color_from_argb(if sheet.locked { TEXT_PRIMARY } else { 0xFF0A_0D12 }),
+            );
+            controls.target(card, Action::SelectSheet(idx));
+            ly += card_h + 8.0;
+        }
+    }
+
+    // Right panel always shows Next: Audio -> even if no sheets exist
+    let rx = right[0] + 14.0;
+    let rw = (right[2] - right[0] - 28.0).max(160.0);
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [rx, right[3] - 42.0, rx + rw, right[3] - 12.0],
+        i18n.t("stepper.next_audio"),
+        STATUS_PASS,
+        color_from_argb(0xFF0A_0D12),
+        Action::NextWorkflowStep,
+    );
+
+    let Some(sheet) = state.current_sheet() else {
+        return;
+    };
+
+    // Center: Editable Character Name + 4-View turnaround
+    let cx0 = center[0] + 14.0;
+    let cw = (center[2] - center[0] - 28.0).max(140.0);
+    let mut cy = center[1] + 10.0;
+
+    let editing_name = state.focused_text_input == Some(TextInputTarget::CharacterName);
+    let name_box: Rect = [cx0, cy, cx0 + cw, cy + 28.0];
+    rect(
+        buf,
+        width,
+        height,
+        name_box[0] as i32,
+        name_box[1] as i32,
+        cw as i32,
+        28,
+        if editing_name { 0xFF13_2034 } else { 0xFF11_161F },
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        name_box[0] as i32,
+        name_box[1] as i32,
+        cw as i32,
+        28,
+        1,
+        if editing_name { ACCENT_AMBER } else { BORDER },
+    );
+    let name_disp = if editing_name {
+        let pre = state.ime_preedit.as_deref().unwrap_or("");
+        if pre.is_empty() {
+            format!("{}|", sheet.character_id)
+        } else {
+            format!("{}[{}]|", sheet.character_id, pre)
+        }
+    } else if sheet.character_id.is_empty() {
+        i18n.t("characters.name_placeholder").to_string()
+    } else {
+        i18n.tf(
+            "characters.turnaround_title",
+            &[("name", &sheet.character_id), ("age", &sheet.age)],
+        )
+    };
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        cx0 + 8.0,
+        cy + 5.0,
+        (cx0 + cw - 8.0) as i32,
+        &name_disp,
+        true,
+        94,
+        color_from_argb(if editing_name { ACCENT_AMBER } else { TEXT_PRIMARY }),
+    );
+    controls.target(name_box, Action::FocusTextInput(TextInputTarget::CharacterName));
+    cy += 34.0;
+
+    let mut bx = cx0;
+    for (idx, key) in VIEW_KEYS.iter().enumerate() {
+        let active = idx == state.selected_view_angle;
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, cy, bx + 68.0, cy + 26.0],
+            i18n.t(key),
+            if active { ACCENT_BLUE } else { SURFACE_ALT },
+            color_from_argb(TEXT_PRIMARY),
+            Action::SelectViewAngle(idx),
+        );
+        bx += 74.0;
+    }
+
+    let canvas_top = cy + 34.0;
+    let forbid_h = 104.0;
+    let canvas_bottom = (center[3] - forbid_h - 14.0).max(canvas_top + 120.0);
+    let ch = (canvas_bottom - canvas_top).max(100.0);
+    let cell_w = (cw - 10.0) * 0.5;
+    let cell_h = (ch - 10.0) * 0.5;
+
+    let view_refs = [
+        sheet.views.front.as_ref(),
+        sheet.views.left.as_ref(),
+        sheet.views.right.as_ref(),
+        sheet.views.back.as_ref(),
+    ];
+
+    for idx in 0..4 {
+        let col = (idx % 2) as f32;
+        let row = (idx / 2) as f32;
+        let cell: Rect = [
+            cx0 + col * (cell_w + 10.0),
+            canvas_top + row * (cell_h + 10.0),
+            cx0 + col * (cell_w + 10.0) + cell_w,
+            canvas_top + row * (cell_h + 10.0) + cell_h,
+        ];
+        let active = idx == state.selected_view_angle;
+        rect(
+            buf,
+            width,
+            height,
+            cell[0] as i32,
+            cell[1] as i32,
+            (cell[2] - cell[0]) as i32,
+            (cell[3] - cell[1]) as i32,
+            0xFF0E_121A,
+        );
+
+        let img_rect: Rect = [cell[0] + 4.0, cell[1] + 24.0, cell[2] - 4.0, cell[3] - 4.0];
+        if let Some(frame) = state.sheet_view_cache.get(&(sheet.id.clone(), idx)) {
+            blit_rgb_scaled(
+                buf,
+                width,
+                height,
+                img_rect,
+                &frame.pixels,
+                frame.width,
+                frame.height,
+            );
+        } else {
+            let msg = match view_refs[idx] {
+                Some(fref) => i18n.tf("characters.missing_png", &[("path", &fref.path)]),
+                None => i18n.t("characters.empty_view").to_string(),
+            };
+            controls.text_wrapped(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                img_rect[0] + 8.0,
+                img_rect[1] + 12.0,
+                (img_rect[2] - img_rect[0] - 16.0).max(40.0),
+                img_rect[3] - 4.0,
+                &msg,
+                false,
+                80,
+                color_from_argb(TEXT_MUTED),
+            );
+        }
+
+        rect_border(
+            buf,
+            width,
+            height,
+            cell[0] as i32,
+            cell[1] as i32,
+            (cell[2] - cell[0]) as i32,
+            (cell[3] - cell[1]) as i32,
+            if active { 2 } else { 1 },
+            if active { ACCENT_BLUE } else { BORDER },
+        );
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            cell[0] + 8.0,
+            cell[1] + 4.0,
+            (cell[2] - 8.0) as i32,
+            i18n.t(VIEW_KEYS[idx]),
+            true,
+            84,
+            color_from_argb(if active { ACCENT_BLUE } else { TEXT_PRIMARY }),
+        );
+        controls.target(cell, Action::SelectViewAngle(idx));
+    }
+
+    // Appearance / Wardrobe notes + Forbidden elements
+    let fy = canvas_bottom + 10.0;
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        cx0,
+        fy,
+        (center[2] - 12.0) as i32,
+        i18n.t("characters.notes"),
+        true,
+        86,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    let notes_line = if sheet.outfit.is_empty() {
+        "-".to_string()
+    } else {
+        sheet.outfit.clone()
+    };
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        cx0,
+        fy + 20.0,
+        (center[2] - 12.0) as i32,
+        &notes_line,
+        false,
+        84,
+        color_from_argb(TEXT_MUTED),
+    );
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        cx0,
+        fy + 44.0,
+        (center[2] - 12.0) as i32,
+        i18n.t("characters.forbid_title"),
+        true,
+        86,
+        color_from_argb(STATUS_FAIL),
+    );
+    let forbid_text = if sheet.forbid.is_empty() {
+        i18n.t("characters.forbid_empty").to_string()
+    } else {
+        sheet.forbid.join(", ")
+    };
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        cx0,
+        fy + 64.0,
+        cw,
+        center[3] - 8.0,
+        &forbid_text,
+        false,
+        84,
+        color_from_argb(TEXT_PRIMARY),
+    );
+
+    // Right Panel: Versioned Edit & Lock Actions
+    let mut ry = right[1] + 12.0;
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry,
+        (right[2] - 12.0) as i32,
+        i18n.t("characters.version_title"),
+        true,
+        98,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    ry += 28.0;
+
+    let status_desc = if sheet.locked {
+        i18n.t("characters.locked_desc")
+    } else {
+        i18n.t("characters.unlocked_desc")
+    };
+    let dh = controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry,
+        rw,
+        right[3] - 210.0,
+        status_desc,
+        false,
+        84,
+        color_from_argb(TEXT_MUTED),
+    );
+    ry += dh + 14.0;
+
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [rx, ry, rx + rw, ry + 32.0],
+        i18n.t("characters.generate_mock"),
+        ACCENT_BLUE,
+        color_from_argb(TEXT_PRIMARY),
+        Action::GenerateSheetMock(state.selected_sheet),
+    );
+    ry += 40.0;
+
+    if state.is_demo {
+        let fork_label = if sheet.locked {
+            i18n.t("characters.fork")
+        } else {
+            i18n.t("characters.edit_fork_demo")
+        };
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [rx, ry, rx + rw, ry + 30.0],
+            fork_label,
+            ACCENT_AMBER,
+            color_from_argb(0xFF0A_0D12),
+            Action::EditSheetFork,
+        );
+        ry += 38.0;
+    }
+
+    let lock_btn = if sheet.locked {
+        i18n.t("characters.unlock")
+    } else {
+        i18n.t("characters.lock")
+    };
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [rx, ry, rx + rw, ry + 30.0],
+        lock_btn,
+        SURFACE_ALT,
+        color_from_argb(TEXT_PRIMARY),
+        Action::ToggleSheetLock,
+    );
+    ry += 42.0;
+
+    let used_by: Vec<&str> = state
+        .project
+        .shots
+        .iter()
+        .filter(|s| s.sheet_ids.iter().any(|id| id == &sheet.id))
+        .map(|s| s.title.as_str())
+        .collect();
+    let ub_s = used_by.len().to_string();
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry,
+        (right[2] - 12.0) as i32,
+        &i18n.tf("characters.used_by", &[("count", &ub_s)]),
+        true,
+        88,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    ry += 22.0;
+    let used_text = if used_by.is_empty() {
+        i18n.t("characters.used_by_none").to_string()
+    } else {
+        used_by.join("\n")
+    };
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry,
+        rw,
+        right[3] - 52.0,
+        &used_text,
+        false,
+        82,
+        color_from_argb(TEXT_MUTED),
+    );
+}

@@ -1,0 +1,90 @@
+{
+  "component": "vcue-audio",
+  "content_hash": "d2e581d02ae2c2f20d6de0bb6810ec9b92394683e8f85a2f79f1227c9cbb3403",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 18.7,
+    "wall_s": 2.31
+  },
+  "inputs": {
+    "dependencies": [
+      {
+        "name": "vcue-model",
+        "surface_hash": "46d8d71ba288f1f669702e5ebac3e2ebc5293b4e651fd2e0a262a85bf595b151"
+      }
+    ],
+    "files": [
+      [
+        "Cargo.toml",
+        "4d4b3dd5c0061bd5120427250faa3971531a59e099cc0b8c762dd11be18983ae"
+      ],
+      [
+        "SPEC.md",
+        "73cb5d81d1693bf807dc6120acd1242538a3782fb2cf7da72b21bf3f21d2dc3a"
+      ],
+      [
+        "src/ducking.rs",
+        "476dc043490f9666ff27455f7d56ccf64ff475f45a0df16845ff50517ef4e6dd"
+      ],
+      [
+        "src/lib.rs",
+        "837c95d4ad160d054ac8f22f8cac3acf4dc76b7625d04dbe923752710ecb2b21"
+      ],
+      [
+        "src/lip_gate.rs",
+        "d8348ba8f46e13a4f18780f1a7de80a06ac2d883e191d33194a9df031077a1d1"
+      ],
+      [
+        "src/metrics.rs",
+        "05faa7683321a37b6ee49776ccb637b14dd28a80ede2b4965af27b25f682883f"
+      ],
+      [
+        "src/playback.rs",
+        "17caf4340904bb9b596626800e9dece796c1e7d39972c05997a0aa1c2dd20e0b"
+      ],
+      [
+        "src/playback_stream.rs",
+        "6947d39788eb2ed267e8d7745feffc3b364261b40f9f9406d1f7b362d548c23c"
+      ],
+      [
+        "src/prefilter.rs",
+        "53cabf0be292a505de53068e8dea82923c9f29ca69e323d192637fa032320aa2"
+      ],
+      [
+        "src/sync.rs",
+        "5adcbf4f2dca7306d8275176091e80028ad6173ebf5193071fc09293ba839f94"
+      ],
+      [
+        "src/wav.rs",
+        "7959da8894567bed33a8b6e47387ac2e79718259396854812d8ada8b3f079efe"
+      ],
+      [
+        "src/workers.rs",
+        "091199ceaf6888ff8406d25ea790a66a2e7cff42292af8a45d6d344e849d7e99"
+      ],
+      [
+        "tests/contract.rs",
+        "27d0511f177d7443640742854cbf7c7b44505e3159f258f7aae53def28414477"
+      ],
+      [
+        "tests/playback_and_prefilter.rs",
+        "bb0f66d25cbb81c98d6fba858d60387a763a3780c835b2d60a91436c870cfba7"
+      ]
+    ],
+    "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 0,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 16
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "1f84d6b9dcead75ee8685513792da8bf5d3ae71b859a34535d53eb32ccf898b3",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

@@ -1,0 +1,298 @@
+use std::path::PathBuf;
+use vcue_model::*;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let base = std::env::var("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join(format!("vcue_model_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn assets_timeline_and_one_take_repair_round_trip() {
+    let dir = temp_dir("round_trip");
+
+    let bible = AssetBible {
+        schema: SCHEMA_ASSETS.to_string(),
+        id: "gen_09".to_string(),
+        meta: GenesisDraftMeta {
+            book: "GEN".to_string(),
+            chapter: 9,
+            title_ko: "무지개 언약".to_string(),
+            era_ko: "신석기 후기 한국".to_string(),
+            canon_ko: "KRV-1961".to_string(),
+            canon_en: "WEB-Yahweh".to_string(),
+            v3_source: Some("gen_ch09_video_plan_v3_1.md".to_string()),
+        },
+        characters: vec![CharacterAsset {
+            id: "chr_noah".to_string(),
+            name_ko: "노아".to_string(),
+            name_en: "Noah".to_string(),
+            height_cm: 183.0,
+            face_height_m: 0.19,
+            shoulder_width_m: 0.456,
+            color_rgb: [166, 139, 109],
+            views: CanonicalAngle::ALL
+                .iter()
+                .map(|&angle| ViewSheetRef {
+                    angle,
+                    image_path: format!("views/noah_{}.png", angle.as_str()),
+                    sha256: None,
+                    locked: true,
+                })
+                .collect(),
+            stages: vec![AgeStage {
+                id: "graying".to_string(),
+                label_ko: "첫 흰 가닥".to_string(),
+                apparent_age: "40s".to_string(),
+                face_from: None,
+                beard: "첫 흰 가닥".to_string(),
+                hair: "검은 머리".to_string(),
+                wardrobe_summary: "귀리색 생삼베".to_string(),
+                color_hex: "#a68b6d".to_string(),
+                forbid: vec!["저고리".to_string()],
+            }],
+            voice_profile_id: Some("vc_noah".to_string()),
+            traits: vec!["calm".to_string()],
+            forbid: vec!["유리".to_string()],
+        }],
+        props: vec![],
+        places: vec![],
+        voices: vec![VoiceProfile {
+            id: "vc_noah".to_string(),
+            speaker: "noah".to_string(),
+            engine: "supertonic3".to_string(),
+            preset: "M2".to_string(),
+            speed: 0.93,
+            effect: None,
+            f0_target_hz: Some(90.7),
+            tail_target_ms: None,
+            ref_wav: None,
+        }],
+        bgm_cues: vec![BgmCue {
+            id: "bgm_promise".to_string(),
+            title_ko: "구름 속의 약속".to_string(),
+            instruments: vec!["대금".to_string(), "해금".to_string()],
+            file_path: None,
+            sha256: None,
+            duck_db: -12.0,
+            license: "original".to_string(),
+        }],
+    };
+
+    let assets_path = dir.join("vcue_assets.json");
+    let rep1 = save_json_versioned(&assets_path, &bible).expect("save assets");
+    assert!(rep1.backup_path.is_none());
+    let loaded: AssetBible = load_json(&assets_path).expect("load assets");
+    assert_eq!(loaded, bible);
+    assert_eq!(loaded.character("chr_noah").unwrap().views.len(), 4);
+
+    let rep2 = save_json_versioned(&assets_path, &bible).expect("overwrite assets");
+    assert!(rep2.backup_path.expect("backup created").exists());
+
+    let timeline = Timeline {
+        schema: SCHEMA_TIMELINE.to_string(),
+        id: "gen_09".to_string(),
+        fps: 24,
+        width: 1344,
+        height: 768,
+        color_space: ColorSpace::Bt709,
+        audio_cues: vec![AudioCue {
+            id: "cue_1".to_string(),
+            speaker: "noah".to_string(),
+            text: "가나안은 저주를 받아".to_string(),
+            tts_text: None,
+            wav_path: Some("audio/cue_1.wav".to_string()),
+            start_ms: 0,
+            end_ms: 4000,
+            speech_spans_ms: vec![[200, 3600]],
+            silence_clamped: true,
+            fade_ms: 120,
+        }],
+        segments: vec![MicroSegment {
+            id: "seg_01".to_string(),
+            scene_id: "sc5a".to_string(),
+            shot_id: "a5_03".to_string(),
+            order: 0,
+            start_frame: 0,
+            duration_frames: 96,
+            render_frames: 107,
+            head_trim_frames: 9,
+            grid: LatentGrid::H3,
+            audio_cue_ids: vec!["cue_1".to_string()],
+            character_ids: vec!["chr_noah".to_string()],
+            active_views: vec![CanonicalAngle::Front0],
+            color_space: ColorSpace::Bt709,
+            png_ledger_dir: Some("ledger/seg_01".to_string()),
+            png_ledger: vec![PngLedgerEntry {
+                frame_index: 0,
+                path: "ledger/seg_01/000000.png".to_string(),
+                sha256: None,
+                color_space: ColorSpace::Bt709,
+            }],
+            must_review: false,
+            status: SegmentStatus::Rendered,
+            repairs: vec![OneTakeRepair {
+                id: "rep_01".to_string(),
+                segment_id: "seg_01".to_string(),
+                prior_clean_frame: 40,
+                prior_clean_png: "ledger/seg_01/000040.png".to_string(),
+                next_keyframe: 80,
+                next_keyframe_png: "repairs/rep_01_next.png".to_string(),
+                bridge_take: Some("takes/bridge_01.mp4".to_string()),
+                splice_span: [40, 80],
+                overlap_frames: 15,
+                seam_psnr_db: Some(41.2),
+                roi_crop: Some(RoiBox {
+                    x: 400,
+                    y: 120,
+                    width: 256,
+                    height: 256,
+                }),
+                reason: "hand artifact repair".to_string(),
+            }],
+        }],
+        bgm_cue_id: Some("bgm_promise".to_string()),
+    };
+
+    let tl_path = dir.join("vcue_timeline.json");
+    save_json_atomic(&tl_path, &timeline).expect("save timeline");
+    let loaded_tl: Timeline = load_json(&tl_path).expect("load timeline");
+    assert_eq!(loaded_tl, timeline);
+    assert_eq!(loaded_tl.total_frames(), 96);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compute_cluster_refuses_reserved_llm_gpu7_and_unknown_fields() {
+    let bad_gpu7 = r#"{
+      "schema": "vcue.cluster/v1",
+      "default_node": "local_a6000",
+      "nodes": [
+        {
+          "id": "reserved-llm",
+          "host": "reserved-llm",
+          "via": "ssh",
+          "allow": true,
+          "gpus": [
+            {"index": 0, "name": "RTX 3090", "vram_gb": 24, "role": "audio_lipsync", "allow": true},
+            {"index": 7, "name": "RTX 3090", "vram_gb": 24, "role": "reserved_llm", "allow": true}
+          ]
+        }
+      ],
+      "never_gpus": ["reserved-llm:gpu7"]
+    }"#;
+    let err = serde_json::from_str::<ComputeClusterConfig>(bad_gpu7).unwrap_err();
+    assert!(err.to_string().contains("reserved_llm") || err.to_string().contains("never_gpus"));
+
+    let good = r#"{
+      "schema": "vcue.cluster/v1",
+      "default_node": "local_a6000",
+      "nodes": [
+        {
+          "id": "local_a6000",
+          "host": "127.0.0.1",
+          "via": "direct",
+          "allow": false,
+          "gpus": [
+            {"index": 0, "name": "RTX A6000", "vram_gb": 48, "role": "general", "allow": false, "port": 18191}
+          ]
+        },
+        {
+          "id": "reserved-llm",
+          "host": "reserved-llm",
+          "via": "ssh",
+          "allow": false,
+          "gpus": [
+            {"index": 0, "name": "RTX 3090", "vram_gb": 24, "role": "audio_lipsync", "allow": false},
+            {"index": 7, "name": "RTX 3090", "vram_gb": 24, "role": "reserved_llm", "allow": false}
+          ]
+        }
+      ],
+      "never_gpus": ["reserved-llm:gpu7"]
+    }"#;
+    let cfg: ComputeClusterConfig = serde_json::from_str(good).expect("valid cluster config");
+    assert!(cfg.is_forbidden_gpu("reserved-llm", 7));
+    assert!(!cfg.is_forbidden_gpu("reserved-llm", 0));
+
+    let bad_unknown = r#"{"schema":"vcue.cluster/v1","default_node":"x","nodes":[],"extra":1}"#;
+    assert!(serde_json::from_str::<ComputeClusterConfig>(bad_unknown).is_err());
+}
+
+#[test]
+fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
+                None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
+            }
+        }
+    }
+
+    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS));
+    std::env::set_var(
+        vcue_model::ENV_VCUE_RESERVED_GPUS,
+        "Custom-Host:GPU7, worker-b:gpu3 , ",
+    );
+
+    assert_eq!(
+        vcue_model::parse_reserved_gpus_env("Custom-Host:GPU7, worker-b:gpu3 , "),
+        vec!["custom-host:gpu7", "worker-b:gpu3"]
+    );
+    assert!(vcue_model::is_reserved_gpu_target("reserved-llm", 7));
+    assert!(vcue_model::is_reserved_gpu_target("custom-host", 7));
+    assert!(vcue_model::is_reserved_gpu_target("CUSTOM-HOST", 7));
+    assert!(vcue_model::is_reserved_gpu_target("worker-b", 3));
+    assert!(!vcue_model::is_reserved_gpu_target("custom-host", 1));
+    assert!(vcue_model::is_reserved_gpu_key("custom-host:gpu7"));
+
+    let cfg: ComputeClusterConfig = serde_json::from_str(
+        r#"{
+          "schema": "vcue.cluster/v1",
+          "default_node": "custom-host",
+          "nodes": [
+            {
+              "id": "custom-host",
+              "host": "custom-host.local",
+              "via": "ssh",
+              "allow": true,
+              "gpus": [
+                {"index": 1, "name": "RTX 3090", "vram_gb": 24, "role": "video_segment", "allow": true},
+                {"index": 7, "name": "RTX 3090", "vram_gb": 24, "role": "video_segment", "allow": false}
+              ]
+            }
+          ],
+          "never_gpus": []
+        }"#,
+    )
+    .expect("valid cluster config with env-blocked gpu disabled");
+    assert!(cfg.is_forbidden_gpu("custom-host", 7));
+    assert!(cfg.is_forbidden_gpu("reserved-llm", 7));
+    assert!(!cfg.is_forbidden_gpu("custom-host", 1));
+
+    // Attempting allow=true on an env-reserved GPU MUST fail deserialization
+    let bad_env = r#"{
+      "schema": "vcue.cluster/v1",
+      "default_node": "custom-host",
+      "nodes": [
+        {
+          "id": "custom-host",
+          "host": "custom-host.local",
+          "via": "ssh",
+          "allow": true,
+          "gpus": [
+            {"index": 7, "name": "RTX 3090", "vram_gb": 24, "role": "video_segment", "allow": true}
+          ]
+        }
+      ],
+      "never_gpus": []
+    }"#;
+    let err = serde_json::from_str::<ComputeClusterConfig>(bad_env).unwrap_err();
+    assert!(err.to_string().contains("VCUE_RESERVED_GPUS"));
+}

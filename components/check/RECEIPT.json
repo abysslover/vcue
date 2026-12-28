@@ -1,0 +1,70 @@
+{
+  "component": "vcue-check",
+  "content_hash": "3a891c46e28dfc3272c0ada6798b9aaa75ffff444fbec2c8a53ebe40ba4f3d6c",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 0.0,
+    "wall_s": 0.07
+  },
+  "inputs": {
+    "dependencies": [
+      {
+        "name": "vcue-audio",
+        "surface_hash": "1f84d6b9dcead75ee8685513792da8bf5d3ae71b859a34535d53eb32ccf898b3"
+      },
+      {
+        "name": "vcue-model",
+        "surface_hash": "46d8d71ba288f1f669702e5ebac3e2ebc5293b4e651fd2e0a262a85bf595b151"
+      },
+      {
+        "name": "vcue-splice",
+        "surface_hash": "83792853a6371dcdc0857c521273c8135108eff19bbdc1339c8e20de5d8e3810"
+      },
+      {
+        "name": "vcue-text",
+        "surface_hash": "378817cd5cfa1a6e24b5f6b0bacbd92aed7061b33250df65721795d6b5ec2970"
+      }
+    ],
+    "files": [
+      [
+        "Cargo.toml",
+        "57e488e390826fea8b6bc8a26698a7f3fda113c7b734e5a1a73302ac257ba57b"
+      ],
+      [
+        "SPEC.md",
+        "8c1db25f9fe98af49209076853ab8e36f769457f2c303f1af1ae2d8e33afa628"
+      ],
+      [
+        "src/engine.rs",
+        "c4a6c50c4510b4843550d9859e8553ca91d75de11e120bbf1387b9303d06d870"
+      ],
+      [
+        "src/lib.rs",
+        "1a6f2b1491643f85206979dd27016dc47e9c0167a0995bf6bc1509cb36da5226"
+      ],
+      [
+        "src/rules.rs",
+        "956e21749da1f409bb59aca92d1ec065b2934fce89433bdac25633e6e41709da"
+      ],
+      [
+        "tests/contract.rs",
+        "65718e33f79eb4ddf87441717caf89cec7678ba0aa8204c8659946bc09fa8129"
+      ]
+    ],
+    "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 1,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 3
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "803360777bfea78b2b7e42b339db4cedce4e8ce122c7e3b136416965dd52c669",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

@@ -1,0 +1,557 @@
+//! Selected-shot editable inspector for Tab 1 (`1. Plan`):
+//! Editable Shot Title (`TextInputTarget::ShotTitle`), Duration controls (`-5s`/`-1s`/`+1s`/`+5s`),
+//! Target Tier selector, Editable Visual Prompt (`TextInputTarget::ShotPrompt`), Assigned &
+//! Unassigned Lines with `+ Add Line`, `-6f`/`+6f` offset, assign/unassign, and Cast Sheets.
+
+use crate::paint_chapter::tier_color;
+use crate::state::WorkbenchState;
+use cosmic_text::{FontSystem, SwashCache};
+use std::collections::BTreeSet;
+use vcue_gui_primitives::{
+    controls::{Action, Controls, Rect, TextInputTarget},
+    pixels::{color_from_argb, rect, rect_border},
+    ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
+};
+use vcue_model::{QualityTier, StaleStatus};
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_chapter_shot_inspector(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    right: Rect,
+    rx: f32,
+    rw: f32,
+    mut ry: f32,
+) {
+    let i18n = &state.i18n;
+    let impact = &state.change_impact;
+    let Some(shot) = state.current_shot() else {
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx,
+            ry + 8.0,
+            (right[2] - 14.0) as i32,
+            i18n.t("plan.no_shot_selected"),
+            false,
+            92,
+            color_from_argb(TEXT_MUTED),
+        );
+        return;
+    };
+
+    let fps = state.project.chapter.fps.max(1) as i32;
+
+    // 1. Editable Shot Title
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry,
+        (rx + rw) as i32,
+        i18n.t("plan.shot_title"),
+        true,
+        82,
+        color_from_argb(TEXT_MUTED),
+    );
+    ry += 18.0;
+    let editing_title = state.focused_text_input == Some(TextInputTarget::ShotTitle);
+    let title_box: Rect = [rx, ry, rx + rw, ry + 28.0];
+    rect(
+        buf,
+        width,
+        height,
+        title_box[0] as i32,
+        title_box[1] as i32,
+        rw as i32,
+        28,
+        if editing_title { 0xFF13_2034 } else { 0xFF11_161F },
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        title_box[0] as i32,
+        title_box[1] as i32,
+        rw as i32,
+        28,
+        1,
+        if editing_title { ACCENT_AMBER } else { BORDER },
+    );
+    let title_disp = if editing_title {
+        let pre = state.ime_preedit.as_deref().unwrap_or("");
+        if pre.is_empty() {
+            format!("{}|", shot.title)
+        } else {
+            format!("{}[{}]|", shot.title, pre)
+        }
+    } else if shot.title.is_empty() {
+        i18n.t("plan.shot_title_placeholder").to_string()
+    } else {
+        shot.title.clone()
+    };
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx + 8.0,
+        ry + 5.0,
+        (rx + rw - 8.0) as i32,
+        &title_disp,
+        true,
+        92,
+        color_from_argb(if editing_title {
+            ACCENT_AMBER
+        } else if shot.title.is_empty() {
+            TEXT_MUTED
+        } else {
+            TEXT_PRIMARY
+        }),
+    );
+    controls.target(title_box, Action::FocusTextInput(TextInputTarget::ShotTitle));
+    ry += 34.0;
+
+    // 2. Duration controls (-5s, -1s, +1s, +5s) + Quality Tier selector
+    let secs = shot.duration_frames as f64 / fps as f64;
+    let dur_lbl = format!("{}: {secs:.1}s ({}f)", i18n.t("plan.duration"), shot.duration_frames);
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry + 4.0,
+        (rx + 170.0) as i32,
+        &dur_lbl,
+        true,
+        82,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    let mut dx = rx + 168.0;
+    let dur_btns: [(&str, i32); 4] = [
+        (i18n.t("plan.dur_minus_5s"), -fps * 5),
+        (i18n.t("plan.dur_minus_1s"), -fps),
+        (i18n.t("plan.dur_plus_1s"), fps),
+        (i18n.t("plan.dur_plus_5s"), fps * 5),
+    ];
+    for (lbl, delta) in dur_btns {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [dx, ry, dx + 42.0, ry + 24.0],
+            lbl,
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::AdjustShotDuration(delta),
+        );
+        dx += 46.0;
+    }
+
+    // Quality tier buttons on right side (or next row if tight)
+    let tier_row_y = if dx + 220.0 <= rx + rw {
+        ry
+    } else {
+        ry += 28.0;
+        ry
+    };
+    let mut tx = if tier_row_y == ry && dx + 220.0 <= rx + rw {
+        rx + rw - 218.0
+    } else {
+        rx
+    };
+    let tier_btns: [(QualityTier, u8); 3] = [
+        (QualityTier::Draft, 0),
+        (QualityTier::Standard, 1),
+        (QualityTier::Highlight, 2),
+    ];
+    for (t, code) in tier_btns {
+        let active = shot.quality_tier == t;
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [tx, tier_row_y, tx + 70.0, tier_row_y + 24.0],
+            state.tier_label(t),
+            if active { tier_color(t) } else { 0xFF18_202B },
+            color_from_argb(TEXT_PRIMARY),
+            Action::SetShotTier(state.selected_shot, code),
+        );
+        tx += 74.0;
+    }
+    ry = tier_row_y + 32.0;
+
+    // 3. Editable Visual Prompt / Direction
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry,
+        (rx + rw) as i32,
+        i18n.t("plan.visual_prompt"),
+        true,
+        82,
+        color_from_argb(TEXT_MUTED),
+    );
+    ry += 18.0;
+    let editing_prompt = state.focused_text_input == Some(TextInputTarget::ShotPrompt);
+    let prompt_h = 68.0;
+    let prompt_box: Rect = [rx, ry, rx + rw, ry + prompt_h];
+    rect(
+        buf,
+        width,
+        height,
+        prompt_box[0] as i32,
+        prompt_box[1] as i32,
+        rw as i32,
+        prompt_h as i32,
+        if editing_prompt { 0xFF13_2034 } else { 0xFF11_161F },
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        prompt_box[0] as i32,
+        prompt_box[1] as i32,
+        rw as i32,
+        prompt_h as i32,
+        1,
+        if editing_prompt { ACCENT_AMBER } else { BORDER },
+    );
+    let prompt_disp = if editing_prompt {
+        let pre = state.ime_preedit.as_deref().unwrap_or("");
+        if pre.is_empty() {
+            format!("{}|", shot.direction)
+        } else {
+            format!("{}[{}]|", shot.direction, pre)
+        }
+    } else if shot.direction.is_empty() {
+        i18n.t("plan.visual_prompt_placeholder").to_string()
+    } else {
+        shot.direction.clone()
+    };
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx + 8.0,
+        ry + 6.0,
+        rw - 16.0,
+        ry + prompt_h - 4.0,
+        &prompt_disp,
+        false,
+        84,
+        color_from_argb(if editing_prompt {
+            ACCENT_AMBER
+        } else if shot.direction.is_empty() {
+            TEXT_MUTED
+        } else {
+            TEXT_PRIMARY
+        }),
+    );
+    controls.target(prompt_box, Action::FocusTextInput(TextInputTarget::ShotPrompt));
+    ry += prompt_h + 10.0;
+
+    // 4. Assigned & Unassigned Dialogue Lines + `+ Add Line`
+    let unassigned_ids: BTreeSet<String> = state.project.unassigned_line_ids().into_iter().collect();
+    let cnt_s = shot.lines.len().to_string();
+    let un_s = unassigned_ids.len().to_string();
+    let header_txt = if unassigned_ids.is_empty() {
+        i18n.tf("plan.shot_lines", &[("count", &cnt_s)])
+    } else {
+        format!(
+            "{} | {}",
+            i18n.tf("plan.shot_lines", &[("count", &cnt_s)]),
+            i18n.tf("plan.unassigned_lines", &[("count", &un_s)])
+        )
+    };
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        rx,
+        ry + 3.0,
+        (rx + rw - 104.0) as i32,
+        &header_txt,
+        true,
+        88,
+        color_from_argb(if unassigned_ids.is_empty() {
+            TEXT_PRIMARY
+        } else {
+            ACCENT_AMBER
+        }),
+    );
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [rx + rw - 96.0, ry, rx + rw, ry + 24.0],
+        i18n.t("plan.add_line"),
+        ACCENT_BLUE,
+        color_from_argb(TEXT_PRIMARY),
+        Action::AddLine,
+    );
+    ry += 28.0;
+
+    let btn_w = 88.0;
+    if shot.lines.is_empty() {
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx + 6.0,
+            ry,
+            (rx + rw) as i32,
+            i18n.t("plan.no_lines_in_shot"),
+            false,
+            84,
+            color_from_argb(TEXT_MUTED),
+        );
+        ry += 22.0;
+    } else {
+        for lref in &shot.lines {
+            if ry > right[3] - 116.0 {
+                break;
+            }
+            if let Some((line_idx, line)) = state
+                .project
+                .lines
+                .iter()
+                .enumerate()
+                .find(|(_, l)| l.id == lref.line_id)
+            {
+                let text = format!("[{}] #{}f | {}", line.speaker, lref.offset_frames, line.text);
+                let nudge_w = 34.0;
+                let unassign_x = rx + rw - btn_w;
+                let plus_x = unassign_x - nudge_w - 4.0;
+                let minus_x = plus_x - nudge_w - 4.0;
+                let text_clip = (minus_x - 6.0).max(rx + 60.0);
+                controls.text_styled(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    rx + 6.0,
+                    ry + 3.0,
+                    text_clip as i32,
+                    &text,
+                    false,
+                    82,
+                    color_from_argb(TEXT_PRIMARY),
+                );
+                controls.button(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    [minus_x, ry, minus_x + nudge_w, ry + 23.0],
+                    "-6f",
+                    SURFACE_ALT,
+                    color_from_argb(TEXT_PRIMARY),
+                    Action::NudgeShotLineOffset(line_idx, -6),
+                );
+                controls.button(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    [plus_x, ry, plus_x + nudge_w, ry + 23.0],
+                    "+6f",
+                    SURFACE_ALT,
+                    color_from_argb(TEXT_PRIMARY),
+                    Action::NudgeShotLineOffset(line_idx, 6),
+                );
+                controls.button(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    [unassign_x, ry, rx + rw, ry + 23.0],
+                    i18n.t("audio.unassign"),
+                    SURFACE_ALT,
+                    color_from_argb(TEXT_PRIMARY),
+                    Action::ToggleLineShotAssignment(line_idx),
+                );
+                ry += 27.0;
+            }
+        }
+    }
+
+    for (line_idx, line) in state.project.lines.iter().enumerate() {
+        if !unassigned_ids.contains(&line.id) {
+            continue;
+        }
+        if ry > right[3] - 86.0 {
+            break;
+        }
+        let pill_w = controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx + 4.0,
+            ry + 2.0,
+            i18n.t("plan.badge.unassigned"),
+            ACCENT_AMBER,
+            color_from_argb(0xFF0A_0D12),
+        );
+        let text = format!("[{}] {}", line.speaker, line.text);
+        let text_clip = (rx + rw - btn_w - 8.0).max(rx + pill_w + 24.0);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx + pill_w + 10.0,
+            ry + 3.0,
+            text_clip as i32,
+            &text,
+            false,
+            82,
+            color_from_argb(ACCENT_AMBER),
+        );
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [rx + rw - btn_w, ry, rx + rw, ry + 23.0],
+            i18n.t("audio.assign_shot"),
+            ACCENT_BLUE,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ToggleLineShotAssignment(line_idx),
+        );
+        ry += 27.0;
+    }
+    ry += 4.0;
+
+    // 5. Cast & Reference Sheets + Compact Change Impact footer
+    if ry < right[3] - 48.0 && !shot.sheet_ids.is_empty() {
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx,
+            ry,
+            (rx + rw) as i32,
+            i18n.t("plan.sheets_in_shot"),
+            true,
+            84,
+            color_from_argb(TEXT_PRIMARY),
+        );
+        ry += 20.0;
+        let names: Vec<String> = shot
+            .sheet_ids
+            .iter()
+            .filter_map(|sid| state.project.sheet(sid))
+            .map(|sh| {
+                let lock = if sh.locked {
+                    i18n.t("characters.locked")
+                } else {
+                    i18n.t("characters.unlocked")
+                };
+                format!("{} ({}) [{}]", sh.character_id, sh.age, lock)
+            })
+            .collect();
+        let cast_line = names.join(" | ");
+        let h = controls.text_wrapped(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx + 6.0,
+            ry,
+            rw - 12.0,
+            right[3] - 28.0,
+            &cast_line,
+            false,
+            82,
+            color_from_argb(TEXT_MUTED),
+        );
+        ry += h + 6.0;
+    }
+
+    if ry < right[3] - 22.0 {
+        let imp_txt = format!("{}: {}", i18n.t("plan.impact_title"), state.localized_impact_summary());
+        let imp_col = if impact.stale_shot_count > 0
+            || impact.stale_line_count > 0
+            || !impact.missing_files.is_empty()
+        {
+            ACCENT_AMBER
+        } else {
+            STATUS_PASS
+        };
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            rx,
+            ry,
+            (rx + rw) as i32,
+            &imp_txt,
+            true,
+            82,
+            color_from_argb(imp_col),
+        );
+        if let Some(StaleStatus::NeedsRefresh { reasons }) = impact.shot_statuses.get(&shot.id) {
+            if let Some(first) = reasons.first() {
+                let localized_reason = state.localize_impact_reason(first);
+                controls.text_styled(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    rx,
+                    ry + 18.0,
+                    (rx + rw) as i32,
+                    &localized_reason,
+                    false,
+                    78,
+                    color_from_argb(ACCENT_AMBER),
+                );
+            }
+        }
+    }
+}

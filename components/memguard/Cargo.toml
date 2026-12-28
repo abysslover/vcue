@@ -1,0 +1,20 @@
+[package]
+name = "vcue-memguard"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Pure memory guard decision logic for vcue enforcing the 80 MiB warn and 100 MiB hard RSS ceiling"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[package.metadata.vcue]
+purpose = "Pure memory guard decisions with no clock, no /proc, no I/O, and zero dependencies: 80/100 MiB RSS levels, machine memory levels, red episode deduplication, guard-only resume queue, loop guard, idle predicate, stall detection, and sanitized warning templates."
+spec = "SPEC.md"
+layer = 0
+depends = []
+external = []
+budget = { mib = 100, seconds = 15 }

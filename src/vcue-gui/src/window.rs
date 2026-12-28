@@ -1,0 +1,366 @@
+//! Native desktop window host using `winit = "=0.30.13"` and `softbuffer = "=0.4.8"`.
+//!
+//! - Uses `ControlFlow::WaitUntil` during active playback or background `ffmpeg` jobs, and
+//!   `ControlFlow::Wait` when idle (0% idle CPU).
+//! - Supports pointer dragging on both the timeline scrub bar and defect start/end handles.
+//! - Supports native Korean IME (`WindowEvent::Ime(Preedit/Commit/Disabled)`) and suppresses
+//!   single-key shortcuts whenever a text input or IME composition is active.
+
+use crate::paint::render_to_buffer;
+use crate::read_self_rss_kib;
+use crate::state::{WorkbenchState, WorkbenchTab};
+use cosmic_text::{FontSystem, SwashCache};
+use softbuffer::{Context, Surface};
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use vcue_gui_primitives::controls::{Action, Controls};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimelineDrag {
+    None,
+    Scrub,
+    DefectStart,
+    DefectEnd,
+}
+
+struct VcueApp {
+    state: WorkbenchState,
+    window: Option<Rc<Window>>,
+    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    font_system: FontSystem,
+    swash_cache: SwashCache,
+    controls: Controls,
+    cursor_x: f32,
+    cursor_y: f32,
+    drag_mode: TimelineDrag,
+    modifiers: ModifiersState,
+    last_tick: Instant,
+}
+
+impl VcueApp {
+    fn new(state: WorkbenchState) -> Self {
+        Self {
+            state,
+            window: None,
+            surface: None,
+            font_system: FontSystem::new(),
+            swash_cache: SwashCache::new(),
+            controls: Controls::default(),
+            cursor_x: 0.0,
+            cursor_y: 0.0,
+            drag_mode: TimelineDrag::None,
+            modifiers: ModifiersState::empty(),
+            last_tick: Instant::now(),
+        }
+    }
+
+    fn frame_duration(&self) -> Duration {
+        let fps = self.state.project.chapter.fps.max(1) as f64;
+        Duration::from_secs_f64(1.0 / fps)
+    }
+
+    fn redraw(&mut self) {
+        let (Some(window), Some(surface)) = (self.window.as_ref(), self.surface.as_mut()) else {
+            return;
+        };
+        let size = window.inner_size();
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        else {
+            return;
+        };
+        if surface.resize(nw, nh).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = surface.buffer_mut() else {
+            return;
+        };
+        self.state.rss_kib = read_self_rss_kib();
+        render_to_buffer(
+            &self.state,
+            &mut self.controls,
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &mut buffer,
+            size.width as usize,
+            size.height as usize,
+        );
+        let _ = buffer.present();
+    }
+}
+
+impl ApplicationHandler for VcueApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = WindowAttributes::default()
+            .with_title("VCUE 0.0.1 - Visual Chapter Studio")
+            .with_inner_size(LogicalSize::new(1366.0, 840.0));
+        let Ok(win) = event_loop.create_window(attrs) else {
+            event_loop.exit();
+            return;
+        };
+        win.set_ime_allowed(true);
+        let win = Rc::new(win);
+        let Ok(context) = Context::new(win.clone()) else {
+            event_loop.exit();
+            return;
+        };
+        let Ok(surface) = Surface::new(&context, win.clone()) else {
+            event_loop.exit();
+            return;
+        };
+        win.request_redraw();
+        self.window = Some(win);
+        self.surface = Some(surface);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.poll_background_tasks() {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
+        if self.state.playing {
+            let now = Instant::now();
+            let frame_dur = self.frame_duration();
+            let elapsed = now.saturating_duration_since(self.last_tick);
+            if elapsed >= frame_dur {
+                self.last_tick = now;
+                if self.state.tick_playback(elapsed.as_secs_f64() * 1000.0) {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + frame_dur));
+        } else if self.state.has_active_bg_job() || self.state.proxy_prefetcher.is_busy() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(25),
+            ));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.state.apply_action(Action::ForceQuit);
+                event_loop.exit();
+            }
+            WindowEvent::Resized(_) => {
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+            }
+            WindowEvent::Ime(ime) => {
+                let act = match ime {
+                    Ime::Preedit(txt, _) => {
+                        let pre = if txt.is_empty() { None } else { Some(txt) };
+                        Some(Action::SetImePreedit(pre))
+                    }
+                    Ime::Commit(txt) => Some(Action::CommitText(txt)),
+                    Ime::Disabled => Some(Action::SetImePreedit(None)),
+                    Ime::Enabled => None,
+                };
+                if let Some(a) = act {
+                    self.state.apply_action(a);
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_x = position.x as f32;
+                self.cursor_y = position.y as f32;
+                match self.drag_mode {
+                    TimelineDrag::None => {}
+                    TimelineDrag::Scrub => {
+                        if let Some(frame) = self.controls.frame_at_x(self.cursor_x) {
+                            self.state.apply_action(Action::ScrubFrame(frame));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                    TimelineDrag::DefectStart => {
+                        if let Some(frame) = self.controls.frame_at_x(self.cursor_x) {
+                            self.state.apply_action(Action::DragDefectStart(frame));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                    TimelineDrag::DefectEnd => {
+                        if let Some(frame) = self.controls.frame_at_x(self.cursor_x) {
+                            self.state.apply_action(Action::DragDefectEnd(frame));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 24.0,
+                };
+                if dy.abs() > 0.01 {
+                    let step = if dy > 0.0 { -1 } else { 1 };
+                    let act = if self.state.file_picker.is_some() {
+                        Some(Action::ScrollPicker(step * 3))
+                    } else if self.state.active_tab == WorkbenchTab::Chapter {
+                        Some(Action::ScrollShotList(step))
+                    } else if self.state.active_tab == WorkbenchTab::Sound {
+                        Some(Action::ScrollLineList(step))
+                    } else if self.state.active_tab == WorkbenchTab::Video {
+                        Some(Action::ScrollCandidates(step))
+                    } else {
+                        None
+                    };
+                    if let Some(a) = act {
+                        self.state.apply_action(a);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.drag_mode = TimelineDrag::None;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
+                    self.drag_mode = match action {
+                        Action::ScrubFrame(_) => TimelineDrag::Scrub,
+                        Action::DragDefectStart(_) => TimelineDrag::DefectStart,
+                        Action::DragDefectEnd(_) => TimelineDrag::DefectEnd,
+                        _ => TimelineDrag::None,
+                    };
+                    if !matches!(action, Action::FocusTextInput(_))
+                        && self.state.focused_text_input.is_some()
+                    {
+                        self.state.apply_action(Action::BlurTextInput);
+                    }
+                    let was_playing = self.state.playing;
+                    if self.state.apply_action(action) {
+                        event_loop.exit();
+                        return;
+                    }
+                    if !was_playing && self.state.playing {
+                        self.last_tick = Instant::now();
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                } else if self.state.focused_text_input.is_some() {
+                    self.state.apply_action(Action::BlurTextInput);
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // Suppress single-key shortcuts whenever a text input or Korean IME preedit is active.
+                if self.state.is_text_input_active() {
+                    let act = match event.logical_key.as_ref() {
+                        Key::Named(NamedKey::Escape | NamedKey::Enter) => {
+                            Some(Action::BlurTextInput)
+                        }
+                        Key::Named(NamedKey::Backspace) => Some(Action::BackspaceText),
+                        _ => event.text.as_ref().and_then(|t| {
+                            let s = t.as_str();
+                            if !s.is_empty() && !s.chars().all(|c| c.is_control()) {
+                                Some(Action::CommitText(s.to_string()))
+                            } else {
+                                None
+                            }
+                        }),
+                    };
+                    if let Some(a) = act {
+                        self.state.apply_action(a);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                    return;
+                }
+
+                let ctrl = self.modifiers.control_key();
+                let maybe_action = match event.logical_key.as_ref() {
+                    Key::Character("1") => Some(Action::SelectTab(0)),
+                    Key::Character("2") => Some(Action::SelectTab(1)),
+                    Key::Character("3") => Some(Action::SelectTab(2)),
+                    Key::Character("4") => Some(Action::SelectTab(3)),
+                    Key::Character("5") => Some(Action::SelectTab(4)),
+                    Key::Character("d") | Key::Character("D") => Some(Action::ToggleDiagnostics),
+                    Key::Character("m") | Key::Character("M") => Some(Action::MarkHere),
+                    Key::Character("z") | Key::Character("Z") | Key::Character("\u{1a}") => {
+                        Some(Action::Undo)
+                    }
+                    Key::Character("y") | Key::Character("Y") => Some(Action::Redo),
+                    Key::Character("s") | Key::Character("S") => Some(Action::SaveTimeline),
+                    Key::Character("t") | Key::Character("T") => Some(Action::ToggleTheme),
+                    Key::Character("q") | Key::Character("Q") => Some(if ctrl {
+                        Action::ForceQuit
+                    } else {
+                        Action::Quit
+                    }),
+                    Key::Named(NamedKey::Escape) => {
+                        self.drag_mode = TimelineDrag::None;
+                        Some(Action::CancelActive)
+                    }
+                    Key::Named(NamedKey::Space) => Some(Action::TogglePlay),
+                    Key::Named(NamedKey::ArrowLeft) => Some(Action::StepFrame(-1)),
+                    Key::Named(NamedKey::ArrowRight) => Some(Action::StepFrame(1)),
+                    _ => None,
+                };
+                if let Some(act) = maybe_action {
+                    let was_playing = self.state.playing;
+                    if self.state.apply_action(act) {
+                        event_loop.exit();
+                        return;
+                    }
+                    if !was_playing && self.state.playing {
+                        self.last_tick = Instant::now();
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Launch the interactive native desktop VCUE workbench window.
+pub fn run_native_window(state: WorkbenchState) -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| format!("winit event loop failed: {e}"))?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = VcueApp::new(state);
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("winit run_app failed: {e}"))
+}

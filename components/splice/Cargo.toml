@@ -1,0 +1,25 @@
+[package]
+name = "vcue-splice"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Genesis One-Take Frame-Anchored Repair planner, BT.709 lossless PNG ledger seam-fade, Laplacian ROI composite, and ffmpeg pipe builder"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+vcue-model = { path = "../model" }
+vcue-grid = { path = "../grid" }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[package.metadata.vcue]
+purpose = "Plan Genesis One-Take Frame-Anchored Repairs snapped to 17k+5/4k+1 grids, perform 15-17f overlap RGB Gain/Bias Seam-Fade with PSNR >= 38 dB verification, multi-band Laplacian pyramid ROI crop composite with 12px donut color match and bit-exact mask==0 pixel-lock, and build BT.709 external ffmpeg pipe commands."
+spec = "SPEC.md"
+layer = 1
+depends = ["vcue-model", "vcue-grid"]
+budget = { mib = 100, seconds = 25 }

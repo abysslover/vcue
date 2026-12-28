@@ -1,0 +1,16 @@
+[package]
+name = "vcue"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "VCUE single-binary native AI video production workbench (GUI when invoked with no args, CLI otherwise)."
+
+[[bin]]
+name = "vcue"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+vcue-core = { path = "../vcue-core" }
+vcue-gui = { path = "../vcue-gui" }

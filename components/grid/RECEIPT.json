@@ -1,0 +1,50 @@
+{
+  "component": "vcue-grid",
+  "content_hash": "776bef65add5f469d2343826185c6bb07eef25ab1efa46bccc33e54ba76ea023",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 0.0,
+    "wall_s": 0.12
+  },
+  "inputs": {
+    "dependencies": [
+      {
+        "name": "vcue-model",
+        "surface_hash": "46d8d71ba288f1f669702e5ebac3e2ebc5293b4e651fd2e0a262a85bf595b151"
+      }
+    ],
+    "files": [
+      [
+        "Cargo.toml",
+        "7afa2c54f804b1a46ebb5862a126b99d80a58793048f19afa189ded2c9249f06"
+      ],
+      [
+        "SPEC.md",
+        "2adfb50fb411ae80ff94f9d0739102e694a8c59c7c0a85863ba8c4be162a12bd"
+      ],
+      [
+        "src/lib.rs",
+        "98f36ec63761cef6a00f80cdc5f671f096a84f81c8770b49c1c333f7ba990e7e"
+      ],
+      [
+        "tests/contract.rs",
+        "aeb034a9f777cc4c36beb28acc35ea299fd3bbca19c9f893bb0e43cdbcac2304"
+      ]
+    ],
+    "lock": "",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 0,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 3
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "2add0d4ced5af20f1e828fcb099e551d199c3ffe3bf423a27e6a88105320946f",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

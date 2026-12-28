@@ -1,0 +1,20 @@
+[package]
+name = "vcue-gui-primitives"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Layer-0 pure software GUI primitives for VCUE: pixel blitting, dark/light theme mapping, cached cosmic-text controls, micro-segment timeline ruler, VAD silence-gating waveform, splice anchor markers, and live memguard RSS meter."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+cosmic-text = "=0.19.0"
+
+[package.metadata.vcue]
+purpose = "Layer-0 pure software rendering primitives for VCUE workbench (blitter, theme, cached cosmic-text labels/buttons/hitboxes, timeline micro-segment ruler, VAD waveform, one-take splice anchors, and <=100 MiB RSS meter)."
+spec = "SPEC.md"
+layer = 0
+depends = []
+budget = { mib = 100, seconds = 15 }

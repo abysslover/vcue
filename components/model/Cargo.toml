@@ -1,0 +1,23 @@
+[package]
+name = "vcue-model"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Core schema models for VCUE: Canon Asset Bible, Audio-First Timeline, One-Take Repair, Compute Cluster Config, Story Canon, and atomic versioned IO"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[package.metadata.vcue]
+purpose = "Strict deny_unknown_fields serde schemas and atomic versioned IO for vcue_assets.json, vcue_timeline.json, compute cluster configuration (with Reserved Local LLM GPU guard), and Genesis canon text data."
+spec = "SPEC.md"
+layer = 0
+depends = []
+external = ["serde", "serde_json", "thiserror"]
+budget = { mib = 100, seconds = 15 }

@@ -1,0 +1,575 @@
+//! Cached `cosmic-text` labels, buttons, tabs, pills, hit-testing, and display-column text wrap.
+
+use crate::pixels::{blit, blit_clipped, rect, rect_border};
+use crate::{wide, BORDER, FONT_PX};
+use cosmic_text::{
+    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
+};
+use std::collections::HashMap;
+
+/// Window-pixel bounding box `[x0, y0, x1, y1]`.
+pub type Rect = [f32; 4];
+
+/// File category for the terminal-free in-app file importer drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilePickerKind {
+    Script,
+    VoiceWav,
+    VideoMp4,
+    CandidateMp4,
+    KeyframePng,
+    PlanMarkdown,
+    ProjectFolder,
+    EpisodeFolder,
+}
+
+/// Editable text field target for native IME / text input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextInputTarget {
+    ActiveLineText,
+    RepairInstruction,
+    ShotTitle,
+    ShotPrompt,
+    LineSpeaker,
+    CharacterName,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    SelectTab(usize),
+    ToggleDiagnostics,
+    SelectSegment(usize),
+    SelectShot(usize),
+    SelectLine(usize),
+    SelectSheet(usize),
+    SelectCharacter(usize),
+    SelectViewAngle(usize),
+    ToggleSheetLock,
+    EditSheetFork,
+    EditLineTextDemo,
+    TouchLineAudio,
+    ToggleLineShotAssignment(usize),
+    NudgeShotLineOffset(usize, i32),
+    ScrubFrame(u32),
+    TogglePlay,
+    StepFrame(i32),
+    MarkHere,
+    NudgeDefectStart(i32),
+    NudgeDefectEnd(i32),
+    DragDefectStart(u32),
+    DragDefectEnd(u32),
+    LoadAnchorCandidates,
+    ToggleAnchorOverlay,
+    PickBeforeAnchor(u32),
+    PickAfterAnchor(u32),
+    SetRepairBranch(bool),
+    ImportCandidateFromFile(usize),
+    SelectCompareTake(usize),
+    ScrollCandidates(i32),
+    LoopSeamBefore,
+    LoopSeamAfter,
+    StopLoop,
+    AcknowledgeSeamWarning,
+    AdoptCandidate,
+    ApproveSelectedTake,
+    ExportChapter,
+    ExportDraftPreview,
+    QueueComfyUiDryRun,
+    SetShotTier(usize, u8),
+    CycleShotTier(usize),
+    RunBatchPhase(u8),
+    GenerateSheetMock(usize),
+    GenerateVoiceMock(usize),
+    GenerateBgmMock,
+    RunAudioPrefilter,
+    ToggleAudioOutput,
+    GenerateKeyframeMock,
+    GenerateShotVideoMock,
+    PromoteShotVideo,
+    GenerateRepairCandidateMock,
+    OpenFilePicker(FilePickerKind),
+    CloseFilePicker,
+    PickBrowserFile(usize),
+    LaunchExternalFilePicker,
+    FocusTextInput(TextInputTarget),
+    BlurTextInput,
+    CommitText(String),
+    SetImePreedit(Option<String>),
+    BackspaceText,
+    QueueRepair(usize),
+    CancelRepair(usize, usize),
+    Undo,
+    Redo,
+    CancelActive,
+    SaveTimeline,
+    RefreshCluster,
+    CancelJob(usize),
+    RetryJob(usize),
+    AcceptCue(usize),
+    ToggleTheme,
+    CycleLanguage,
+    NewBlankProject,
+    OpenProjectFolder,
+    ImportMarkdownPlan,
+    ImportEpisodeFolder,
+    OpenRecentProject(usize),
+    AddShot,
+    DeleteShot(usize),
+    MoveShotUp(usize),
+    MoveShotDown(usize),
+    AdjustShotDuration(i32),
+    AddLine,
+    DeleteLine(usize),
+    AddCharacter,
+    ScrollShotList(i32),
+    ScrollLineList(i32),
+    ScrollPicker(i32),
+    BrowsePickerDir(usize),
+    BrowsePickerParent,
+    BrowsePickerHome,
+    BrowsePickerWorkspace,
+    ConfirmPickerFolder,
+    NextWorkflowStep,
+    OpenDemoMode,
+    Quit,
+    ForceQuit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub rect: Rect,
+    pub action: Action,
+}
+
+/// Interactive horizontal timeline scrub region mapping pointer X to a frame index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrubZone {
+    pub rect: Rect,
+    pub inner_x0: f32,
+    pub inner_x1: f32,
+    pub total_frames: u32,
+}
+
+#[derive(Default)]
+pub struct Controls {
+    pub hits: Vec<Hit>,
+    pub scrub_zones: Vec<ScrubZone>,
+    labels: HashMap<(String, bool, u16), (Buffer, f32)>,
+    wrapped: HashMap<(String, bool, u16, u16), (Buffer, usize, f32)>,
+    pub scale: f32,
+    pub font_px: f32,
+    /// Number of unique `cosmic-text` shaping runs performed since startup.
+    pub shapes: u64,
+}
+
+impl Controls {
+    pub fn begin(&mut self, scale: f32, font_px: f32) {
+        self.hits.clear();
+        self.scrub_zones.clear();
+        let fp = if font_px <= 0.0 { FONT_PX } else { font_px };
+        let sc = if scale <= 0.0 { 1.0 } else { scale };
+        let metrics_changed =
+            (self.scale - sc).abs() > f32::EPSILON || (self.font_px - fp).abs() > f32::EPSILON;
+        if metrics_changed || self.labels.len() > 800 {
+            self.labels.clear();
+        }
+        if metrics_changed || self.wrapped.len() > 800 {
+            self.wrapped.clear();
+        }
+        self.scale = sc;
+        self.font_px = fp;
+    }
+
+    fn shape_wrapped_cached(
+        &mut self,
+        fs: &mut FontSystem,
+        text: &str,
+        bold: bool,
+        size_pct: u16,
+        max_w: f32,
+    ) -> &mut (Buffer, usize, f32) {
+        let clamped_w = max_w.max(24.0);
+        let w_key = clamped_w.round().clamp(24.0, u16::MAX as f32) as u16;
+        let key = (text.to_string(), bold, size_pct, w_key);
+        let fp = if self.font_px <= 0.0 {
+            FONT_PX
+        } else {
+            self.font_px
+        };
+        let sc = (if self.scale <= 0.0 { 1.0 } else { self.scale }) * (size_pct as f32 / 100.0);
+        let lh = (fp + 4.0) * sc;
+        let shapes = &mut self.shapes;
+        self.wrapped.entry(key).or_insert_with(|| {
+            let mut b = Buffer::new(fs, Metrics::new(fp * sc, lh));
+            b.set_wrap(Wrap::WordOrGlyph);
+            b.set_size(Some(clamped_w), None);
+            let attrs = Attrs::new()
+                .family(Family::SansSerif)
+                .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
+            b.set_text(text, &attrs, Shaping::Advanced, None);
+            b.shape_until_scroll(fs, false);
+            let lines = b.layout_runs().count().max(1);
+            let total_h = (lines as f32) * lh;
+            *shapes += 1;
+            (b, lines, total_h)
+        })
+    }
+
+    /// Measure wrapped `(line_count, height_px)` for `text` inside `max_w` using `cosmic-text`.
+    pub fn measure_wrapped(
+        &mut self,
+        fs: &mut FontSystem,
+        text: &str,
+        bold: bool,
+        size_pct: u16,
+        max_w: f32,
+    ) -> (usize, f32) {
+        let entry = self.shape_wrapped_cached(fs, text, bold, size_pct, max_w);
+        (entry.1, entry.2)
+    }
+
+    /// Draw multi-line word/glyph-wrapped text clipped to `[x, x + max_w)` and `y < max_y`.
+    /// Returns the total vertical height consumed (or `0.0` if skipped because `y >= max_y`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrapped(
+        &mut self,
+        fs: &mut FontSystem,
+        swash: &mut SwashCache,
+        buf: &mut [u32],
+        width: usize,
+        height: usize,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        max_y: f32,
+        text: &str,
+        bold: bool,
+        size_pct: u16,
+        ink: Color,
+    ) -> f32 {
+        if y >= max_y || max_w <= 8.0 {
+            return 0.0;
+        }
+        let entry = self.shape_wrapped_cached(fs, text, bold, size_pct, max_w);
+        let consumed_h = entry.2;
+        blit_clipped(
+            &mut entry.0,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            x as i32,
+            y as i32,
+            (x + max_w).round() as i32,
+            max_y.round() as i32,
+            ink,
+        );
+        consumed_h
+    }
+
+    fn shape_cached(
+        &mut self,
+        fs: &mut FontSystem,
+        text: &str,
+        bold: bool,
+        size_pct: u16,
+    ) -> &mut (Buffer, f32) {
+        let key = (text.to_string(), bold, size_pct);
+        let fp = if self.font_px <= 0.0 {
+            FONT_PX
+        } else {
+            self.font_px
+        };
+        let sc = (if self.scale <= 0.0 { 1.0 } else { self.scale }) * (size_pct as f32 / 100.0);
+        let lh = fp + 4.0;
+        let shapes = &mut self.shapes;
+        self.labels.entry(key).or_insert_with(|| {
+            let mut b = Buffer::new(fs, Metrics::new(fp * sc, lh * sc));
+            b.set_wrap(Wrap::None);
+            b.set_size(Some(4000.0), Some(lh * sc * 1.4));
+            let attrs = Attrs::new()
+                .family(Family::SansSerif)
+                .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
+            b.set_text(text, &attrs, Shaping::Advanced, None);
+            b.shape_until_scroll(fs, true);
+            let width = b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+            *shapes += 1;
+            (b, width)
+        })
+    }
+
+    pub fn width(&mut self, fs: &mut FontSystem, text: &str) -> f32 {
+        self.shape_cached(fs, text, false, 100).1
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        fs: &mut FontSystem,
+        swash: &mut SwashCache,
+        buf: &mut [u32],
+        width: usize,
+        height: usize,
+        x: f32,
+        y: f32,
+        clip_x: i32,
+        text: &str,
+        ink: Color,
+    ) -> f32 {
+        let entry = self.shape_cached(fs, text, false, 100);
+        let w = entry.1;
+        blit(
+            &mut entry.0,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            x as i32,
+            y as i32,
+            clip_x,
+            ink,
+        );
+        w
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_styled(
+        &mut self,
+        fs: &mut FontSystem,
+        swash: &mut SwashCache,
+        buf: &mut [u32],
+        width: usize,
+        height: usize,
+        x: f32,
+        y: f32,
+        clip_x: i32,
+        text: &str,
+        bold: bool,
+        size_pct: u16,
+        ink: Color,
+    ) -> f32 {
+        let entry = self.shape_cached(fs, text, bold, size_pct);
+        let w = entry.1;
+        blit(
+            &mut entry.0,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            x as i32,
+            y as i32,
+            clip_x,
+            ink,
+        );
+        w
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn button(
+        &mut self,
+        fs: &mut FontSystem,
+        swash: &mut SwashCache,
+        buf: &mut [u32],
+        width: usize,
+        height: usize,
+        r: Rect,
+        label: &str,
+        fill_color: u32,
+        ink: Color,
+        action: Action,
+    ) {
+        let x = r[0] as i32;
+        let y = r[1] as i32;
+        let w = (r[2] - r[0]) as i32;
+        let h = (r[3] - r[1]) as i32;
+        rect(buf, width, height, x, y, w, h, fill_color);
+        rect_border(buf, width, height, x, y, w, h, 1, BORDER);
+        let tw = self.width(fs, label);
+        let pad_x = ((r[2] - r[0] - tw).max(0.0) * 0.5).max(4.0);
+        let pad_y = ((r[3] - r[1] - (self.font_px + 4.0) * self.scale).max(0.0) * 0.5).max(2.0);
+        self.text(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            r[0] + pad_x,
+            r[1] + pad_y,
+            (r[2] - 2.0) as i32,
+            label,
+            ink,
+        );
+        self.hits.push(Hit { rect: r, action });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tab_button(
+        &mut self,
+        fs: &mut FontSystem,
+        swash: &mut SwashCache,
+        buf: &mut [u32],
+        width: usize,
+        height: usize,
+        r: Rect,
+        label: &str,
+        active: bool,
+        active_fill: u32,
+        idle_fill: u32,
+        accent_bar: u32,
+        ink: Color,
+        action: Action,
+    ) {
+        let fill_color = if active { active_fill } else { idle_fill };
+        self.button(fs, swash, buf, width, height, r, label, fill_color, ink, action);
+        if active {
+            rect(
+                buf,
+                width,
+                height,
+                r[0] as i32,
+                (r[3] - 3.0) as i32,
+                (r[2] - r[0]) as i32,
+                3,
+                accent_bar,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pill(
+        &mut self,
+        fs: &mut FontSystem,
+        swash: &mut SwashCache,
+        buf: &mut [u32],
+        width: usize,
+        height: usize,
+        x: f32,
+        y: f32,
+        label: &str,
+        fill_color: u32,
+        ink: Color,
+    ) -> f32 {
+        let tw = self.shape_cached(fs, label, true, 85).1;
+        let pw = (tw + 14.0).ceil();
+        let ph = 20.0;
+        rect(buf, width, height, x as i32, y as i32, pw as i32, ph as i32, fill_color);
+        self.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            x + 7.0,
+            y + 2.0,
+            (x + pw - 2.0) as i32,
+            label,
+            true,
+            85,
+            ink,
+        );
+        pw
+    }
+
+    pub fn target(&mut self, r: Rect, action: Action) {
+        self.hits.push(Hit { rect: r, action });
+    }
+
+    /// Register a horizontal timeline scrub region resolving clicks to `Action::ScrubFrame(frame)`.
+    pub fn scrub_zone(&mut self, rect: Rect, inner_x0: f32, inner_x1: f32, total_frames: u32) {
+        self.scrub_zones.push(ScrubZone {
+            rect,
+            inner_x0,
+            inner_x1,
+            total_frames,
+        });
+    }
+
+    /// Map pointer X coordinate to a frame index using the topmost registered scrub zone.
+    pub fn frame_at_x(&self, x: f32) -> Option<u32> {
+        let z = self.scrub_zones.last()?;
+        let span = (z.inner_x1 - z.inner_x0).max(1.0);
+        let frac = ((x - z.inner_x0) / span).clamp(0.0, 1.0);
+        let max_frame = z.total_frames.saturating_sub(1);
+        Some((frac * max_frame as f32).round() as u32)
+    }
+
+    /// Resolve click at `(x, y)`; explicit controls drawn last (topmost) win, then scrub zones.
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<Action> {
+        if let Some(hit) = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| x >= h.rect[0] && x < h.rect[2] && y >= h.rect[1] && y < h.rect[3])
+        {
+            return Some(hit.action.clone());
+        }
+        self.scrub_zones
+            .iter()
+            .rev()
+            .find(|z| x >= z.rect[0] && x < z.rect[2] && y >= z.rect[1] && y < z.rect[3])
+            .map(|z| {
+                let span = (z.inner_x1 - z.inner_x0).max(1.0);
+                let frac = ((x - z.inner_x0) / span).clamp(0.0, 1.0);
+                let max_frame = z.total_frames.saturating_sub(1);
+                let frame = (frac * max_frame as f32).round() as u32;
+                Action::ScrubFrame(frame)
+            })
+    }
+}
+
+pub fn fill(buf: &mut [u32], width: usize, height: usize, r: Rect, color: u32) {
+    rect(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        (r[2] - r[0]) as i32,
+        (r[3] - r[1]) as i32,
+        color,
+    );
+}
+
+/// Wrap `text` into display lines of at most `max_cols` columns (2 for wide CJK/Hangul, 1 for ASCII).
+pub fn wrap_cols(text: &str, max_cols: usize) -> Vec<String> {
+    let cap = max_cols.max(8);
+    let col_w = |c: char| if wide(c) { 2 } else { 1 };
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_cols = 0usize;
+    let mut last_space: Option<usize> = None;
+
+    for ch in text.chars() {
+        let w = col_w(ch);
+        if cur_cols + w > cap && !cur.is_empty() {
+            if ch == ' ' {
+                out.push(std::mem::take(&mut cur));
+                cur_cols = 0;
+                last_space = None;
+                continue;
+            }
+            if let Some(sp) = last_space.take() {
+                let tail = cur[sp + 1..].to_string();
+                cur.truncate(sp);
+                out.push(std::mem::take(&mut cur));
+                cur_cols = tail.chars().map(col_w).sum();
+                cur = tail;
+            } else {
+                out.push(std::mem::take(&mut cur));
+                cur_cols = 0;
+            }
+        }
+        if ch == ' ' && !cur.is_empty() {
+            last_space = Some(cur.len());
+        }
+        cur.push(ch);
+        cur_cols += w;
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}

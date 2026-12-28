@@ -1,0 +1,17 @@
+/target/
+/private/
+/start_agent.sh
+*.mp4
+*.mkv
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.blend
+*.blend1
+.DS_Store

@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "components/memguard",
+    "components/gui-primitives",
+    "components/model",
+    "components/grid",
+    "components/text",
+    "components/audio",
+    "components/block",
+    "components/splice",
+    "components/job",
+    "components/check",
+    "src/vcue-core",
+    "src/vcue-gui",
+    "src/vcue",
+    "tools/xtask",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = "z"
+debug = false
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.cosmic-text]
+opt-level = 2
+[profile.dev.package.vcue-gui-primitives]
+opt-level = 2
+
+[profile.gate]
+inherits = "dev"
+opt-level = 0
+debug = "line-tables-only"
+incremental = true
+codegen-units = 16
+[profile.gate.package."*"]
+opt-level = 2
+debug = false

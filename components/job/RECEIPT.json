@@ -1,0 +1,98 @@
+{
+  "component": "vcue-job",
+  "content_hash": "24674fbad0de5588fcec3e2e7fd9515a2edc62b4d8edc242e15b92c0da88a809",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 3.8,
+    "wall_s": 0.3
+  },
+  "inputs": {
+    "dependencies": [
+      {
+        "name": "vcue-model",
+        "surface_hash": "46d8d71ba288f1f669702e5ebac3e2ebc5293b4e651fd2e0a262a85bf595b151"
+      }
+    ],
+    "files": [
+      [
+        "Cargo.toml",
+        "b70a985a523e762ad4a38c791f13bb3813c21ca79218f8b639b993a3cbb0790e"
+      ],
+      [
+        "SPEC.md",
+        "ba5dd07ba0731aa02a689661f585f4b877c91dda3d4379c325c2644142ad9d31"
+      ],
+      [
+        "src/cluster.rs",
+        "860c98c689e176ff105315ca1ddf8868b0cc7e9e23f4f56cd3ae9322451ba1a7"
+      ],
+      [
+        "src/crypto.rs",
+        "1ec1cea03afe49ca67fb020808347548be60b9c0a7ce2a4f85cb457efd59e12b"
+      ],
+      [
+        "src/http.rs",
+        "a2e228462612db7da4a4ec40cb31b56eae74f95337a51f76f8478f28f889e7c6"
+      ],
+      [
+        "src/lib.rs",
+        "b4dad063971f07d3d3e1890831efc356dfa0bc80b7a9cad237e0428d94409745"
+      ],
+      [
+        "src/media.rs",
+        "2a295d6ec180f3c628e01ccb227bf0158ee7f0adec2b7d47cb7f830ea1c8a3a4"
+      ],
+      [
+        "src/model_dispatch.rs",
+        "6804b531b2b29bd972876ed08a9df86d83f0cb9036f78d3017b72712bbdb8209"
+      ],
+      [
+        "src/models.rs",
+        "30ce845f5773606e4d1af6dd62e31ab8d7c9a43347189e983be08460437a3bc1"
+      ],
+      [
+        "src/queue.rs",
+        "23f4eff353b9ebd425dece73539b85c1eb378a8aa28e2ac2dffd02d0bbfc77ad"
+      ],
+      [
+        "src/store.rs",
+        "f1dcf94b2ee9d096e3d9e9b57f022c6a4925b80281acb5447fd5a83b5e910d87"
+      ],
+      [
+        "src/task.rs",
+        "a7f43cf5ce7db57a5705bbb775022e09a4ad9409ca81bd41c2199c5d985487f0"
+      ],
+      [
+        "src/time.rs",
+        "3a079bae65ff06d6d472e1abbec1514dcf5754153ad7fe93fcac3711268f8002"
+      ],
+      [
+        "tests/contract.rs",
+        "9ff262df96fa5262d48655d4787b671f622c771abd1a0cd9d75c2e03b8389dc8"
+      ],
+      [
+        "tests/e2e_cluster_queue.rs",
+        "831cd8a9262ae9c8c44cfc3bc0cbe2a2b992a4ff09f28ba5b0776f3f59126108"
+      ],
+      [
+        "tests/tiers_and_models.rs",
+        "ed2e418c2d7f3680ccc7b8a93b4a881b2395725d61a1d17402ae67474401049c"
+      ]
+    ],
+    "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 1,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 13
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "e515661043a5af2250a05f877330c010295a69b2513c31094017d2b04d0e3fbc",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

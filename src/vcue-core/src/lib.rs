@@ -1,0 +1,58 @@
+//! Layer-2 VCUE orchestrator and unified CLI command registry.
+
+mod cmd_helpers;
+pub mod commands;
+mod director_schema;
+pub mod import_director;
+pub mod registry;
+mod v4_cli;
+mod v4_cli_pipeline;
+mod v4_crud;
+pub mod v4_export;
+pub mod v4_import;
+pub mod v4_pipeline;
+pub mod v4_pipeline_audio;
+mod v4_pipeline_backends;
+mod v4_pipeline_stages;
+mod v4_pipeline_video;
+pub mod v4_plan_import;
+mod v4_plan_sections;
+mod v4_plan_text;
+pub mod v4_repair;
+mod v4_repair_detached;
+pub mod v4_sample;
+pub mod v4_workflow;
+
+pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
+pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
+pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use v4_import::{import_director_to_v4, ImportV4Report};
+pub use v4_pipeline::{
+    prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,
+    BgmPrefilterEntry, ExternalPluginStatus, LinePrefilterEntry, PhaseRunReport, StageItemOutcome,
+    StageRunReport, StageRunRequest, TierPromoteReport,
+};
+pub use v4_pipeline_audio::{run_chapter_prefilter, ChapterPrefilterReport};
+pub use v4_plan_import::{
+    create_project_from_markdown_plan, import_markdown_plan_into_project,
+    parse_markdown_chapter_plan, ParsedChapterPlan, ParsedCharacter, ParsedLine, ParsedShot,
+    PlanImportSummary,
+};
+pub use v4_sample::{create_gen09_sample_project, SampleProjectReport};
+pub use v4_workflow::{
+    acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4,
+    add_character_sheet_to_project, add_line_to_project, add_shot_to_project,
+    adjust_shot_duration, adopt_repair_candidate, allocate_next_candidate_take_id,
+    allocate_next_repair_id, approve_selected_take, assign_line_to_shot, backup_corrupt_history,
+    create_blank_v4_project, create_repair_and_splice_candidate,
+    create_repair_and_splice_candidate_with_cancel, delete_line_from_project,
+    delete_shot_from_project, export_v4_chapter, export_v4_chapter_with_cancel,
+    export_v4_chapter_with_mode, export_v4_chapter_with_options, line_assigned_shot_id,
+    line_audio_duration_frames, load_v4_workspace, load_v4_workspace_recovering_history,
+    mark_seam_reviewed, merge_detached_splice_result, move_shot_in_project,
+    next_free_line_offset_frames, plan_repair_id_for_upsert, redo_v4, run_repair_splice_detached,
+    save_v4_workspace, save_v4_workspace_pair, set_shot_line_offset, unassign_line_from_shot,
+    undo_v4, update_line_text_safely, upsert_or_fork_repair, validate_chapter_line_timings,
+    validate_repair_keyframe_on_disk, CandidateBuildReport, ChapterExportReport,
+    DetachedSpliceResult, ExportMode, LineTimingViolation, V4ExportReport,
+};

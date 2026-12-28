@@ -1,0 +1,26 @@
+[package]
+name = "vcue-gui"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Native hand-drawn desktop workbench for VCUE using winit, softbuffer, cosmic-text, and vcue-gui-primitives (no WebView/Tauri/TS)."
+
+[lib]
+name = "vcue_gui"
+path = "src/lib.rs"
+
+[dependencies]
+cosmic-text = "=0.19.0"
+png = "0.18"
+serde_json = "1"
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+vcue-audio = { path = "../../components/audio" }
+vcue-check = { path = "../../components/check" }
+vcue-core = { path = "../vcue-core" }
+vcue-gui-primitives = { path = "../../components/gui-primitives" }
+vcue-job = { path = "../../components/job" }
+vcue-memguard = { path = "../../components/memguard" }
+vcue-model = { path = "../../components/model" }
+vcue-splice = { path = "../../components/splice" }
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }

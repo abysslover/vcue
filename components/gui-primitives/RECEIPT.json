@@ -1,0 +1,77 @@
+{
+  "component": "vcue-gui-primitives",
+  "content_hash": "9abe03e7e9e1ea9aebf6dd1db1b1f1fc1dfdedadfdd0b20f6e1464e00b7ce1fd",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 14.3,
+    "wall_s": 0.34
+  },
+  "inputs": {
+    "dependencies": [],
+    "files": [
+      [
+        "Cargo.toml",
+        "b6df5b3121bb4c259b1d2f38157ff19fc17577ca82cbaca2b09f8058f88fbd79"
+      ],
+      [
+        "SPEC.md",
+        "daada031662151a9091cb695ac544986a3dc1cb6dbfadea8556f0b5d8af4562e"
+      ],
+      [
+        "src/controls.rs",
+        "b1c371ca6fed08cb4fce792333276ae17a8cc0f13572c55c5fb8fc119aa3325d"
+      ],
+      [
+        "src/i18n.rs",
+        "3b821ac6a9855bf5fc9b48ac95f009101267452ef460eb8a1b5ce04ca2d5ae4d"
+      ],
+      [
+        "src/lib.rs",
+        "1dc79b67759eff8674f905e51acae99e05553887e2e2bf166e0e291eba1262a5"
+      ],
+      [
+        "src/meters.rs",
+        "61a1df0fc59a6e3c1b1bb279c7c925f3e52fcdcd6a52011886ea6e261cce5ced"
+      ],
+      [
+        "src/pixels.rs",
+        "5687d5fc8694b2b1639039a6a20fdbe7a3717cacfe5ae995de3b1a3d7d4e487f"
+      ],
+      [
+        "src/prefs.rs",
+        "5a1b97e1d8f402bdc34de05751800e92b39fde518867b5fd7e1d2d1f5d5bff5f"
+      ],
+      [
+        "src/theme.rs",
+        "5dc35f467034c630a66e33fb62930714466234502605d35b08ad5104b416cea5"
+      ],
+      [
+        "src/timeline_paint.rs",
+        "0a612dd8ab462072fa474188f520213efe9a995d65f3d46a88459455a15f0442"
+      ],
+      [
+        "tests/contract.rs",
+        "18b05a8629931e08bbeed6e2459b36a8d27dd70d0ab09cf30230dd267f52dd19"
+      ],
+      [
+        "tests/i18n_contract.rs",
+        "a432edd166f6bf8c707296fc779ec358c2a2ed95b3b795862a33c22cdba5a305"
+      ]
+    ],
+    "lock": "3579c5a8c693bb78bb5bb2fdabf592495264daaf22854b3faf6fae05ccf14b28",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 0,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 15
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "e185778099c4d4b84c96b80f4bbcae67825ecc8efc4a50eed4c9069e1c1d933c",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

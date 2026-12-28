@@ -1,0 +1,21 @@
+[package]
+name = "vcue-grid"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Latent cadence grid snapping (17k+5 H3, 4k+1 Wan), +9 head-trim planning, Audio-First timestamp mapping, and timeline ripple synchronization"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+vcue-model = { path = "../model" }
+
+[package.metadata.vcue]
+purpose = "Pure frame-grid arithmetic for H3 (17k+5) and Wan (4k+1) latent cadences, +9 head-trim render sizing, Audio-First millisecond-to-frame mapping, and micro-segment ripple sync."
+spec = "SPEC.md"
+layer = 0
+depends = ["vcue-model"]
+external = []
+budget = { mib = 100, seconds = 15 }

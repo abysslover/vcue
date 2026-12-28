@@ -1,0 +1,66 @@
+{
+  "component": "vcue-block",
+  "content_hash": "5aa25c6e37c156dedfc3d33045dc67caa2e2e84bfcfb8ef804797451f6e4127f",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 3.4,
+    "wall_s": 0.16
+  },
+  "inputs": {
+    "dependencies": [
+      {
+        "name": "vcue-model",
+        "surface_hash": "46d8d71ba288f1f669702e5ebac3e2ebc5293b4e651fd2e0a262a85bf595b151"
+      }
+    ],
+    "files": [
+      [
+        "Cargo.toml",
+        "cfd89bbd1177dff514fe8c02a47fab937bafadf49df79ee25a33045029b42b05"
+      ],
+      [
+        "SPEC.md",
+        "02663a4e00b3b2388d11ef0f03b839fa6dc101b1decea179f8de547676e501cc"
+      ],
+      [
+        "src/blender_mcp.rs",
+        "7282f35ad046e4bc4ad9293dc78b6d42af182f459d0dc4055eb0c7084742f4b4"
+      ],
+      [
+        "src/cpu_fallback.rs",
+        "64d4afd9ccf2932a0d3991772f4446741358c55925f70604adb0a2810b388b5c"
+      ],
+      [
+        "src/lib.rs",
+        "dab196471a9e8c792a324297a55938f4c277159581c3538e8784b669f9457830"
+      ],
+      [
+        "src/router.rs",
+        "8296acced80a98e6e7ceaad5affd501d2ce968ab1ddaf145ba696c404422aa8f"
+      ],
+      [
+        "tests/contract.rs",
+        "a1b3529e7c34d98da635660b85efeab8285ab33b917f7d399d9666d781999037"
+      ],
+      [
+        "tests/e2e_blender_mcp.rs",
+        "d33d2f7ed202f0f352ac3fa0ad6653ec3f59ba6026a90e373d46ee2af4ed7c15"
+      ]
+    ],
+    "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 1,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 6
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "1a942f3b4b4f8fe873fd3b464f3d7267269c9f5572acc01ed239bcbdbadf7ec6",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

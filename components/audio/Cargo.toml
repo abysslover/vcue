@@ -1,0 +1,20 @@
+[package]
+name = "vcue-audio"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "WAV PCM16/float32 IO, BS.1770 LUFS/F0/tail analysis, VAD+ForcedAligner Silence Lip-Gating, BGM sidechaincompress ducking plan, and external audio worker JSON contracts"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+vcue-model = { path = "../model" }
+
+[package.metadata.vcue]
+purpose = "Pure-Rust audio IO, loudness/F0/reverb analysis, God-vs-narrator separation, VAD + ForcedAligner Silence Lip-Gating (0.0 clamp + 100-150 ms cosine fade), BGM sidechaincompress ducking plan, and Qwen3-TTS/Supertonic/ACE-Step 1.5 worker JSON contracts."
+spec = "SPEC.md"
+layer = 0
+depends = ["vcue-model"]
+budget = { mib = 100, seconds = 15 }

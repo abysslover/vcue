@@ -1,0 +1,180 @@
+//! Unified VCUE CLI command registry (shared by CLI, daemon/agent, and native GUI).
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandSpec {
+    pub id: String,
+    pub summary: String,
+    pub usage: String,
+    pub layer_deps: Vec<String>,
+}
+
+fn spec(id: &str, summary: &str, usage: &str, deps: &[&str]) -> CommandSpec {
+    CommandSpec {
+        id: id.to_string(),
+        summary: summary.to_string(),
+        usage: usage.to_string(),
+        layer_deps: deps.iter().map(|d| d.to_string()).collect(),
+    }
+}
+
+pub fn all_commands() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "status",
+            "Show chapter timeline progress, live <=100 MiB memguard RSS, and open review count",
+            "vcue status [--root <dir>] [--json]",
+            &["vcue-memguard", "vcue-model"],
+        ),
+        spec(
+            "assets",
+            "Inspect or validate Canon Asset Bible (4-view sheets, age stages, voices, chapter BGM)",
+            "vcue assets [--root <dir>] [--json] [--dry-run]",
+            &["vcue-model"],
+        ),
+        spec(
+            "timeline",
+            "Inspect, plan Audio-First micro-segments (17k+5 H3 / 4k+1 Wan), or run ripple sync",
+            "vcue timeline [--root <dir>] [--ripple] [--audio-ms <ms>] [--grid h3|wan] [--demo] [--json]",
+            &["vcue-model", "vcue-grid"],
+        ),
+        spec(
+            "audio",
+            "Analyze real WAV audio_silence_floor metrics, VAD silence gating, and BGM ducking",
+            "vcue audio [--root <dir>] [--wav <path>|--input <path>|--self-test] [--json]",
+            &["vcue-audio", "vcue-model"],
+        ),
+        spec(
+            "block",
+            "Route camera bone angles to 4-view sheets (0/-90/+90/180), CPU checks, and Blender MCP guard",
+            "vcue block [--yaw <deg>] [--cam-x <m>] [--cam-z <m>] [--json]",
+            &["vcue-block", "vcue-model"],
+        ),
+        spec(
+            "splice",
+            "Plan Genesis One-Take Frame-Anchored Repair and BT.709 PNG ledger ffmpeg pipe commands",
+            "vcue splice [--root <dir>] [--segment <id>] [--defect-start <abs_f> --defect-end <abs_f> | --local-start <f> --local-end <f>] [--demo] [--json]",
+            &["vcue-splice", "vcue-grid", "vcue-model"],
+        ),
+        spec(
+            "job",
+            "Inspect compute-env cluster GPU slots (enforcing Reserved Local LLM GPU guard) and job queue",
+            "vcue job [--root <dir>] [--workload general|audio|video] [--demo] [--json]",
+            &["vcue-job", "vcue-model"],
+        ),
+        spec(
+            "check",
+            "Run 2-axis/3-band contract checks across all 6 assembly failures and rank/fold review queue",
+            "vcue check [--root <dir>] [--json]",
+            &["vcue-check", "vcue-text", "vcue-audio", "vcue-splice"],
+        ),
+        spec(
+            "doctor",
+            "Verify <=100 MiB memguard budget, GPU 7 safety, Era 1 text lint, and workspace hygiene",
+            "vcue doctor [--root <dir>] [--json]",
+            &["vcue-memguard", "vcue-text", "vcue-job", "vcue-block"],
+        ),
+        spec(
+            "import-director",
+            "Import read-only 03_director episode into vcue_assets.json, vcue_timeline.json, and vcue_cluster.json",
+            "vcue import-director --source <03_director_dir> --episode <id> --out <target_dir> [--json]",
+            &["vcue-model", "vcue-grid", "vcue-block"],
+        ),
+        spec(
+            "init-sample",
+            "Generate CPU-only Genesis Ch09 v0.0.4 sample project with real MP4/WAV and candidate bridges",
+            "vcue init-sample --out <dir> [--json]",
+            &["vcue-model", "vcue-audio", "vcue-splice"],
+        ),
+        spec(
+            "v4-export",
+            "Export v0.0.4 chapter selected takes and mixed voice/BGM audio into BT.709 MP4",
+            "vcue v4-export --root <dir> --out <mp4> [--mode final|draft] [--overwrite] [--json]",
+            &["vcue-model", "vcue-audio", "vcue-splice"],
+        ),
+        spec(
+            "v4-status",
+            "Inspect v0.0.4 chapter shots, selected takes, stale impact, unapproved shots, and undo depth",
+            "vcue v4-status --root <dir> [--json]",
+            &["vcue-model"],
+        ),
+        spec(
+            "import-v4",
+            "Import 03_director episode directly into vcue.project/v4 with 3-tier classification and model catalog",
+            "vcue import-v4 --director-root <dir> --episode <id> --out <dir> [--json] [--dry-run]",
+            &["vcue-model", "vcue-job", "vcue-grid"],
+        ),
+        spec(
+            "import-plan",
+            "Import a structured Markdown chapter plan (.md) into a vcue.project/v4 workspace",
+            "vcue import-plan --plan <path.md> --out <dir> [--json] [--dry-run]",
+            &["vcue-model", "vcue-job"],
+        ),
+        spec(
+            "models-status",
+            "Inspect vcue_models.json pluggable model catalog (7 stages x 3 tiers) and GPU lock status",
+            "vcue models-status [--root <dir>] [--json] [--dry-run]",
+            &["vcue-job", "vcue-model"],
+        ),
+        spec(
+            "tier-plan",
+            "Audit chapter 3-tier shot status and plan phased Draft/Standard/Highlight/Repair batches",
+            "vcue tier-plan [--root <dir>] [--json] [--dry-run]",
+            &["vcue-model", "vcue-job"],
+        ),
+        spec(
+            "tier-set",
+            "Promote or change a shot's target quality tier (draft|standard|highlight) with undo history",
+            "vcue tier-set --shot <id> --tier draft|standard|highlight [--root <dir>] [--json] [--dry-run]",
+            &["vcue-model"],
+        ),
+        spec(
+            "run-stage",
+            "Run a single pre-GPU pipeline stage (tts|bgm|sheet|keyframe|video|repair|prefilter) on mock|drop|comfyui",
+            "vcue run-stage --stage tts|bgm|sheet|keyframe|video|repair|prefilter [--tier draft|standard|highlight] [--shot <id>] [--backend mock|drop|comfyui] [--root <dir>] [--json] [--dry-run]",
+            &["vcue-model", "vcue-job", "vcue-audio", "vcue-splice"],
+        ),
+        spec(
+            "batch-phase",
+            "Execute a phased production batch (draft|standard|highlight|repair) across chapter shots",
+            "vcue batch-phase --phase draft|standard|highlight|repair [--backend mock|drop|comfyui] [--limit <n>] [--shot <id>] [--root <dir>] [--json] [--dry-run]",
+            &["vcue-model", "vcue-job", "vcue-audio", "vcue-splice"],
+        ),
+        spec(
+            "prefilter",
+            "Run CPU DSP audio pre-filter screening across voice lines and BGM plus external plugin status",
+            "vcue prefilter [--shot <id>] [--root <dir>] [--json] [--dry-run]",
+            &["vcue-audio", "vcue-model", "vcue-job"],
+        ),
+        spec(
+            "commands",
+            "List all registered VCUE commands with usage and component dependencies",
+            "vcue commands [--json]",
+            &[],
+        ),
+    ]
+}
+
+pub fn find_command(id: &str) -> Option<CommandSpec> {
+    all_commands().into_iter().find(|c| c.id == id)
+}
+
+pub fn format_help_text() -> String {
+    let cmds = all_commands();
+    let mut out = format!(
+        "vcue {} - 100% Rust AI Video Production Workbench ({} commands)\n",
+        env!("CARGO_PKG_VERSION"),
+        cmds.len()
+    );
+    out.push_str("Usage:\n");
+    out.push_str("  vcue                                   Launch native desktop workbench GUI\n");
+    out.push_str("  vcue --render-frame <path.png> [--tab 0..4]  Render offscreen GUI frame PNG + RSS\n");
+    out.push_str("  vcue <command> [options]               Run headless CLI command\n\n");
+    out.push_str("Global flags: --json  --dry-run  --root <dir>  --version  --help\n\n");
+    out.push_str("Commands:\n");
+    for c in &cmds {
+        out.push_str(&format!("  {:<12} {}\n", c.id, c.summary));
+    }
+    out
+}

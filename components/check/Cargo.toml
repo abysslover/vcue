@@ -1,0 +1,23 @@
+[package]
+name = "vcue-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Two-axis three-band contract verdict engine covering all 6 VCUE assembly failures, severity ranking, and must_review non-folding"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+vcue-model = { path = "../model" }
+vcue-text = { path = "../text" }
+vcue-audio = { path = "../audio" }
+vcue-splice = { path = "../splice" }
+
+[package.metadata.vcue]
+purpose = "Two-axis three-band contract verdict engine covering all 6 VCUE assembly failures (4-view gaze/pose, silence lip-gating 0% chatter, micro-segment ripple integrity, seam PSNR >= 38 dB, ROI crop pixel-lock, canon/Era 1 lint) with severity ranking and must_review non-folding."
+spec = "SPEC.md"
+layer = 1
+depends = ["vcue-model", "vcue-text", "vcue-audio", "vcue-splice"]
+budget = { mib = 100, seconds = 15 }

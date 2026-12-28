@@ -1,0 +1,24 @@
+[package]
+name = "vcue-text"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Genesis v3 / KRV / WEB canon text validator, explicit footnote stripping, 3-rule tts_text validator, and Era 1 lint"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+vcue-model = { path = "../model" }
+
+[package.metadata.vcue]
+purpose = "Pure Genesis v3 / KRV / WEB canon alignment validator, explicit footnotes.json stripper, 3-rule tts_text validator (comma/spacing/pronounce), and Era 1 vocabulary + positive-only prompt linter."
+spec = "SPEC.md"
+layer = 0
+depends = ["vcue-model"]
+external = ["serde", "serde_json", "thiserror"]
+budget = { mib = 100, seconds = 15 }

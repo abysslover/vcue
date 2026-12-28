@@ -1,0 +1,45 @@
+{
+  "component": "vcue-memguard",
+  "content_hash": "f25c8f0e33d20a1d70d108bd943c283c300f9550abdc989499e5e9aabfff87f8",
+  "cost": {
+    "budget": {
+      "mib": 100,
+      "seconds": 15
+    },
+    "peak_mib": 0.0,
+    "wall_s": 0.03
+  },
+  "inputs": {
+    "dependencies": [],
+    "files": [
+      [
+        "Cargo.toml",
+        "54de0f371766f054bdbc3d2cd4de73e8c9ce1fa4cecac9d92e34a6047dc0a066"
+      ],
+      [
+        "SPEC.md",
+        "4ed686ad13bdd2dc9286e144228cd39c134c76f026c72a2378387809070c28a3"
+      ],
+      [
+        "src/lib.rs",
+        "3f6c771c72583005486836e55817ab9302df7f63e6575f3d99b0e4c14ee539a0"
+      ],
+      [
+        "tests/contract.rs",
+        "aae99f83109deabd95f0861313eafdfb6c60ebc25b32bfd3246dc895d8c5e82d"
+      ]
+    ],
+    "lock": "",
+    "toolchain": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "layer": 0,
+  "result": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 5
+  },
+  "schema": "vcue.receipt/v1",
+  "surface_hash": "6e8834a8df1eb241e49f362efab71ec1a9ad43b57049cd17451910382175a8b8",
+  "tool": "vcue-xtask 0.0.1",
+  "version": "0.0.1"
+}

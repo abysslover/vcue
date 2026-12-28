@@ -1,0 +1,20 @@
+[package]
+name = "vcue-job"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Compute-env multi-node GPU dispatcher, crash-safe UUIDv5 atomic job queue, pure-std ComfyUI HTTP/1.1 client, and agent task folder bridge"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+vcue-model = { path = "../model" }
+
+[package.metadata.vcue]
+purpose = "Multi-node GPU dispatcher (local_a6000, gpu1, reserved-llm GPU 0 audio / GPUs 1-6 video / GPU 7 Reserved Local LLM strictly refused, plus VCUE_RESERVED_GPUS), crash-safe per-job atomic JSON queue with UUIDv5 pre-assignment, pure-std HTTP/1.1 ComfyUI client with output verification, and atomic agent task folder bridge."
+spec = "SPEC.md"
+layer = 1
+depends = ["vcue-model"]
+budget = { mib = 100, seconds = 15 }
