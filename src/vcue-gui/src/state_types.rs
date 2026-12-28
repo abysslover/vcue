@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use vcue_block::SpatialEvalReport;
 use vcue_core::BlenderDiscoveryInfo;
+use vcue_model::RemarkEntry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkbenchTab {
@@ -158,4 +159,32 @@ pub struct ExportSummary {
     pub voice_count: usize,
     pub bgm_count: usize,
     pub verified_ok: bool,
+}
+
+/// UI helper state for V-BGM3 candidate player & chapter voice+BGM strip preview.
+#[derive(Clone, Debug, Default)]
+pub struct BgmUiState {
+    pub candidate_scroll: usize,
+    pub is_chapter_mix: bool,
+    pub preview_label: String,
+    pub chapter_mix_cache_gen: Option<u64>,
+    pub chapter_mix_path: Option<PathBuf>,
+}
+
+/// UI state for V8 Always-Visible Remarks dock bar and history/reply drawer.
+#[derive(Clone, Debug, Default)]
+pub struct RemarksUiState {
+    pub input_text: String,
+    pub show_drawer: bool,
+    pub scroll: usize,
+    pub items: Vec<RemarkEntry>,
+}
+
+impl RemarksUiState {
+    pub fn reset_for_workspace(&mut self) {
+        self.input_text.clear();
+        self.show_drawer = false;
+        self.scroll = 0;
+        self.items.clear();
+    }
 }

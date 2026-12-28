@@ -8,6 +8,7 @@ pub mod v4_blocking;
 pub mod v4_history;
 pub mod v4_impact;
 mod v4_impact_check;
+pub mod v4_remarks;
 pub mod v4_tiers;
 
 pub use assets::*;
@@ -26,6 +27,10 @@ pub use v4::{
 pub use v4_blocking::*;
 pub use v4_history::*;
 pub use v4_impact::*;
+pub use v4_remarks::{
+    RemarkContext, RemarkEntry, RemarkStatus, RemarksStore, REMARKS_V1_FILENAME,
+    SCHEMA_REMARKS_V1,
+};
 pub use v4_tiers::*;
 
 pub const SCHEMA_ASSETS: &str = "vcue.assets/v1";

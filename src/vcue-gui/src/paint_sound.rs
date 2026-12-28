@@ -4,12 +4,13 @@
 //! BGM timeline strip with explicit silence gaps, and primary `Next: Video ->` stepper.
 
 use crate::paint::paint_panel;
+use crate::paint_sound_bgm::paint_bgm_studio_panel;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use std::collections::{BTreeMap, BTreeSet};
 use vcue_gui_primitives::{
     controls::{Action, Controls, FilePickerKind, Rect, TextInputTarget},
-    pixels::{color_from_argb, hline, rect, rect_border, vline},
+    pixels::{color_from_argb, hline, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_FAIL, STATUS_LOCKED, STATUS_LOOK, STATUS_PASS,
     SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
@@ -25,9 +26,11 @@ pub(crate) fn paint_sound_tab(
     height: usize,
     bounds: Rect,
 ) {
-    let gap = 12.0;
+    let gap = 10.0;
     let total_h = bounds[3] - bounds[1];
-    let top_h = (total_h * 0.58).clamp(250.0, 460.0);
+    let has_cands = !state.project.chapter.bgm_candidates.is_empty();
+    let top_ratio = if has_cands { 0.44 } else { 0.56 };
+    let top_h = (total_h * top_ratio).clamp(200.0, 420.0);
     let top: Rect = [bounds[0], bounds[1], bounds[2], bounds[1] + top_h];
     let bottom: Rect = [bounds[0], top[3] + gap, bounds[2], bounds[3]];
 
@@ -35,7 +38,7 @@ pub(crate) fn paint_sound_tab(
     paint_panel(buf, width, height, bottom);
 
     paint_dialogue_lines(state, controls, fs, swash, buf, width, height, top);
-    paint_bgm_timeline_strip(state, controls, fs, swash, buf, width, height, bottom);
+    paint_bgm_studio_panel(state, controls, fs, swash, buf, width, height, bottom);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -530,174 +533,5 @@ fn paint_real_wav_bars(
             let bh = (peak * max_half).round().max(1.0) as i32;
             rect(buf, width, height, px, mid_y - bh, 1, bh * 2, STATUS_PASS);
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_bgm_timeline_strip(
-    state: &WorkbenchState,
-    controls: &mut Controls,
-    fs: &mut FontSystem,
-    swash: &mut SwashCache,
-    buf: &mut [u32],
-    width: usize,
-    height: usize,
-    bounds: Rect,
-) {
-    let i18n = &state.i18n;
-    let x = bounds[0] + 14.0;
-    let w = (bounds[2] - bounds[0] - 28.0).max(160.0);
-
-    let bgm_passed = state
-        .bgm_prefilter_cache
-        .values()
-        .filter(|r| r.passed)
-        .count();
-    let bgm_title = if state.bgm_prefilter_cache.is_empty() {
-        i18n.t("audio.bgm_timeline").to_string()
-    } else {
-        let p_s = bgm_passed.to_string();
-        let t_s = state.bgm_prefilter_cache.len().to_string();
-        i18n.tf("audio.bgm_timeline_pf", &[("passed", &p_s), ("total", &t_s)])
-    };
-    let bgm_title = if state.project.chapter.bgm_candidates.is_empty() {
-        bgm_title
-    } else {
-        let sel_lbl = state
-            .project
-            .chapter
-            .selected_bgm_candidate()
-            .map(|c| c.label.as_str())
-            .unwrap_or("none");
-        format!(
-            "{bgm_title} | BGM Candidates: {} (Selected: {sel_lbl})",
-            state.project.chapter.bgm_candidates.len()
-        )
-    };
-    controls.text_styled(
-        fs, swash, buf, width, height, x, bounds[1] + 10.0,
-        (bounds[2] - 180.0) as i32, &bgm_title, true, 96, color_from_argb(TEXT_PRIMARY),
-    );
-    controls.button(
-        fs, swash, buf, width, height,
-        [bounds[2] - 170.0, bounds[1] + 8.0, bounds[2] - 14.0, bounds[1] + 32.0],
-        i18n.t("audio.generate_bgm_mock"),
-        ACCENT_BLUE, color_from_argb(TEXT_PRIMARY), Action::GenerateBgmMock,
-    );
-
-    let spans = state.project.computed_shot_spans();
-    let total_frames = state.project.total_frames().max(1);
-    let strip_top = bounds[1] + 40.0;
-    let shot_bar_h = 32.0;
-    let bgm_bar_y = strip_top + shot_bar_h + 8.0;
-    let bgm_bar_h = 52.0;
-
-    if spans.is_empty() {
-        controls.text_styled(
-            fs, swash, buf, width, height, x, strip_top, (bounds[2] - 14.0) as i32,
-            i18n.t("audio.bgm_no_shots"), false, 88, color_from_argb(TEXT_MUTED),
-        );
-        return;
-    }
-
-    rect(buf, width, height, x as i32, strip_top as i32, w as i32, shot_bar_h as i32, 0xFF12_161E);
-    rect_border(buf, width, height, x as i32, strip_top as i32, w as i32, shot_bar_h as i32, 1, BORDER);
-
-    let total_f = total_frames as f32;
-    for span in &spans {
-        let sx = x + (span.start_frame as f32 / total_f) * w;
-        let sw = ((span.duration_frames as f32 / total_f) * w).max(20.0);
-        let title = state
-            .project
-            .shot(&span.shot_id)
-            .map(|s| s.title.as_str())
-            .unwrap_or(&span.shot_id);
-        vline(buf, width, height, sx as i32, strip_top as i32, shot_bar_h as i32, BORDER);
-        controls.text_styled(
-            fs, swash, buf, width, height, sx + 6.0, strip_top + 7.0,
-            (sx + sw - 4.0) as i32, title, false, 80, color_from_argb(TEXT_PRIMARY),
-        );
-    }
-
-    rect(buf, width, height, x as i32, bgm_bar_y as i32, w as i32, bgm_bar_h as i32, 0xFF11_151C);
-    let mut hx = x as i32 + 6;
-    while hx < (x + w) as i32 - 4 {
-        vline(buf, width, height, hx, bgm_bar_y as i32 + 2, bgm_bar_h as i32 - 4, 0xFF1B_2230);
-        hx += 10;
-    }
-    rect_border(buf, width, height, x as i32, bgm_bar_y as i32, w as i32, bgm_bar_h as i32, 1, BORDER);
-
-    let mut resolved: Vec<(u32, u32, &vcue_model::BgmRegion)> = state
-        .project
-        .chapter
-        .bgm_regions
-        .iter()
-        .filter_map(|r| state.project.resolve_bgm_region_frames(r).map(|(s, e)| (s, e, r)))
-        .collect();
-    resolved.sort_by_key(|(s, _, _)| *s);
-
-    for &(sf, ef, region) in &resolved {
-        let bx = x + (sf as f32 / total_f) * w;
-        let bw = (((ef.saturating_sub(sf)) as f32 / total_f) * w).max(32.0);
-        rect(buf, width, height, bx as i32, bgm_bar_y as i32 + 3, bw as i32, bgm_bar_h as i32 - 6, 0xFF1D_3557);
-        rect_border(buf, width, height, bx as i32, bgm_bar_y as i32 + 3, bw as i32, bgm_bar_h as i32 - 6, 1, ACCENT_BLUE);
-        let label = format!("BGM {} | {:.1}dB (duck {:.1}dB)", region.id, region.gain_db, region.duck_db);
-        controls.text_styled(
-            fs, swash, buf, width, height, bx + 6.0, bgm_bar_y + 7.0,
-            (bx + bw - 4.0) as i32, &label, true, 80, color_from_argb(TEXT_PRIMARY),
-        );
-        let fi = region.fade_in_ms.to_string();
-        let fo = region.fade_out_ms.to_string();
-        let fade_txt = i18n.tf("audio.bgm_fade", &[("fin", &fi), ("fout", &fo)]);
-        controls.text_styled(
-            fs, swash, buf, width, height, bx + 6.0, bgm_bar_y + 27.0,
-            (bx + bw - 4.0) as i32, &fade_txt, false, 76, color_from_argb(TEXT_MUTED),
-        );
-    }
-
-    let mut cursor = 0u32;
-    let mut silence_gaps: Vec<(u32, u32)> = Vec::new();
-    for &(sf, ef, _) in &resolved {
-        if sf > cursor + 4 {
-            silence_gaps.push((cursor, sf));
-        }
-        cursor = cursor.max(ef);
-    }
-    if cursor + 4 < total_frames {
-        silence_gaps.push((cursor, total_frames));
-    }
-    for (gs, ge) in &silence_gaps {
-        let gx = x + (*gs as f32 / total_f) * w;
-        let gw = (((ge - gs) as f32 / total_f) * w).max(40.0);
-        rect_border(buf, width, height, gx as i32, bgm_bar_y as i32 + 3, gw as i32, bgm_bar_h as i32 - 6, 1, ACCENT_AMBER);
-        controls.text_styled(
-            fs, swash, buf, width, height, gx + 6.0, bgm_bar_y + 17.0,
-            (gx + gw - 4.0) as i32, i18n.t("audio.bgm_silence_gap"),
-            true, 80, color_from_argb(ACCENT_AMBER),
-        );
-    }
-
-    let meter_y = bgm_bar_y + bgm_bar_h + 12.0;
-    if meter_y + 36.0 <= bounds[3] - 4.0 {
-        let duck_total = state
-            .project
-            .chapter
-            .bgm_regions
-            .first()
-            .map(|r| r.gain_db + r.duck_db)
-            .unwrap_or(-10.5);
-        let db_s = format!("{duck_total:.1}");
-        let gaps_s = silence_gaps.len().to_string();
-        let summary = i18n.tf("audio.bgm_db_summary", &[("db", &db_s), ("gaps", &gaps_s)]);
-        controls.text_styled(
-            fs, swash, buf, width, height, x, meter_y, (bounds[2] - 14.0) as i32,
-            &summary, true, 84, color_from_argb(TEXT_PRIMARY),
-        );
-        let bar_y = meter_y + 22.0;
-        let bar_w = (w * 0.55).min(460.0);
-        rect(buf, width, height, x as i32, bar_y as i32, bar_w as i32, 10, 0xFF1C_2430);
-        rect(buf, width, height, x as i32, bar_y as i32, (bar_w * 0.88) as i32, 4, STATUS_PASS);
-        let bgm_ratio = ((30.0 + duck_total) / 30.0).clamp(0.15, 0.8);
-        rect(buf, width, height, x as i32, bar_y as i32 + 5, (bar_w * bgm_ratio) as i32, 5, ACCENT_BLUE);
     }
 }

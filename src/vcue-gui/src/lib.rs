@@ -15,8 +15,10 @@ mod paint_chapter;
 mod paint_chapter_detail;
 mod paint_diag;
 mod paint_export;
+mod paint_remarks;
 mod paint_sheets;
 mod paint_sound;
+mod paint_sound_bgm;
 mod paint_video;
 mod paint_video_anchors;
 mod paint_video_controls;
@@ -27,12 +29,14 @@ mod paint_welcome;
 pub mod state;
 mod state_types;
 mod v4_actions;
+mod v4_bgm_actions;
 mod v4_blocking_actions;
 mod v4_demo;
 mod v4_first_frame_actions;
 mod v4_import_ui;
 mod v4_media_actions;
 mod v4_project_actions;
+mod v4_remarks_actions;
 mod v4_repair_actions;
 pub mod v4_review_actions;
 mod v4_text_input;
@@ -42,8 +46,10 @@ mod workspace;
 
 pub use bg_worker::BgJobKind;
 pub use paint::render_to_buffer;
+pub use paint_welcome::format_recent_project_label;
 pub use state::{
-    ClusterJobView, ExportSummary, LineAudioPreview, SeamLoopMode, WorkbenchState, WorkbenchTab,
+    BgmUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState, SeamLoopMode,
+    WorkbenchState, WorkbenchTab,
 };
 pub use v4_review_actions::ReviewPlayerState;
 pub use window::run_native_window;

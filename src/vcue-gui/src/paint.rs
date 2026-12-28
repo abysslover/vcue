@@ -6,6 +6,7 @@ use crate::paint_blocking::paint_blocking_tab;
 use crate::paint_chapter::paint_chapter_tab;
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_export::paint_export_tab;
+use crate::paint_remarks::{paint_remarks_bar, paint_remarks_drawer_overlay, REMARKS_BAR_HEIGHT};
 use crate::paint_sheets::paint_sheets_tab;
 use crate::paint_sound::paint_sound_tab;
 use crate::paint_video::paint_video_tab;
@@ -38,8 +39,14 @@ pub fn render_to_buffer(
     let footer_h = 34;
     paint_header(state, controls, fs, swash, buf, width, height, header_h);
 
+    let show_remarks_bar = state.project_loaded && !state.missing_project;
+    let remarks_bar_y0 = (height.saturating_sub(footer_h)) as f32 - REMARKS_BAR_HEIGHT - 4.0;
     let mut content_top = (header_h + 12) as f32;
-    let content_bottom = (height.saturating_sub(footer_h + 10)) as f32;
+    let content_bottom = if show_remarks_bar {
+        remarks_bar_y0 - 6.0
+    } else {
+        (height.saturating_sub(footer_h + 10)) as f32
+    };
     let content_left = 14.0;
     let content_right = (width.saturating_sub(14)) as f32;
 
@@ -86,6 +93,36 @@ pub fn render_to_buffer(
             WorkbenchTab::Export => {
                 paint_export_tab(state, controls, fs, swash, buf, width, height, content_rect)
             }
+        }
+    }
+
+    if show_remarks_bar {
+        paint_remarks_bar(
+            state,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [
+                content_left,
+                remarks_bar_y0,
+                content_right,
+                remarks_bar_y0 + REMARKS_BAR_HEIGHT,
+            ],
+        );
+        if state.remarks.show_drawer {
+            paint_remarks_drawer_overlay(
+                state,
+                controls,
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                remarks_bar_y0,
+            );
         }
     }
 

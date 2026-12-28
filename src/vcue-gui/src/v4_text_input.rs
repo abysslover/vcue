@@ -191,6 +191,9 @@ impl WorkbenchState {
             TextInputTarget::ReviewJumpInput => {
                 "Enter global frame, shot:frame, or pasted ref (Enter to jump, Esc to cancel)"
             }
+            TextInputTarget::RemarkInput => {
+                "Type a remark for the agent (Enter to send, Esc to cancel)"
+            }
         };
         self.status_line = label.to_string();
     }
@@ -203,7 +206,10 @@ impl WorkbenchState {
             self.action_save_blender_bin_path();
             return;
         }
-        if was == Some(TextInputTarget::ReviewJumpInput) {
+        if matches!(
+            was,
+            Some(TextInputTarget::ReviewJumpInput | TextInputTarget::RemarkInput)
+        ) {
             return;
         }
         if was.is_some() && !self.is_demo && self.project_loaded && self.dirty {
@@ -300,6 +306,9 @@ impl WorkbenchState {
             TextInputTarget::ReviewJumpInput => {
                 self.review.review_jump_input.push_str(&text);
             }
+            TextInputTarget::RemarkInput => {
+                self.remarks.input_text.push_str(&text);
+            }
         }
     }
 
@@ -395,6 +404,9 @@ impl WorkbenchState {
             }
             TextInputTarget::ReviewJumpInput => {
                 self.review.review_jump_input.pop();
+            }
+            TextInputTarget::RemarkInput => {
+                self.remarks.input_text.pop();
             }
         }
     }

@@ -4,13 +4,125 @@
 use crate::paint::paint_panel;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect},
     pixels::{color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED,
     TEXT_PRIMARY,
 };
+use vcue_model::PROJECT_V4_FILENAME;
+
+static RECENT_LABEL_CACHE: OnceLock<Mutex<HashMap<String, (u64, String)>>> = OnceLock::new();
+
+fn read_chapter_title_lightweight(dir: &Path) -> Option<String> {
+    let proj_path = dir.join(PROJECT_V4_FILENAME);
+    let meta = fs::metadata(&proj_path).ok()?;
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = proj_path.to_string_lossy().to_string();
+    let cache = RECENT_LABEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_mtime, cached_title)) = guard.get(&key) {
+            if *cached_mtime == mtime {
+                return if cached_title.is_empty() {
+                    None
+                } else {
+                    Some(cached_title.clone())
+                };
+            }
+        }
+    }
+    let raw = fs::read_to_string(&proj_path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let title = val
+        .get("chapter")
+        .and_then(|c| c.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let clean = title.trim().replace('\u{00B7}', " ");
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, (mtime, clean.clone()));
+    }
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn truncate_display_title(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = chars[..max_chars.saturating_sub(3)].iter().collect();
+        out.push_str("...");
+        out
+    }
+}
+
+/// Format a recent project directory into a crisp readable label whose chapter title and
+/// trailing folder components are always visible instead of clipping on a long shared prefix.
+pub fn format_recent_project_label(path_str: &str) -> String {
+    let path = Path::new(path_str);
+    let folder_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path_str);
+    let parent_name = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty());
+    let grandparent_name = path
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty());
+
+    let title = read_chapter_title_lightweight(path)
+        .unwrap_or_else(|| folder_name.to_string());
+    let short_title = truncate_display_title(&title, 34);
+
+    if title == folder_name {
+        match (grandparent_name, parent_name) {
+            (Some(gp), Some(p)) => {
+                let gp_s = truncate_display_title(gp, 20);
+                let p_s = truncate_display_title(p, 28);
+                format!("{short_title}  (.../{gp_s}/{p_s})")
+            }
+            (None, Some(p)) => format!("{short_title}  (.../{})", truncate_display_title(p, 32)),
+            _ => short_title,
+        }
+    } else {
+        match parent_name {
+            Some(p) => {
+                let p_s = truncate_display_title(p, 24);
+                let f_s = truncate_display_title(folder_name, 26);
+                format!("{short_title}  (.../{p_s}/{f_s})")
+            }
+            None => format!("{short_title}  ({})", truncate_display_title(folder_name, 30)),
+        }
+    }
+}
 
 fn last_plan_hint(state: &WorkbenchState) -> Option<String> {
     let raw = state.prefs.last_plan_path.as_deref()?.trim();
@@ -281,6 +393,7 @@ pub(crate) fn paint_welcome_screen(
             if ry + 28.0 > recent_rect[3] - 8.0 {
                 break;
             }
+            let label = format_recent_project_label(path_str);
             controls.button(
                 fs,
                 swash,
@@ -288,7 +401,7 @@ pub(crate) fn paint_welcome_screen(
                 width,
                 height,
                 [recent_rect[0] + 12.0, ry, recent_rect[2] - 12.0, ry + 26.0],
-                path_str,
+                &label,
                 SURFACE_ALT,
                 color_from_argb(TEXT_PRIMARY),
                 Action::OpenRecentProject(idx),

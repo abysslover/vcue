@@ -11,6 +11,7 @@ use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
     cmd_run_stage, cmd_tier_plan, cmd_tier_set,
 };
+use crate::v4_remarks_ops::cmd_remarks;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -124,6 +125,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "run-stage" => cmd_run_stage(&root, args, opts),
         "batch-phase" => cmd_batch_phase(&root, args, opts),
         "prefilter" => cmd_prefilter(&root, args, opts),
+        "remarks" => cmd_remarks(&root, args, opts),
         _ => CommandOutcome::err(cmd_id, 2, opts.dry_run, "unhandled command"),
     }
 }

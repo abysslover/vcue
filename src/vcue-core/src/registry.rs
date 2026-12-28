@@ -154,6 +154,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-audio", "vcue-model", "vcue-job"],
         ),
         spec(
+            "remarks",
+            "List, add, or reply to workspace director remarks with auto-captured context in vcue_remarks.json",
+            "vcue remarks --root <dir> [--since <seq|id|ts>] [--open-only] | --add <text> [--tab <t>] [--shot <id>] [--frame <n>] [--global-frame <n>] [--bgm-id <id>] [--bgm-sec <f>] | --reply <id> --text <reply> [--status done|open|wont_fix] [--json]",
+            &["vcue-model"],
+        ),
+        spec(
             "commands",
             "List all registered VCUE commands with usage and component dependencies",
             "vcue commands [--json]",

@@ -9,6 +9,7 @@ mod api_edit_audio;
 pub mod api_keyframe;
 pub mod api_media_repair;
 pub mod api_project;
+pub mod api_remarks;
 mod api_repair;
 pub mod http;
 pub mod server;

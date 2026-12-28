@@ -132,7 +132,7 @@ impl ApplicationHandler for VcueApp {
                 w.request_redraw();
             }
         }
-        if self.state.playing {
+        if self.state.playing || self.state.bgm_preview_playing {
             let now = Instant::now();
             let frame_dur = self.frame_duration();
             let elapsed = now.saturating_duration_since(self.last_tick);
@@ -265,7 +265,9 @@ impl ApplicationHandler for VcueApp {
                 };
                 if dy.abs() > 0.01 {
                     let step = if dy > 0.0 { -1 } else { 1 };
-                    let act = if self.state.file_picker.is_some() {
+                    let act = if self.state.remarks.show_drawer {
+                        Some(Action::ScrollRemarks(step))
+                    } else if self.state.file_picker.is_some() {
                         Some(Action::ScrollPicker(step * 3))
                     } else if self.state.active_tab == WorkbenchTab::Chapter {
                         Some(Action::ScrollShotList(step))
@@ -330,12 +332,12 @@ impl ApplicationHandler for VcueApp {
                     {
                         self.state.apply_action(Action::BlurTextInput);
                     }
-                    let was_playing = self.state.playing;
+                    let was_playing = self.state.playing || self.state.bgm_preview_playing;
                     if self.state.apply_action(action) {
                         event_loop.exit();
                         return;
                     }
-                    if !was_playing && self.state.playing {
+                    if !was_playing && (self.state.playing || self.state.bgm_preview_playing) {
                         self.last_tick = Instant::now();
                     }
                     if let Some(w) = &self.window {
@@ -355,6 +357,16 @@ impl ApplicationHandler for VcueApp {
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
                         self.state.apply_action(Action::ApplyReviewJump);
+                        self.state.apply_action(Action::BlurTextInput);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
+                    if self.state.focused_text_input == Some(TextInputTarget::RemarkInput)
+                        && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
+                    {
+                        self.state.apply_action(Action::SubmitRemark);
                         self.state.apply_action(Action::BlurTextInput);
                         if let Some(w) = &self.window {
                             w.request_redraw();

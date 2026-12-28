@@ -242,6 +242,7 @@ impl WorkbenchState {
             let restored = self.history.playhead_frame;
             self.sync_shot_context(Some(restored));
             self.refresh_selected_sheet_views();
+            self.reset_bgm_and_remarks_for_workspace();
         } else if missing_project {
             self.auto_saved_note = self.i18n.t("status.no_project_note").to_string();
             self.status_line = self.i18n.t("status.welcome_ready").to_string();

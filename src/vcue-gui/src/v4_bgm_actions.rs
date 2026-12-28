@@ -1,0 +1,462 @@
+//! V-BGM3 Native GUI actions: interactive BGM candidate player (`SelectMainBgmCandidate`,
+//! `TogglePlayBgmCandidate`, `SeekBgmCandidate`) and colored `bgm_regions` chapter strip
+//! click-to-play (`PlayChapterAudioAt`) mixing voices + BGM regions + God-speech mute windows.
+
+use crate::state::WorkbenchState;
+use crate::workspace::{prepare_shot_audio_preview_wav, resolve_workspace_path};
+use std::fs;
+use std::path::PathBuf;
+use vcue_audio::sync::{build_chapter_audio_mix_wav, BgmMixSpan, VoiceMixSpan};
+use vcue_audio::wav::read_wav_header;
+use vcue_audio::ChapterAudioPlayer;
+use vcue_core::{
+    compute_god_bgm_mute_windows, resolve_bgm_regions_to_mix_spans, select_chapter_bgm_candidate,
+    DEFAULT_CHAPTER_BGM_DUCK_DB, DEFAULT_CHAPTER_BGM_GAIN_DB,
+};
+use vcue_gui_primitives::controls::Action;
+
+/// Format seconds cleanly as `mm:ss`.
+pub fn format_mm_ss(sec: f64) -> String {
+    let clamped = if sec.is_finite() && sec > 0.0 {
+        sec.floor() as u64
+    } else {
+        0
+    };
+    let mins = clamped / 60;
+    let rem = clamped % 60;
+    format!("{mins:02}:{rem:02}")
+}
+
+impl WorkbenchState {
+    pub fn use_null_audio_backend(&mut self) {
+        self.audio_player.stop();
+        self.audio_player = ChapterAudioPlayer::new_null(self.project.chapter.fps.max(1));
+        self.audio_player.set_muted(self.audio_muted);
+        self.bgm_preview_playing = false;
+        self.refresh_shot_audio_player();
+    }
+
+    pub(crate) fn refresh_shot_audio_player(&mut self) {
+        self.audio_player.stop();
+        self.bgm_preview_playing = false;
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        let Some(shot_id) = self.current_shot().map(|s| s.id.clone()) else {
+            return;
+        };
+        if let Some(wav_path) =
+            prepare_shot_audio_preview_wav(&self.workspace_dir, &self.project, &shot_id)
+        {
+            let _ = self.audio_player.load_wav(&wav_path);
+            self.audio_player.set_muted(self.audio_muted);
+            self.audio_player.seek_frame(self.playhead_frame);
+        }
+    }
+
+    pub(crate) fn reset_bgm_and_remarks_for_workspace(&mut self) {
+        self.bgm_preview_candidate_id = None;
+        self.bgm_preview_pos_sec = 0.0;
+        self.bgm_preview_dur_sec = 0.0;
+        self.bgm_preview_playing = false;
+        self.bgm_ui = Default::default();
+        self.remarks.reset_for_workspace();
+        self.refresh_remarks_from_disk();
+    }
+
+    /// Dispatch V-BGM3 actions. Returns `true` if handled.
+    pub(crate) fn apply_bgm_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::SelectMainBgmCandidate(idx) => {
+                self.action_select_main_bgm_candidate(idx);
+                true
+            }
+            Action::TogglePlayBgmCandidate(idx) => {
+                self.action_toggle_play_bgm_candidate(idx);
+                true
+            }
+            Action::SeekBgmCandidate(idx, ratio) => {
+                self.action_seek_bgm_candidate(idx, ratio);
+                true
+            }
+            Action::PlayChapterAudioAt(ratio) => {
+                self.action_play_chapter_audio_at(ratio);
+                true
+            }
+            Action::ScrollBgmCandidates(delta) => {
+                let max_sc = self.project.chapter.bgm_candidates.len().saturating_sub(1);
+                self.bgm_ui.candidate_scroll =
+                    (self.bgm_ui.candidate_scroll as isize + delta as isize)
+                        .clamp(0, max_sc as isize) as usize;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Advance BGM preview playhead smoothly without blocking.
+    pub(crate) fn tick_bgm_preview(&mut self, delta_ms: f64) -> bool {
+        if !self.bgm_preview_playing {
+            return false;
+        }
+        let st = self.audio_player.state();
+        if self.audio_player.has_loaded_audio() && st.is_playing {
+            if let Some(ms) = self.audio_player.audio_clock_ms() {
+                let next_sec = (ms / 1000.0).clamp(0.0, self.bgm_preview_dur_sec.max(0.1));
+                let changed = (next_sec - self.bgm_preview_pos_sec).abs() > 0.01;
+                self.bgm_preview_pos_sec = next_sec;
+                if self.bgm_preview_dur_sec > 0.0 && next_sec >= self.bgm_preview_dur_sec - 0.02 {
+                    self.bgm_preview_playing = false;
+                }
+                return changed || !self.bgm_preview_playing;
+            }
+        }
+        if delta_ms > 0.0 {
+            let next = self.bgm_preview_pos_sec + delta_ms / 1000.0;
+            if self.bgm_preview_dur_sec > 0.0 && next >= self.bgm_preview_dur_sec {
+                self.bgm_preview_pos_sec = self.bgm_preview_dur_sec;
+                self.bgm_preview_playing = false;
+            } else {
+                self.bgm_preview_pos_sec = next;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn probe_candidate_duration_sec(&self, idx: usize) -> f64 {
+        let Some(cand) = self.project.chapter.bgm_candidates.get(idx) else {
+            return 1.0;
+        };
+        if !self.is_demo {
+            let abs = resolve_workspace_path(&self.workspace_dir, &cand.audio.path);
+            if let Ok(hdr) = read_wav_header(&abs) {
+                let d = hdr.duration_sec();
+                if d.is_finite() && d > 0.05 {
+                    return d;
+                }
+            }
+        }
+        (cand.duration_sec.max(1)) as f64
+    }
+
+    fn action_select_main_bgm_candidate(&mut self, idx: usize) {
+        let Some(cand) = self.project.chapter.bgm_candidates.get(idx).cloned() else {
+            return;
+        };
+        let res = {
+            let WorkbenchState {
+                ref mut project,
+                ref mut history,
+                ..
+            } = *self;
+            select_chapter_bgm_candidate(project, history, &cand.id)
+        };
+        match res {
+            Ok(()) => {
+                self.note_non_text_mutation();
+                self.bgm_ui.chapter_mix_cache_gen = None;
+                self.dirty = true;
+                let _ = self.persist_workspace();
+                self.refresh_change_impact();
+                self.status_line = self
+                    .i18n
+                    .tf("audio.bgm_main_selected", &[("label", &cand.label)]);
+            }
+            Err(e) => self.status_line = format!("Failed to select BGM candidate: {e}"),
+        }
+    }
+
+    fn action_toggle_play_bgm_candidate(&mut self, idx: usize) {
+        let Some(cand) = self.project.chapter.bgm_candidates.get(idx).cloned() else {
+            return;
+        };
+        let same_active = self.bgm_preview_playing
+            && !self.bgm_ui.is_chapter_mix
+            && self.bgm_preview_candidate_id.as_deref() == Some(cand.id.as_str());
+
+        if same_active {
+            if let Some(ms) = self.audio_player.audio_clock_ms() {
+                self.bgm_preview_pos_sec = (ms / 1000.0).clamp(0.0, self.bgm_preview_dur_sec);
+            }
+            self.audio_player.pause();
+            self.bgm_preview_playing = false;
+            let pos = format_mm_ss(self.bgm_preview_pos_sec);
+            self.status_line = self
+                .i18n
+                .tf("audio.bgm_paused_cand", &[("label", &cand.label), ("pos", &pos)]);
+            return;
+        }
+
+        self.playing = false;
+        self.clear_seam_loop();
+
+        let dur_sec = self.probe_candidate_duration_sec(idx);
+        let resume_same = !self.bgm_ui.is_chapter_mix
+            && self.bgm_preview_candidate_id.as_deref() == Some(cand.id.as_str())
+            && self.bgm_preview_pos_sec > 0.0
+            && self.bgm_preview_pos_sec < (dur_sec - 0.15).max(0.0);
+        let start_sec = if resume_same {
+            self.bgm_preview_pos_sec
+        } else {
+            0.0
+        };
+
+        let fps = self.project.chapter.fps.max(1) as f64;
+        let start_frame = (start_sec * fps).round().max(0.0) as u32;
+
+        if !self.is_demo {
+            let abs = resolve_workspace_path(&self.workspace_dir, &cand.audio.path);
+            if abs.is_file() {
+                if self.audio_player.load_wav(&abs).is_ok() {
+                    self.audio_player.set_muted(self.audio_muted);
+                    let _ = self.audio_player.play_from_frame(start_frame);
+                }
+            }
+        }
+
+        self.bgm_preview_candidate_id = Some(cand.id.clone());
+        self.bgm_preview_dur_sec = dur_sec;
+        self.bgm_preview_pos_sec = start_sec.clamp(0.0, dur_sec);
+        self.bgm_preview_playing = true;
+        self.bgm_ui.is_chapter_mix = false;
+        self.bgm_ui.preview_label = cand.label.clone();
+
+        let pos = format_mm_ss(self.bgm_preview_pos_sec);
+        let dur = format_mm_ss(dur_sec);
+        self.status_line = self.i18n.tf(
+            "audio.bgm_playing_cand",
+            &[("label", &cand.label), ("pos", &pos), ("dur", &dur)],
+        );
+    }
+
+    fn action_seek_bgm_candidate(&mut self, idx: usize, ratio: f32) {
+        let Some(cand) = self.project.chapter.bgm_candidates.get(idx).cloned() else {
+            return;
+        };
+        let frac = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dur_sec = self.probe_candidate_duration_sec(idx);
+        let target_sec = (frac as f64) * dur_sec;
+        let fps = self.project.chapter.fps.max(1) as f64;
+        let target_frame = (target_sec * fps).round().max(0.0) as u32;
+
+        let was_same = !self.bgm_ui.is_chapter_mix
+            && self.bgm_preview_candidate_id.as_deref() == Some(cand.id.as_str());
+        let should_play = self.bgm_preview_playing && was_same;
+
+        self.playing = false;
+        self.clear_seam_loop();
+
+        if !self.is_demo {
+            let abs = resolve_workspace_path(&self.workspace_dir, &cand.audio.path);
+            if abs.is_file() {
+                if !was_same || !self.audio_player.has_loaded_audio() {
+                    if self.audio_player.load_wav(&abs).is_ok() {
+                        self.audio_player.set_muted(self.audio_muted);
+                    }
+                }
+                if should_play {
+                    if self.audio_player.state().is_playing {
+                        self.audio_player.seek_frame(target_frame);
+                    } else {
+                        let _ = self.audio_player.play_from_frame(target_frame);
+                    }
+                } else {
+                    self.audio_player.pause();
+                    self.audio_player.seek_frame(target_frame);
+                }
+            }
+        }
+
+        self.bgm_preview_candidate_id = Some(cand.id.clone());
+        self.bgm_preview_dur_sec = dur_sec;
+        self.bgm_preview_pos_sec = target_sec.clamp(0.0, dur_sec);
+        self.bgm_preview_playing = should_play;
+        self.bgm_ui.is_chapter_mix = false;
+        self.bgm_ui.preview_label = cand.label.clone();
+
+        let pos = format_mm_ss(self.bgm_preview_pos_sec);
+        let dur = format_mm_ss(dur_sec);
+        self.status_line = format!("Seek BGM {}: {pos} / {dur}", cand.label);
+    }
+
+    fn ensure_chapter_audio_preview_mix_wav(&mut self) -> Option<PathBuf> {
+        if self.is_demo || !self.project_loaded {
+            return None;
+        }
+        if self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen) {
+            if let Some(ref p) = self.bgm_ui.chapter_mix_path {
+                if p.is_file() {
+                    return Some(p.clone());
+                }
+            }
+        }
+
+        let spans = self.project.computed_shot_spans();
+        if spans.is_empty() {
+            return None;
+        }
+        let fps = self.project.chapter.fps.max(1);
+        let fps_f = fps as f64;
+        let total_frames = self.project.total_frames().max(1);
+        let total_sec = (total_frames as f64) / fps_f;
+
+        let exported_spans: Vec<(String, u32, u32)> = spans
+            .iter()
+            .map(|s| (s.shot_id.clone(), s.start_frame, s.end_frame))
+            .collect();
+
+        let mut voice_spans = Vec::new();
+        for span in &spans {
+            if let Some(shot) = self.project.shot(&span.shot_id) {
+                for lref in &shot.lines {
+                    if let Some(line) = self.project.line(&lref.line_id) {
+                        if let Some(ref audio) = line.audio {
+                            let abs = resolve_workspace_path(&self.workspace_dir, &audio.path);
+                            if abs.is_file() {
+                                let abs_frame = span.start_frame.saturating_add(lref.offset_frames);
+                                voice_spans.push(VoiceMixSpan {
+                                    audio_path: abs,
+                                    start_sec: (abs_frame as f64) / fps_f,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let god_mutes = compute_god_bgm_mute_windows(&self.project, &exported_spans, fps);
+        let mut bgm_spans: Vec<BgmMixSpan> = if !self.project.chapter.bgm_regions.is_empty() {
+            resolve_bgm_regions_to_mix_spans(
+                &self.workspace_dir,
+                &self.project,
+                &exported_spans,
+                fps,
+                &god_mutes,
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.audio_path.is_file())
+            .collect()
+        } else {
+            Vec::new()
+        };
+
+        if bgm_spans.is_empty() {
+            if let Some(cand) = self.project.chapter.selected_bgm_candidate() {
+                let abs = resolve_workspace_path(&self.workspace_dir, &cand.audio.path);
+                if abs.is_file() {
+                    bgm_spans.push(BgmMixSpan {
+                        audio_path: abs,
+                        start_sec: 0.0,
+                        end_sec: total_sec,
+                        source_in_ms: 0,
+                        source_out_ms: None,
+                        gain_db: DEFAULT_CHAPTER_BGM_GAIN_DB,
+                        duck_db: DEFAULT_CHAPTER_BGM_DUCK_DB,
+                        fade_in_ms: 250,
+                        fade_out_ms: 500,
+                        loop_audio: true,
+                        mute_windows: god_mutes,
+                    });
+                }
+            }
+        }
+
+        if voice_spans.is_empty() && bgm_spans.is_empty() {
+            return None;
+        }
+
+        let out_dir = self.workspace_dir.join("work").join("preview_audio");
+        let _ = fs::create_dir_all(&out_dir);
+        let mix_path = out_dir.join("chapter_bgm_preview_mix.wav");
+        build_chapter_audio_mix_wav(total_sec.max(0.2), 48_000, &voice_spans, &bgm_spans, &mix_path)
+            .ok()?;
+
+        self.bgm_ui.chapter_mix_cache_gen = Some(self.project_mutation_gen);
+        self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
+        Some(mix_path)
+    }
+
+    fn action_play_chapter_audio_at(&mut self, ratio: f32) {
+        let frac = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let fps = self.project.chapter.fps.max(1);
+        let fps_f = fps as f64;
+        let total_frames = self.project.total_frames().max(1);
+        let total_sec = (total_frames as f64) / fps_f;
+        let target_frame = ((frac * (total_frames.saturating_sub(1) as f32)).round() as u32)
+            .min(total_frames.saturating_sub(1));
+        let target_sec = (target_frame as f64) / fps_f;
+
+        let mut active_id: Option<String> = None;
+        let mut active_label = "Chapter Mix".to_string();
+        for region in &self.project.chapter.bgm_regions {
+            if let Some((sf, ef)) = self.project.resolve_bgm_region_frames(region) {
+                if target_frame >= sf && target_frame <= ef {
+                    let id_str = region
+                        .candidate_id
+                        .clone()
+                        .unwrap_or_else(|| region.id.clone());
+                    active_label = region
+                        .candidate_id
+                        .as_deref()
+                        .and_then(|cid| self.project.chapter.bgm_candidate(cid))
+                        .map(|c| format!("{} ({})", region.id, c.label))
+                        .unwrap_or_else(|| region.id.clone());
+                    active_id = Some(id_str);
+                    break;
+                }
+            }
+        }
+        if active_id.is_none() {
+            if let Some(sel) = self.project.chapter.selected_bgm_candidate() {
+                active_id = Some(sel.id.clone());
+                active_label = sel.label.clone();
+            } else {
+                active_id = Some("chapter_mix".to_string());
+            }
+        }
+
+        self.playing = false;
+        self.clear_seam_loop();
+
+        let already_loaded_mix = self.bgm_ui.is_chapter_mix
+            && self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen)
+            && self.audio_player.has_loaded_audio();
+
+        if let Some(mix_path) = self.ensure_chapter_audio_preview_mix_wav() {
+            if !already_loaded_mix {
+                if self.audio_player.load_wav(&mix_path).is_ok() {
+                    self.audio_player.set_muted(self.audio_muted);
+                    let _ = self.audio_player.play_from_frame(target_frame);
+                }
+            } else if self.audio_player.state().is_playing {
+                self.audio_player.seek_frame(target_frame);
+            } else {
+                let _ = self.audio_player.play_from_frame(target_frame);
+            }
+        }
+
+        self.bgm_preview_candidate_id = active_id;
+        self.bgm_preview_pos_sec = target_sec.clamp(0.0, total_sec.max(0.1));
+        self.bgm_preview_dur_sec = total_sec.max(0.1);
+        self.bgm_preview_playing = true;
+        self.bgm_ui.is_chapter_mix = true;
+        self.bgm_ui.preview_label = active_label.clone();
+
+        let pos = format_mm_ss(self.bgm_preview_pos_sec);
+        self.status_line = self.i18n.tf(
+            "audio.bgm_playing_chapter",
+            &[("piece", &active_label), ("pos", &pos)],
+        );
+    }
+}

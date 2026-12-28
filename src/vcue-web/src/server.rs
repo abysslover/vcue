@@ -7,6 +7,7 @@ use crate::api_edit;
 use crate::api_keyframe;
 use crate::api_media_repair;
 use crate::api_project;
+use crate::api_remarks;
 use crate::http::{read_http_request, verify_localhost_security, HttpRequest, HttpResponse};
 use crate::state::WebStudioState;
 use crate::ui_assets;
@@ -215,6 +216,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
 
     // Chapter BGM candidate draft import & selection routes
     if let Some(resp) = api_bgm::try_route(method, req, state) {
+        return resp;
+    }
+
+    // V8 Director remarks list / add / reply routes
+    if let Some(resp) = api_remarks::try_route(method, req, state) {
         return resp;
     }
 

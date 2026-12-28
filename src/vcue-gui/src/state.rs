@@ -4,7 +4,8 @@
 
 use crate::bg_worker::{ActiveBgJob, ProxyPrefetcher};
 pub use crate::state_types::{
-    BlockingUiState, ClusterJobView, ExportSummary, LineAudioPreview, SeamLoopMode, WorkbenchTab,
+    BgmUiState, BlockingUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState,
+    SeamLoopMode, WorkbenchTab,
 };
 use crate::v4_demo::{
     demo_cluster, demo_history, demo_jobs, demo_project, empty_cluster, empty_project,
@@ -14,8 +15,7 @@ use crate::v4_review_actions::ReviewPlayerState;
 use crate::v4_text_input::{init_i18n_and_prefs, should_record_recent_path};
 use crate::workspace::{
     build_line_audio_cache, load_or_init_model_catalog, load_real_jobs, load_sheet_view_thumbnail,
-    prepare_shot_audio_preview_wav, run_bgm_prefilter_cache, run_line_prefilter_cache,
-    scan_candidate_videos,
+    run_bgm_prefilter_cache, run_line_prefilter_cache, scan_candidate_videos,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -118,6 +118,12 @@ pub struct WorkbenchState {
     pub rss_kib: u64,
     pub blocking_ui: BlockingUiState,
     pub review: ReviewPlayerState,
+    pub bgm_preview_candidate_id: Option<String>,
+    pub bgm_preview_pos_sec: f64,
+    pub bgm_preview_dur_sec: f64,
+    pub bgm_preview_playing: bool,
+    pub bgm_ui: BgmUiState,
+    pub remarks: RemarksUiState,
 }
 
 impl Drop for WorkbenchState {
@@ -343,6 +349,12 @@ impl WorkbenchState {
             rss_kib: 0,
             blocking_ui: BlockingUiState::new(None),
             review: ReviewPlayerState::new(),
+            bgm_preview_candidate_id: None,
+            bgm_preview_pos_sec: 0.0,
+            bgm_preview_dur_sec: 0.0,
+            bgm_preview_playing: false,
+            bgm_ui: BgmUiState::default(),
+            remarks: RemarksUiState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
@@ -352,6 +364,7 @@ impl WorkbenchState {
             state.sync_shot_context(Some(restored_frame));
             state.refresh_selected_sheet_views();
             state.refresh_blocking_eval();
+            state.refresh_remarks_from_disk();
         }
         state
     }
@@ -470,6 +483,12 @@ impl WorkbenchState {
             rss_kib: 0,
             blocking_ui: BlockingUiState::new(None),
             review: ReviewPlayerState::new(),
+            bgm_preview_candidate_id: None,
+            bgm_preview_pos_sec: 0.0,
+            bgm_preview_dur_sec: 0.0,
+            bgm_preview_playing: false,
+            bgm_ui: BgmUiState::default(),
+            remarks: RemarksUiState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.sync_shot_context(Some(restored_frame));
@@ -630,13 +649,6 @@ impl WorkbenchState {
         }
     }
 
-    pub fn use_null_audio_backend(&mut self) {
-        self.audio_player.stop();
-        self.audio_player = ChapterAudioPlayer::new_null(self.project.chapter.fps.max(1));
-        self.audio_player.set_muted(self.audio_muted);
-        self.refresh_shot_audio_player();
-    }
-
     pub fn refresh_tier_summary(&mut self) {
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
     }
@@ -659,23 +671,6 @@ impl WorkbenchState {
         self.seam_loop_target = None;
         self.seam_loop_take_id = None;
         self.reset_seam_loop_progress();
-    }
-
-    pub(crate) fn refresh_shot_audio_player(&mut self) {
-        self.audio_player.stop();
-        if self.is_demo || !self.project_loaded {
-            return;
-        }
-        let Some(shot_id) = self.current_shot().map(|s| s.id.clone()) else {
-            return;
-        };
-        if let Some(wav_path) =
-            prepare_shot_audio_preview_wav(&self.workspace_dir, &self.project, &shot_id)
-        {
-            let _ = self.audio_player.load_wav(&wav_path);
-            self.audio_player.set_muted(self.audio_muted);
-            self.audio_player.seek_frame(self.playhead_frame);
-        }
     }
 
     /// Synchronize repair bounds, compare take, playhead, proxy window, and audio player.

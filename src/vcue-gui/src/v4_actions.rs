@@ -79,8 +79,9 @@ impl WorkbenchState {
     pub fn tick_playback(&mut self, delta_ms: f64) -> bool {
         let delta_ms = delta_ms.clamp(0.0, 100.0);
         let bg_changed = self.poll_background_tasks();
+        let bgm_changed = self.tick_bgm_preview(delta_ms);
         if !self.playing || !self.project_loaded {
-            return bg_changed;
+            return bg_changed || bgm_changed;
         }
         if self.seam_loop == SeamLoopMode::None {
             return self.tick_continuous_review(delta_ms, bg_changed);
@@ -466,7 +467,10 @@ impl WorkbenchState {
             Action::ForceQuit => return self.action_quit(true),
             Action::QueueRepair(_) | Action::CancelRepair(_, _) | Action::AcceptCue(_) => {}
             other => {
-                if !self.apply_review_action(other.clone()) {
+                if !self.apply_review_action(other.clone())
+                    && !self.apply_bgm_action(other.clone())
+                    && !self.apply_remarks_action(other.clone())
+                {
                     let _ = self.apply_blocking_action(other);
                 }
             }
@@ -528,10 +532,14 @@ impl WorkbenchState {
             return;
         }
         self.playing = false;
+        self.bgm_preview_playing = false;
         self.audio_player.pause();
         self.clear_seam_loop();
         self.trim_active_proxy_after_seam_loop();
-        if self.file_picker.is_some() {
+        if self.remarks.show_drawer {
+            self.remarks.show_drawer = false;
+            self.status_line = self.i18n.t("status.ready").to_string();
+        } else if self.file_picker.is_some() {
             self.file_picker = None;
             self.status_line = self.i18n.t("status.picker_closed").to_string();
         } else if self.show_anchor_picker {

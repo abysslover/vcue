@@ -37,9 +37,10 @@ pub enum TextInputTarget {
     CharacterName,
     BlenderBinPath,
     ReviewJumpInput,
+    RemarkInput,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     SelectTab(usize),
     ToggleDiagnostics,
@@ -96,6 +97,15 @@ pub enum Action {
     GenerateSheetMock(usize),
     GenerateVoiceMock(usize),
     GenerateBgmMock,
+    SelectMainBgmCandidate(usize),
+    TogglePlayBgmCandidate(usize),
+    SeekBgmCandidate(usize, f32),
+    PlayChapterAudioAt(f32),
+    ScrollBgmCandidates(i32),
+    SubmitRemark,
+    ToggleRemarksDrawer,
+    ScrollRemarks(i32),
+    RefreshRemarks,
     RunAudioPrefilter,
     ToggleAudioOutput,
     GenerateKeyframeMock,
@@ -203,10 +213,27 @@ pub struct StageZone {
     pub max_z: f32,
 }
 
+/// Interactive horizontal ratio scrub bar kind (`0.0..=1.0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RatioZoneKind {
+    BgmCandidateSeek(usize),
+    ChapterBgmStrip,
+}
+
+/// Interactive horizontal scrub region mapping pointer X to a normalized `0.0..=1.0` ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RatioZone {
+    pub rect: Rect,
+    pub inner_x0: f32,
+    pub inner_x1: f32,
+    pub kind: RatioZoneKind,
+}
+
 #[derive(Default)]
 pub struct Controls {
     pub hits: Vec<Hit>,
     pub scrub_zones: Vec<ScrubZone>,
+    pub ratio_zones: Vec<RatioZone>,
     pub stage_zones: Vec<StageZone>,
     labels: HashMap<(String, bool, u16), (Buffer, f32)>,
     wrapped: HashMap<(String, bool, u16, u16), (Buffer, usize, f32)>,
@@ -220,6 +247,7 @@ impl Controls {
     pub fn begin(&mut self, scale: f32, font_px: f32) {
         self.hits.clear();
         self.scrub_zones.clear();
+        self.ratio_zones.clear();
         self.stage_zones.clear();
         let fp = if font_px <= 0.0 { FONT_PX } else { font_px };
         let sc = if scale <= 0.0 { 1.0 } else { scale };
@@ -583,6 +611,16 @@ impl Controls {
         Some((frac * max_frame as f32).round() as u32)
     }
 
+    /// Register a horizontal normalized-ratio scrub region (`0.0..=1.0`).
+    pub fn ratio_zone(&mut self, rect: Rect, inner_x0: f32, inner_x1: f32, kind: RatioZoneKind) {
+        self.ratio_zones.push(RatioZone {
+            rect,
+            inner_x0,
+            inner_x1,
+            kind,
+        });
+    }
+
     /// Register an interactive top-down 3D stage canvas mapping `(px, py)` -> world `(x_m, z_m)`.
     pub fn stage_zone(&mut self, rect: Rect, min_x: f32, max_x: f32, min_z: f32, max_z: f32) {
         self.stage_zones.push(StageZone {
@@ -630,6 +668,22 @@ impl Controls {
                     Action::ScrubGlobalFrame(frame)
                 } else {
                     Action::ScrubFrame(frame)
+                }
+            })
+        {
+            return Some(act);
+        }
+        if let Some(act) = self
+            .ratio_zones
+            .iter()
+            .rev()
+            .find(|z| x >= z.rect[0] && x < z.rect[2] && y >= z.rect[1] && y < z.rect[3])
+            .map(|z| {
+                let span = (z.inner_x1 - z.inner_x0).max(1.0);
+                let frac = ((x - z.inner_x0) / span).clamp(0.0, 1.0);
+                match z.kind {
+                    RatioZoneKind::BgmCandidateSeek(idx) => Action::SeekBgmCandidate(idx, frac),
+                    RatioZoneKind::ChapterBgmStrip => Action::PlayChapterAudioAt(frac),
                 }
             })
         {
