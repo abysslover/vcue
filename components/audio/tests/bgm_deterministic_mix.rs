@@ -124,12 +124,7 @@ fn deterministic_speaker_driven_bgm_mix_god_silence_ducking_loop_and_sha256() {
         fade_in_ms: 200,
         fade_out_ms: 200,
         loop_audio: true,
-        mute_windows: vec![BgmMuteWindow {
-            start_ms: 6_000,
-            end_ms: 10_000,
-            fade_out_ms: 350,
-            fade_in_ms: 500,
-        }],
+        mute_windows: vec![BgmMuteWindow::hard_mute(6_000, 10_000, 350, 500)],
     }];
 
     // 1. Render isolated BGM track to verify exact silence, ducking, fade, and seamless loop
@@ -348,12 +343,7 @@ fn multi_piece_equal_power_crossfade_source_trim_god_silence_and_determinism() {
         },
     ];
 
-    let mute_windows = vec![BgmMuteWindow {
-        start_ms: 9_500,
-        end_ms: 12_000,
-        fade_out_ms: 350,
-        fade_in_ms: 500,
-    }];
+    let mute_windows = vec![BgmMuteWindow::hard_mute(9_500, 12_000, 350, 500)];
 
     // Piece A: [0.0s..5.0s] via omitted duration (end_sec == start_sec -> uses source_out - source_in = 5.0s)
     // Piece B: [3.0s..9.0s] (overlaps Piece A across [3.0s..5.0s] for 2.0s equal-power crossfade!)

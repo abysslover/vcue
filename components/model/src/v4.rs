@@ -2,6 +2,7 @@
 //! and locked sheet versioning.
 
 pub use crate::io::{sha256_bytes, sha256_file};
+pub use crate::v4_bgm::{BgmDip, BgmMixConfig};
 pub use crate::v4_blocking::{ShotBlocking, SpatialSet};
 pub use crate::v4_impact::{ChangeImpactReport, StaleStatus};
 pub use crate::v4_parts::{effective_part_label, effective_shot_part_label, part_label_matches};
@@ -129,6 +130,10 @@ pub struct Chapter {
     pub selected_bgm_candidate_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub script: Vec<ScriptEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bgm_mix: Option<BgmMixConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bgm_dips: Vec<BgmDip>,
 }
 
 impl Chapter {

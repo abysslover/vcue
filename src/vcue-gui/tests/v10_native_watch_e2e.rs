@@ -187,6 +187,8 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                     part_label: None, act_label: Some("Act 2".into()),
                 },
             ],
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         sheets: Vec::new(),
         lines: Vec::new(),

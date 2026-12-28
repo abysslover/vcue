@@ -80,6 +80,8 @@ pub fn create_blank_v4_project(
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![Line {
             id: "line_01".to_string(),

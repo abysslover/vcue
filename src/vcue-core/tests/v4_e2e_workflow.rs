@@ -549,6 +549,8 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: Vec::new(),
         shots: vec![

@@ -10,6 +10,7 @@
 //! - Pluggable CPU DSP & future GPU ML audio pre-filter screening (`prefilter`)
 //! - Qwen3-TTS / Supertonic / ACE-Step 1.5 worker JSON contracts (`workers`)
 
+pub mod bgm_duck;
 pub mod ducking;
 pub mod lip_gate;
 pub mod metrics;
@@ -44,8 +45,13 @@ pub use prefilter::{
     DspBaselineEvaluator, ExternalModelPrefilterStub, PrefilterBackendKind, PrefilterTargetKind,
     PrefilterTier, SCHEMA_AUDIO_PREFILTER_PLUGIN,
 };
+pub use bgm_duck::{
+    compute_hard_mute_window_gain, evaluate_smooth_duck_db, evaluate_waveform_window_gain,
+    has_smooth_duck_windows, smoothstep_window_factor,
+};
 pub use sync::{
-    audio_sample_for_frame, build_chapter_audio_mix_wav, drift_frames, frame_for_elapsed_ms,
+    audio_sample_for_frame, build_chapter_audio_mix_wav, build_chapter_audio_mix_with_gains,
+    build_chapter_audio_mix_with_stems, drift_frames, frame_for_elapsed_ms,
     render_bgm_track_only_wav, AudioSyncClock, BgmMixSpan, BgmMuteWindow, VoiceMixSpan,
 };
 pub use wav::{

@@ -4,17 +4,21 @@
 //! WAV data chunks directly from disk without ever loading full-chapter uncompressed PCM.
 //! Respects `compute_god_bgm_mute_windows` so God's word spans have exact `0.0` music peaks.
 
-use crate::v4_bgm_ops::{compute_god_bgm_mute_windows_with_root, is_god_speaker};
+use crate::v4_bgm_duck::compute_bgm_duck_and_dip_windows;
+use crate::v4_bgm_ops::{is_god_speaker, DEFAULT_CHAPTER_BGM_GAIN_DB};
 use crate::v4_workflow::{line_audio_duration_frames, resolve_workspace_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
+use vcue_audio::evaluate_waveform_window_gain;
 use vcue_audio::wav::{read_wav_frames_f32, read_wav_header, WavHeader};
 use vcue_model::{effective_shot_part_label, ProjectV4};
 
 pub const MAX_WAVEFORM_BUCKETS: usize = 960;
 const PROBE_FRAMES_PER_BUCKET: usize = 48;
+const WAVE_DB_FLOOR: f32 = -56.0;
+const WAVE_DB_CEIL: f32 = -10.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WaveMusicSpan {
@@ -44,17 +48,31 @@ pub struct ChapterWaveformSummary {
     /// Normalized `(start_frac, part_label)` Part (`부`) boundary ticks across the chapter.
     #[serde(default)]
     pub part_borders: Vec<(f32, String)>,
+    /// Voice-only dB-scale peaks (`-56.0 dB .. -10.0 dB` mapped linearly to `0.0..=1.0`).
+    #[serde(default)]
+    pub voice_peaks_db: Vec<f32>,
+    /// Music-only dB-scale peaks (`-56.0 dB .. -10.0 dB` mapped linearly to `0.0..=1.0`),
+    /// reflecting God-ducking (`under_god_db`) and explicit `bgm_dips` attenuation.
+    #[serde(default)]
+    pub music_peaks_db: Vec<f32>,
+    /// Explicit BGM dip bands `(start_frac, end_frac, db)` across the chapter.
+    #[serde(default)]
+    pub dip_windows: Vec<(f32, f32, f32)>,
+    /// Configured smooth God-ducking target level in dB (`None` = legacy hard-mute).
+    #[serde(default)]
+    pub god_duck_db: Option<f32>,
 }
 
 impl ChapterWaveformSummary {
     /// Returns the active `WaveMusicSpan` covering normalized chapter position `frac`,
-    /// or `None` if inside a God-speech silence band or outside all music spans.
+    /// or `None` if inside a hard-mute God-speech silence band or outside all music spans.
     pub fn active_music_at(&self, frac: f32) -> Option<&WaveMusicSpan> {
         let f = frac.clamp(0.0, 1.0);
-        if self
-            .god_windows
-            .iter()
-            .any(|&(gs, ge)| f >= gs && f < ge)
+        if self.god_duck_db.is_none()
+            && self
+                .god_windows
+                .iter()
+                .any(|&(gs, ge)| f >= gs && f < ge)
         {
             return None;
         }
@@ -74,6 +92,42 @@ fn db_to_linear(db: f32) -> f32 {
         return 1.0;
     }
     10.0_f32.powf(db.clamp(-48.0, 12.0) / 20.0)
+}
+
+fn linear_amp_to_db_norm(amp: f32) -> f32 {
+    if !amp.is_finite() || amp <= 0.0 {
+        return 0.0;
+    }
+    let db = 20.0 * amp.log10();
+    if db <= WAVE_DB_FLOOR {
+        return 0.0;
+    }
+    ((db - WAVE_DB_FLOOR) / (WAVE_DB_CEIL - WAVE_DB_FLOOR)).clamp(0.0, 1.0)
+}
+
+fn compute_bucket_moving_rms_db(linear_peaks: &[f32], total_sec: f64) -> Vec<f32> {
+    let n = linear_peaks.len();
+    if n == 0 || total_sec <= 0.0 {
+        return Vec::new();
+    }
+    let bucket_sec = total_sec / (n as f64);
+    let half_win = ((1.0 / bucket_sec).round() as usize).max(1);
+    let mut prefix = Vec::with_capacity(n + 1);
+    prefix.push(0.0_f64);
+    let mut acc = 0.0_f64;
+    for &p in linear_peaks {
+        let rms_est = (p as f64) * std::f64::consts::FRAC_1_SQRT_2;
+        acc += rms_est * rms_est;
+        prefix.push(acc);
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let lo = i.saturating_sub(half_win);
+        let hi = (i + half_win + 1).min(n);
+        let avg_msq = (prefix[hi] - prefix[lo]) / ((hi - lo).max(1) as f64);
+        out.push((10.0 * (avg_msq + 1e-9).log10()) as f32);
+    }
+    out
 }
 
 /// Stride-sample a WAV span into `peaks[b0..b1]` using bounded stack-small scratch buffers.
@@ -228,6 +282,8 @@ pub fn compute_chapter_waveform_summary(
             total_sec: 0.0,
             fps,
             peaks: vec![0.0; buckets],
+            voice_peaks_db: vec![0.0; buckets],
+            music_peaks_db: vec![0.0; buckets],
             ..Default::default()
         };
     }
@@ -259,14 +315,26 @@ pub fn compute_chapter_waveform_summary(
         }
     }
 
-    // 2. God mute windows (exact digital silence bands)
+    // 2. God mute/duck windows and explicit dip windows
+    let god_duck_db = project.chapter.bgm_mix.as_ref().and_then(|c| c.under_god_db);
     let exported_spans: Vec<(String, u32, u32)> = spans
         .iter()
         .map(|s| (s.shot_id.clone(), s.start_frame, s.end_frame))
         .collect();
-    let mute_windows =
-        compute_god_bgm_mute_windows_with_root(Some(workspace_dir), project, &exported_spans, fps);
-    let mut god_windows: Vec<(f32, f32)> = mute_windows
+    let all_duck_windows =
+        compute_bgm_duck_and_dip_windows(Some(workspace_dir), project, &exported_spans, fps);
+    let mut dip_windows: Vec<(f32, f32, f32)> = Vec::new();
+    for dip in &project.chapter.bgm_dips {
+        if let Some((sf, ef)) = project.resolve_bgm_dip_frames(dip) {
+            let s = (sf as f32 / total_f32).clamp(0.0, 1.0);
+            let e = (ef as f32 / total_f32).clamp(0.0, 1.0);
+            if e > s {
+                dip_windows.push((s, e, dip.db));
+            }
+        }
+    }
+    let god_win_count = all_duck_windows.len().saturating_sub(dip_windows.len());
+    let mut god_windows: Vec<(f32, f32)> = all_duck_windows[..god_win_count]
         .iter()
         .filter_map(|w| {
             let s = ((w.start_ms as f64) / 1000.0 / total_sec).clamp(0.0, 1.0) as f32;
@@ -328,8 +396,8 @@ pub fn compute_chapter_waveform_summary(
         }
     }
 
-    // 4. BGM music spans & stride-sampled peaks
-    let mut peaks = vec![0.0_f32; buckets];
+    // 4. BGM music spans & stride-sampled music-only linear peaks
+    let mut music_linear = vec![0.0_f32; buckets];
     let mut raw_buf = Vec::with_capacity(PROBE_FRAMES_PER_BUCKET * 8);
     let mut f32_buf = Vec::with_capacity(PROBE_FRAMES_PER_BUCKET * 2);
     let mut music_spans: Vec<WaveMusicSpan> = Vec::new();
@@ -383,7 +451,7 @@ pub fn compute_chapter_waveform_summary(
                     false,
                     db_to_linear(region.gain_db),
                     total_sec,
-                    &mut peaks,
+                    &mut music_linear,
                     &mut raw_buf,
                     &mut f32_buf,
                 ) {
@@ -410,9 +478,9 @@ pub fn compute_chapter_waveform_summary(
                 0,
                 None,
                 true,
-                1.0,
+                db_to_linear(DEFAULT_CHAPTER_BGM_GAIN_DB),
                 total_sec,
-                &mut peaks,
+                &mut music_linear,
                 &mut raw_buf,
                 &mut f32_buf,
             ) {
@@ -421,58 +489,94 @@ pub fn compute_chapter_waveform_summary(
         }
     }
 
-    // 5. Fallback: if no BGM WAV produced peaks, stride-sample assigned voice line WAVs
-    if !any_bgm_wav_sampled {
-        for span in &spans {
-            let Some(shot) = project.shot(&span.shot_id) else {
-                continue;
-            };
-            for lref in &shot.lines {
-                let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) else {
-                    continue;
-                };
-                let Some(ref audio) = line.audio else {
-                    continue;
-                };
-                let wav_abs = resolve_workspace_path(workspace_dir, &audio.path);
-                if !wav_abs.is_file() {
-                    continue;
-                }
-                let Ok(hdr) = read_wav_header(&wav_abs) else {
-                    continue;
-                };
-                let dur = hdr.duration_sec();
-                if dur <= 0.0 {
-                    continue;
-                }
-                let start_sec =
-                    (span.start_frame.saturating_add(lref.offset_frames) as f64) / fps_f;
-                let end_sec = (start_sec + dur).min(total_sec);
-                let _ = sample_wav_span_into_peaks(
-                    &wav_abs,
-                    start_sec,
-                    end_sec,
-                    0,
-                    None,
-                    false,
-                    1.0,
-                    total_sec,
-                    &mut peaks,
-                    &mut raw_buf,
-                    &mut f32_buf,
-                );
+    // Apply God hard-mute / smooth ducking + explicit dips + quiet-lift onto music_linear
+    if any_bgm_wav_sampled && !all_duck_windows.is_empty() {
+        let own_db_buckets = compute_bucket_moving_rms_db(&music_linear, total_sec);
+        let bucket_sec = total_sec / (buckets as f64);
+        for (b, slot) in music_linear.iter_mut().enumerate() {
+            let t_sec = ((b as f64) + 0.5) * bucket_sec;
+            let own = own_db_buckets.get(b).copied().unwrap_or(-90.0);
+            let win_gain = evaluate_waveform_window_gain(t_sec, own, &all_duck_windows);
+            *slot = (*slot * win_gain).clamp(0.0, 1.0);
+        }
+    }
+    let n_f = buckets as f32;
+    if god_duck_db.is_none() {
+        for (b, slot) in music_linear.iter_mut().enumerate() {
+            let mid = ((b as f32) + 0.5) / n_f;
+            if god_windows.iter().any(|&(gs, ge)| mid >= gs && mid < ge) {
+                *slot = 0.0;
             }
         }
     }
 
-    // 6. Enforce exact 0.0 music peaks inside every God-speech silence window
-    let n_f = buckets as f32;
-    for (b, slot) in peaks.iter_mut().enumerate() {
-        let mid = ((b as f32) + 0.5) / n_f;
-        if god_windows.iter().any(|&(gs, ge)| mid >= gs && mid < ge) {
-            *slot = 0.0;
+    // 5. Voice-only linear peaks across all assigned non-subtitle-only line WAVs
+    let mut voice_linear = vec![0.0_f32; buckets];
+    for span in &spans {
+        let Some(shot) = project.shot(&span.shot_id) else {
+            continue;
+        };
+        for lref in &shot.lines {
+            let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) else {
+                continue;
+            };
+            let Some(ref audio) = line.audio else {
+                continue;
+            };
+            let wav_abs = resolve_workspace_path(workspace_dir, &audio.path);
+            if !wav_abs.is_file() {
+                continue;
+            }
+            let Ok(hdr) = read_wav_header(&wav_abs) else {
+                continue;
+            };
+            let dur = hdr.duration_sec();
+            if dur <= 0.0 {
+                continue;
+            }
+            let start_sec =
+                (span.start_frame.saturating_add(lref.offset_frames) as f64) / fps_f;
+            let end_sec = (start_sec + dur).min(total_sec);
+            let _ = sample_wav_span_into_peaks(
+                &wav_abs,
+                start_sec,
+                end_sec,
+                0,
+                None,
+                false,
+                1.0,
+                total_sec,
+                &mut voice_linear,
+                &mut raw_buf,
+                &mut f32_buf,
+            );
         }
     }
+
+    let voice_peaks_db: Vec<f32> = voice_linear
+        .iter()
+        .map(|&a| linear_amp_to_db_norm(a))
+        .collect();
+    let music_peaks_db: Vec<f32> = music_linear
+        .iter()
+        .map(|&a| linear_amp_to_db_norm(a))
+        .collect();
+
+    // 6. Backward-compatible `peaks` (exact 0.0 inside hard-mute God windows)
+    let mut peaks = if any_bgm_wav_sampled {
+        music_linear
+    } else {
+        let mut fallback = voice_linear;
+        if god_duck_db.is_none() {
+            for (b, slot) in fallback.iter_mut().enumerate() {
+                let mid = ((b as f32) + 0.5) / n_f;
+                if god_windows.iter().any(|&(gs, ge)| mid >= gs && mid < ge) {
+                    *slot = 0.0;
+                }
+            }
+        }
+        fallback
+    };
 
     // Normalize non-zero peaks gently so quiet tracks remain clearly legible in the waveform
     let max_peak = peaks.iter().copied().fold(0.0_f32, f32::max);
@@ -494,5 +598,9 @@ pub fn compute_chapter_waveform_summary(
         voice_windows,
         act_borders,
         part_borders,
+        voice_peaks_db,
+        music_peaks_db,
+        dip_windows,
+        god_duck_db,
     }
 }

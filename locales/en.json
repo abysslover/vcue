@@ -605,5 +605,12 @@
   "remarks.lico_offline": "Saved locally (Lico offline)",
   "remarks.fixed_watch_again": "Fixed - Watch again",
   "remarks.range_hint": "Drag waveform to select range",
-  "v0.reloaded_external": "Updated from disk (shot {shot} kept)"
+  "v0.reloaded_external": "Updated from disk (shot {shot} kept)",
+  "v0.track.voice": "Voice",
+  "v0.track.music": "Music",
+  "v0.track.on": "ON",
+  "v0.track.muted": "MUTE",
+  "v0.wave.legend_dip": "Dip",
+  "v0.wave.legend_god_duck": "God ({db} dB)",
+  "v0.wave.db_scale": "-56..-10 dB"
 }

@@ -5,6 +5,7 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+pub mod v4_bgm_duck;
 pub mod v4_bgm_ops;
 mod v4_bgm_validate;
 mod v4_blocking_blender;
@@ -43,6 +44,7 @@ pub mod v4_workflow;
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use v4_bgm_duck::{compute_bgm_duck_and_dip_windows, BgmDipInput};
 pub use v4_bgm_ops::{
     apply_bgm_plan_to_project, compute_god_bgm_mute_windows,
     compute_god_bgm_mute_windows_with_root, import_chapter_bgm_candidate,

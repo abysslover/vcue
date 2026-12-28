@@ -226,6 +226,8 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                     adapted: false,
                 },
             ],
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![
             Line {
@@ -548,6 +550,8 @@ fn v0_full_chapter_483s_audio_video_script_sync_within_2_frames() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script,
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: Vec::new(),
         shots,
@@ -705,6 +709,8 @@ fn v9_subtitle_overlay_switches_at_frame_including_subtitle_only_and_renders() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![
             mk_line("l_open", "야벳", "첫 번째 음성 대사", "voice_japheth", false),

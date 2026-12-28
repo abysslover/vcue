@@ -62,6 +62,8 @@ fn seed_three_tier_workspace(dir: &Path) {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![
             Line {

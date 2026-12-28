@@ -141,6 +141,8 @@ fn bgm_pieces_inside_god_shots_gaps_and_four_equal_power_crossings() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![
             Line {
@@ -298,6 +300,13 @@ fn bgm_pieces_inside_god_shots_gaps_and_four_equal_power_crossings() {
                 duck_db: -9.0,
             },
         ],
+        under_god_db: None,
+        under_talk_db: None,
+        god_fade_down_ms: None,
+        god_fade_up_ms: None,
+        min_gap_to_raise_ms: None,
+        quiet_lift_max_db: None,
+        dips: Vec::new(),
     };
 
     assert_eq!(apply_bgm_plan_to_project(&ws, &mut project, &mut history, &plan).unwrap(), 7);

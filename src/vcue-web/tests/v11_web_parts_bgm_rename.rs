@@ -117,6 +117,8 @@ fn setup_v11_web_workspace(ws: &Path) {
                     adapted: false,
                 },
             ],
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         sheets: Vec::new(),
         lines: vec![Line {

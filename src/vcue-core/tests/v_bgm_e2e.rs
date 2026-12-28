@@ -182,6 +182,8 @@ fn build_four_shot_project(ws: &Path) -> (ProjectV4, ProjectHistoryV4) {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines,
         shots,
@@ -581,6 +583,13 @@ fn v_bgm_multi_piece_shot_anchor_moves_when_shot_duration_changes() {
                 duck_db: -12.0,
             },
         ],
+        under_god_db: None,
+        under_talk_db: None,
+        god_fade_down_ms: None,
+        god_fade_up_ms: None,
+        min_gap_to_raise_ms: None,
+        quiet_lift_max_db: None,
+        dips: Vec::new(),
     };
 
     let applied = apply_bgm_plan_to_project(&ws, &mut project, &mut history, &plan)

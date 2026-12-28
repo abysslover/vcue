@@ -696,6 +696,8 @@ pub fn import_director_to_v4(
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: chapter_script,
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines,
         shots,

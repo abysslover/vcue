@@ -140,6 +140,8 @@ fn setup_v10_watch_workspace(ws: &Path) {
                     adapted: false,
                 },
             ],
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         sheets: Vec::new(),
         lines: vec![

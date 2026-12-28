@@ -631,6 +631,8 @@ pub(crate) fn cmd_import_bgm_plan(
             "region_count": count,
             "selected_bgm_candidate_id": project.chapter.selected_bgm_candidate_id,
             "bgm_regions": project.chapter.bgm_regions,
+            "bgm_mix": project.chapter.bgm_mix,
+            "bgm_dips": project.chapter.bgm_dips,
         }),
         human,
     )

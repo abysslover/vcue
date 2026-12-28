@@ -56,6 +56,8 @@ fn draft_export_succeeds_with_zero_films_using_shot_id_slates_while_final_blocks
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![Line {
             id: "l1".into(),

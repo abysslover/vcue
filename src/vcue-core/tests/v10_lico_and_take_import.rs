@@ -90,6 +90,8 @@ fn seed_v4_project(ws: &Path) -> ProjectV4 {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         sheets: Vec::new(),
         lines: Vec::new(),

@@ -89,6 +89,8 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         sheets: Vec::new(),
         lines: vec![
@@ -248,6 +250,13 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 duck_db: -12.0,
             },
         ],
+        under_god_db: None,
+        under_talk_db: None,
+        god_fade_down_ms: None,
+        god_fade_up_ms: None,
+        min_gap_to_raise_ms: None,
+        quiet_lift_max_db: None,
+        dips: Vec::new(),
     };
     apply_bgm_plan_to_project(&ws, &mut project, &mut history, &plan).expect("apply bgm plan");
     save_v4_workspace_pair(&ws, &project, &history).expect("save workspace");
@@ -286,6 +295,8 @@ fn start_screen_recent_projects_shows_distinct_titles_and_trailing_folders() {
                 bgm_candidates: Vec::new(),
                 selected_bgm_candidate_id: None,
                 script: Vec::new(),
+                bgm_mix: None,
+                bgm_dips: Vec::new(),
             },
             sheets: Vec::new(),
             lines: Vec::new(),

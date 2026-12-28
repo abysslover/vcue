@@ -140,6 +140,8 @@ fn test_1_history_externalization_size_roundtrip_and_legacy_migration() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines,
         shots,
@@ -260,6 +262,8 @@ fn test_2_bulk_changed_only_take_and_voice_import() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![
             Line {
@@ -563,6 +567,8 @@ fn test_4_part_hierarchy_waveform_borders_and_per_part_export() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: vec![
             Line {
@@ -687,6 +693,8 @@ fn test_5_bgm_label_cli_and_undo() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: Vec::new(),
         shots: vec![mk_shot("s1", 48, None, None, vec![])],

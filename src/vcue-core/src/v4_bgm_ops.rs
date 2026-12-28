@@ -2,6 +2,7 @@
 //! - Non-destructive Chapter BGM candidate import and selection (with Undo snapshots)
 //! - Speaker-driven automatic God-speech BGM mute window calculation
 
+use crate::v4_bgm_duck::{resolve_bgm_plan_mix_and_dips, BgmDipInput};
 use crate::v4_bgm_validate::validate_bgm_audio_file;
 use crate::v4_workflow::{line_audio_duration_frames, resolve_workspace_path};
 use serde::{Deserialize, Serialize};
@@ -283,12 +284,12 @@ pub fn compute_god_bgm_mute_windows_with_root(
                     None => (god_start_f, mute_end_f),
                 };
                 if me_f > ms_f {
-                    windows.push(BgmMuteWindow {
-                        start_ms: frames_to_ms(ms_f),
-                        end_ms: frames_to_ms(me_f),
-                        fade_out_ms: GOD_BGM_FADE_OUT_MS,
-                        fade_in_ms: if me_f <= piece_s { 0 } else { GOD_BGM_FADE_IN_MS },
-                    });
+                    windows.push(BgmMuteWindow::hard_mute(
+                        frames_to_ms(ms_f),
+                        frames_to_ms(me_f),
+                        GOD_BGM_FADE_OUT_MS,
+                        if me_f <= piece_s { 0 } else { GOD_BGM_FADE_IN_MS },
+                    ));
                 }
             } else {
                 match active_range {
@@ -299,24 +300,24 @@ pub fn compute_god_bgm_mute_windows_with_root(
         } else if let Some((ms_f, me_f)) = active_range.take() {
             let final_end_f = me_f.max(start_f);
             if final_end_f > ms_f {
-                windows.push(BgmMuteWindow {
-                    start_ms: frames_to_ms(ms_f),
-                    end_ms: frames_to_ms(final_end_f),
-                    fade_out_ms: GOD_BGM_FADE_OUT_MS,
-                    fade_in_ms: GOD_BGM_FADE_IN_MS,
-                });
+                windows.push(BgmMuteWindow::hard_mute(
+                    frames_to_ms(ms_f),
+                    frames_to_ms(final_end_f),
+                    GOD_BGM_FADE_OUT_MS,
+                    GOD_BGM_FADE_IN_MS,
+                ));
             }
         }
     }
 
     if let Some((ms_f, me_f)) = active_range.take() {
         if me_f > ms_f {
-            windows.push(BgmMuteWindow {
-                start_ms: frames_to_ms(ms_f),
-                end_ms: frames_to_ms(me_f),
-                fade_out_ms: GOD_BGM_FADE_OUT_MS,
-                fade_in_ms: GOD_BGM_FADE_IN_MS,
-            });
+            windows.push(BgmMuteWindow::hard_mute(
+                frames_to_ms(ms_f),
+                frames_to_ms(me_f),
+                GOD_BGM_FADE_OUT_MS,
+                GOD_BGM_FADE_IN_MS,
+            ));
         }
     }
 
@@ -382,10 +383,11 @@ pub(crate) fn validate_selected_bgm_candidate_for_export(
 }
 
 /// Builds a full-chapter seamlessly looping `BgmMixSpan` for the selected BGM candidate
-/// with automatic voice ducking and God-speech mute windows.
+/// with automatic voice ducking and God-speech mute/duck windows.
 pub(crate) fn build_selected_bgm_mix_span(
     audio_abs: PathBuf,
     total_duration_sec: f64,
+    duck_db: f32,
     mute_windows: Vec<BgmMuteWindow>,
 ) -> BgmMixSpan {
     BgmMixSpan {
@@ -395,7 +397,7 @@ pub(crate) fn build_selected_bgm_mix_span(
         source_in_ms: 0,
         source_out_ms: None,
         gain_db: DEFAULT_CHAPTER_BGM_GAIN_DB,
-        duck_db: DEFAULT_CHAPTER_BGM_DUCK_DB,
+        duck_db,
         fade_in_ms: 250,
         fade_out_ms: 500,
         loop_audio: true,
@@ -445,7 +447,22 @@ pub enum BgmPlanFile {
     PlanObject {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         main_candidate_id: Option<String>,
+        #[serde(default)]
         regions: Vec<BgmPieceInput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        under_god_db: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        under_talk_db: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        god_fade_down_ms: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        god_fade_up_ms: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_gap_to_raise_ms: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quiet_lift_max_db: Option<f32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dips: Vec<BgmDipInput>,
     },
     RegionsArray(Vec<BgmPieceInput>),
 }
@@ -541,6 +558,7 @@ pub fn apply_bgm_plan_to_project(
     let spans = project.computed_shot_spans();
     let fps = project.chapter.fps.max(1);
     let pieces = plan.regions();
+    let (resolved_mix, resolved_dips) = resolve_bgm_plan_mix_and_dips(project, &spans, plan)?;
 
     // Pass 1: validate IDs, shot references, source_out_ms, and candidate/audio inputs
     // before writing any files or mutating project state.
@@ -704,9 +722,19 @@ pub fn apply_bgm_plan_to_project(
 
     let count = regions.len();
     let pre_snapshot = project.clone();
-    project.chapter.bgm_regions = regions;
+    let has_mix_or_dips = resolved_mix.is_some() || resolved_dips.is_some();
+    if !regions.is_empty() || (!has_mix_or_dips && main_cand_id.is_none()) || main_cand_id.is_some()
+    {
+        project.chapter.bgm_regions = regions;
+    }
     if let Some(cid) = main_cand_id {
         project.chapter.selected_bgm_candidate_id = Some(cid);
+    }
+    if let Some(mix_cfg) = resolved_mix {
+        project.chapter.bgm_mix = Some(mix_cfg);
+    }
+    if let Some(dips) = resolved_dips {
+        project.chapter.bgm_dips = dips;
     }
     if let Err(e) = project.validate() {
         *project = pre_snapshot;

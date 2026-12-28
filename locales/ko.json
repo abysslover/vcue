@@ -605,5 +605,12 @@
   "remarks.lico_offline": "파일 저장됨 (Lico 오프라인)",
   "remarks.fixed_watch_again": "고침, 다시 보기",
   "remarks.range_hint": "파형을 드래그해 구간 지정",
-  "v0.reloaded_external": "외부 수정 자동 반영됨 (현재 위치 유지: {shot})"
+  "v0.reloaded_external": "외부 수정 자동 반영됨 (현재 위치 유지: {shot})",
+  "v0.track.voice": "목소리",
+  "v0.track.music": "배경음악",
+  "v0.track.on": "켜짐",
+  "v0.track.muted": "꺼짐",
+  "v0.wave.legend_dip": "더 줄임",
+  "v0.wave.legend_god_duck": "하나님 ({db} dB)",
+  "v0.wave.db_scale": "-56..-10 dB"
 }

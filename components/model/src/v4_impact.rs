@@ -67,6 +67,10 @@ impl ProjectV4 {
             self.chapter.bgm_regions.iter().map(|b| b.id.as_str()),
             "bgm_region",
         )?;
+        let _ = collect_unique_ids(
+            self.chapter.bgm_dips.iter().map(|d| d.id.as_str()),
+            "bgm_dip",
+        )?;
         let bgm_cand_ids = collect_unique_ids(
             self.chapter.bgm_candidates.iter().map(|c| c.id.as_str()),
             "bgm_candidate",
@@ -248,6 +252,21 @@ impl ProjectV4 {
                         region.id
                     )));
                 }
+            }
+        }
+
+        for dip in &self.chapter.bgm_dips {
+            if !shot_ids.contains(dip.start.shot_id.as_str()) {
+                return Err(ModelError::Validation(format!(
+                    "bgm_dip '{}' start references unknown shot '{}'",
+                    dip.id, dip.start.shot_id
+                )));
+            }
+            if !shot_ids.contains(dip.end.shot_id.as_str()) {
+                return Err(ModelError::Validation(format!(
+                    "bgm_dip '{}' end references unknown shot '{}'",
+                    dip.id, dip.end.shot_id
+                )));
             }
         }
 

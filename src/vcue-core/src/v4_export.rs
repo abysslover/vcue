@@ -5,9 +5,10 @@
 //! - Frame-accurate `Take.in_frame` trimming (`trim=start_frame=..:end_frame=..`)
 //! - Exact probed frame verification (`probed_frames == total_frames && total_frames > 0`).
 
+use crate::v4_bgm_duck::compute_bgm_duck_and_dip_windows;
 use crate::v4_bgm_ops::{
-    build_selected_bgm_mix_span, compute_god_bgm_mute_windows_with_root,
-    resolve_bgm_regions_to_mix_spans, validate_selected_bgm_candidate_for_export,
+    build_selected_bgm_mix_span, resolve_bgm_regions_to_mix_spans,
+    validate_selected_bgm_candidate_for_export, DEFAULT_CHAPTER_BGM_DUCK_DB,
 };
 use crate::v4_draft_slate::{
     build_unique_temp_mp4_path, ensure_draft_slate_png, push_ffmpeg_entry_input_and_filter,
@@ -26,7 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use vcue_audio::{build_chapter_audio_mix_wav, VoiceMixSpan};
+use vcue_audio::{build_chapter_audio_mix_with_stems, VoiceMixSpan};
 use vcue_model::{is_mock_asset_path, sha256_file, ProjectV4};
 use vcue_splice::{
     check_cancelled, find_ffmpeg_bin, probe_video_info_cancellable, run_command_cancellable,
@@ -63,6 +64,10 @@ pub struct ChapterExportReport {
     pub duration_warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_srt: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_stem_wav: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bgm_stem_wav: Option<PathBuf>,
 }
 
 /// Canonical alias for v0.0.4 chapter export reports used by CLI and GUI callers.
@@ -480,8 +485,14 @@ pub fn export_v4_chapter_for_part(
         .map(|(sid, start, dur)| (sid.clone(), *start, start.saturating_add(*dur)))
         .collect();
     let god_mute_windows =
-        compute_god_bgm_mute_windows_with_root(Some(root), project, &exported_shot_ranges, fps);
+        compute_bgm_duck_and_dip_windows(Some(root), project, &exported_shot_ranges, fps);
     let total_duration_sec = (total_frames as f64) / (fps as f64);
+    let selected_duck_db = project
+        .chapter
+        .bgm_mix
+        .as_ref()
+        .map(|c| c.under_talk_db)
+        .unwrap_or(DEFAULT_CHAPTER_BGM_DUCK_DB);
 
     let bgm_spans = if !project.chapter.bgm_regions.is_empty() {
         if part_filter_clean.is_some() {
@@ -506,6 +517,7 @@ pub fn export_v4_chapter_for_part(
         vec![build_selected_bgm_mix_span(
             audio_abs,
             total_duration_sec,
+            selected_duck_db,
             god_mute_windows,
         )]
     } else {
@@ -514,18 +526,21 @@ pub fn export_v4_chapter_for_part(
 
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
 
-    // 1. Pure-Rust chapter master WAV mix
-    let master_wav = root.join("work").join("export_master.wav");
-    if let Some(parent) = master_wav.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-    }
-    build_chapter_audio_mix_wav(
+    // 1. Pure-Rust chapter master WAV mix + separate pre-mix voice & BGM stems
+    let work_dir = root.join("work");
+    let master_wav = work_dir.join("export_master.wav");
+    let voice_stem_wav = work_dir.join("export_voice.wav");
+    let bgm_stem_wav = work_dir.join("export_bgm.wav");
+    fs::create_dir_all(&work_dir)
+        .map_err(|e| format!("create dir {}: {e}", work_dir.display()))?;
+    build_chapter_audio_mix_with_stems(
         total_duration_sec,
         EXPORT_AUDIO_SAMPLE_RATE,
         &voice_spans,
         &bgm_spans,
         &master_wav,
+        Some(&voice_stem_wav),
+        Some(&bgm_stem_wav),
     )
     .map_err(|e| format!("build chapter master audio WAV failed: {e}"))?;
 
@@ -707,5 +722,7 @@ pub fn export_v4_chapter_for_part(
         unassigned_lines,
         duration_warnings,
         output_srt,
+        voice_stem_wav: Some(voice_stem_wav),
+        bgm_stem_wav: Some(bgm_stem_wav),
     })
 }

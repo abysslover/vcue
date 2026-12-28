@@ -127,6 +127,8 @@ fn build_two_part_workspace(dir: &Path) {
                     adapted: false,
                 },
             ],
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         sheets: Vec::new(),
         lines: vec![Line {

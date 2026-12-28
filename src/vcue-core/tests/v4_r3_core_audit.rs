@@ -376,6 +376,8 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
             script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
         },
         lines: Vec::new(),
         shots: vec![Shot {
