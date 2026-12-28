@@ -32,6 +32,14 @@ pub const JS_WATCH: &str = r#####"(function () {
     windowDragBound: false,
     pollTimer: null,
     polling: false,
+    voiceMuted: false,
+    voiceVol: 100,
+    musicMuted: false,
+    musicVol: 100,
+    stems: null,
+    stemsPromise: null,
+    audioCtx: null,
+    stemGains: new WeakMap(),
     ver: { projectMtimeMs: null, remarksMtimeMs: null, projectRev: null, remarksRev: null }
   };
 
@@ -137,22 +145,11 @@ pub const JS_WATCH: &str = r#####"(function () {
     if (W.rafId !== null) { cancelAnimationFrame(W.rafId); W.rafId = null; }
     const vid = document.getElementById("watch-video");
     if (vid && !vid.paused) { try { vid.pause(); } catch (_) {} }
-    const aud = document.getElementById("watch-audio");
-    if (aud && !aud.paused) { try { aud.pause(); } catch (_) {} }
+    P.pauseStemAudio();
   }
 
-  function syncAudioForFallback(shouldPlay) {
-    const aud = document.getElementById("watch-audio");
-    if (!aud || !W.watch || !W.watch.chapter_audio_url) return;
-    const sh = curShot();
-    if (!shouldPlay || (sh && sh.video_url)) {
-      if (!aud.paused) { try { aud.pause(); } catch (_) {} }
-      return;
-    }
-    const targetSec = curGlobalFrame() / fpsVal();
-    if (Math.abs((aud.currentTime || 0) - targetSec) > 0.35) { try { aud.currentTime = targetSec; } catch (_) {} }
-    aud.playbackRate = W.speed;
-    if (aud.paused) aud.play().catch(() => {});
+  function syncStems(shouldPlay, forceSeek) {
+    P.syncStemAudio(W, curGlobalFrame() / fpsVal(), shouldPlay, forceSeek);
   }
 
   function applyMediaSourceForCurrentShot(forceReload) {
@@ -169,6 +166,7 @@ pub const JS_WATCH: &str = r#####"(function () {
       if (tierEl) tierEl.innerHTML = "";
       const vid = document.getElementById("watch-video");
       if (vid) {
+        vid.muted = P.hasSeparateStems(W);
         vid.playbackRate = W.speed;
         const seekSec = W.localFrame / fpsVal();
         const onReady = () => {
@@ -197,7 +195,7 @@ pub const JS_WATCH: &str = r#####"(function () {
         "</div>";
       if (tierEl) tierEl.innerHTML = "";
     }
-    syncAudioForFallback(W.playing);
+    syncStems(W.playing, true);
   }
 
   function advanceAtShotEnd() {
@@ -234,7 +232,8 @@ pub const JS_WATCH: &str = r#####"(function () {
         if (keepPlaying && W.playing && vid.paused) vid.play().catch(() => {});
       }
     }
-    syncAudioForFallback(W.playing);
+    if (W.playing || W.stems) syncStems(W.playing, true);
+    else P.ensureStemsLoaded(W, () => syncStems(true, true));
     updateLiveUI(shotChanged);
   }
 
@@ -256,8 +255,9 @@ pub const JS_WATCH: &str = r#####"(function () {
       if (gf < rs || gf >= re) seekToGlobalFrame(rs, true);
     }
     const vid = document.getElementById("watch-video");
-    if (vid && sh && sh.video_url) { vid.playbackRate = W.speed; vid.play().catch(() => {}); }
-    syncAudioForFallback(true);
+    if (vid && sh && sh.video_url) { vid.muted = P.hasSeparateStems(W); vid.playbackRate = W.speed; vid.play().catch(() => {}); }
+    P.ensureStemsLoaded(W, () => syncStems(true, true));
+    syncStems(true, true);
     const btn = document.getElementById("watch-play-btn");
     if (btn) btn.textContent = "Pause";
     if (W.rafId === null) W.rafId = requestAnimationFrame(onPlaybackTick);
@@ -300,6 +300,7 @@ pub const JS_WATCH: &str = r#####"(function () {
       }
     }
     W.lastTickTs = now;
+    if (P.hasSeparateStems(W)) syncStems(true, false);
     updateLiveUI(false);
     W.rafId = requestAnimationFrame(onPlaybackTick);
   }
@@ -333,8 +334,8 @@ pub const JS_WATCH: &str = r#####"(function () {
     if (musEl && W.watch && W.watch.waveform) {
       const wf = W.watch.waveform;
       const frac = total > 0 ? gf / total : 0;
-      const inGod = (wf.god_windows || []).some((w) => frac >= w[0] && frac < w[1]);
-      const span = !inGod ? (wf.music_spans || []).find((m) => frac >= m.start_frac && frac <= m.end_frac) : null;
+      const inGodHard = wf.god_duck_db == null && (wf.god_windows || []).some((w) => frac >= w[0] && frac < w[1]);
+      const span = !inGodHard ? (wf.music_spans || []).find((m) => frac >= m.start_frac && frac <= m.end_frac) : null;
       musEl.textContent = span ? tf("v0.wave.music_prefix", { label: span.label }, "Music: " + span.label) : t("v0.wave.no_music", "No Music");
     }
 
@@ -377,7 +378,8 @@ pub const JS_WATCH: &str = r#####"(function () {
             "</div>" +
             '<div id="watch-subtitle" class="watch-subtitle"></div>' +
           "</div>" +
-          (W.watch.chapter_audio_url ? '<audio id="watch-audio" preload="metadata" src="' + esc(W.watch.chapter_audio_url) + '"></audio>' : "") +
+          '<audio id="watch-voice-audio" preload="auto"></audio>' +
+          '<audio id="watch-bgm-audio" preload="auto"></audio>' +
           '<div id="watch-look-line" class="watch-look-line">' + esc(sh ? (sh.direction || sh.title || "") : "") + "</div>" +
           '<div class="watch-transport">' +
             '<button id="watch-play-btn" class="btn btn-xs btn-primary" data-act="watch-toggle-play">' + (W.playing ? "Pause" : "Play") + "</button>" +
@@ -407,16 +409,7 @@ pub const JS_WATCH: &str = r#####"(function () {
           '<div id="watch-script-list" class="watch-script-list">' + P.renderScriptListHtml(W.watch.script, sh ? sh.id : "") + "</div>" +
         "</section>" +
       "</div>" +
-      '<section class="watch-wave-card">' +
-        '<div class="watch-wave-legend">' +
-          '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#0a0d12;border:1px solid #f5b942"></span>' + esc(t("v0.wave.legend_god", "God (No Music)")) + "</span>" +
-          '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#f5b942"></span>' + esc(t("v0.wave.legend_voice", "Voice")) + "</span>" +
-          '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#3b82f6"></span><span id="watch-active-music">' + esc(t("v0.wave.legend_music", "Music")) + "</span></span>" +
-          '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#ef4444"></span>' + esc(t("v0.wave.legend_remark", "Remark")) + "</span>" +
-          '<span class="section-sub" style="margin-left:auto">' + esc(t("remarks.range_hint", "Drag waveform to select range")) + "</span>" +
-        "</div>" +
-        '<div class="watch-wave-wrap"><canvas id="watch-wave-canvas" class="watch-wave-canvas"></canvas></div>' +
-      "</section>" +
+      P.renderWaveCardHtml(W) +
       '<section class="watch-remarks-card">' +
         '<div class="watch-lico-row">' +
           '<strong>' + esc(t("remarks.lico_session_label", "Lico:")) + "</strong>" +
@@ -436,6 +429,7 @@ pub const JS_WATCH: &str = r#####"(function () {
   function afterRenderWatchTab() {
     if (!W.watch) return;
     W.loadedMediaKey = "";
+    P.bindStemSources(W);
     applyMediaSourceForCurrentShot(true);
     updateLiveUI(false);
     P.bindWaveCanvas(W, { totalFrames, curGlobalFrame, hasRange, buildRemarkContext, seekToGlobalFrame });
@@ -574,6 +568,8 @@ pub const JS_WATCH: &str = r#####"(function () {
         const [stData, wData] = await Promise.all([apiGet("/api/state"), apiGet("/api/v0/watch")]);
         V.hydrateState(stData);
         W.watch = wData;
+        W.stems = null;
+        W.stemsPromise = null;
         if (prevShotId) {
           const idx = watchShots().findIndex((s) => s.id === prevShotId);
           if (idx >= 0) {
@@ -620,9 +616,38 @@ pub const JS_WATCH: &str = r#####"(function () {
         W.speed = parseFloat(el.dataset.speed || "1") || 1;
         const vid = document.getElementById("watch-video");
         if (vid) vid.playbackRate = W.speed;
-        const aud = document.getElementById("watch-audio");
-        if (aud) aud.playbackRate = W.speed;
+        P.setStemPlaybackRate(W.speed);
         V.render();
+        return true;
+      }
+      case "watch-toggle-voice-mute": {
+        W.voiceMuted = !W.voiceMuted;
+        const btn = document.getElementById("watch-voice-mute-btn");
+        if (btn) {
+          btn.textContent = W.voiceMuted ? t("v0.track.muted", "MUTE") : t("v0.track.on", "ON");
+          btn.classList.toggle("is-muted", W.voiceMuted);
+          btn.classList.toggle("is-on", !W.voiceMuted);
+          const row = btn.closest(".watch-track-ctrl");
+          if (row) row.classList.toggle("is-muted", W.voiceMuted);
+        }
+        P.applyTrackAudioSettings(W);
+        if (W.playing && !P.hasSeparateStems(W)) P.ensureStemsLoaded(W, () => syncStems(true, true));
+        P.drawWaveform(W, totalFrames(), curGlobalFrame(), hasRange());
+        return true;
+      }
+      case "watch-toggle-music-mute": {
+        W.musicMuted = !W.musicMuted;
+        const btn = document.getElementById("watch-music-mute-btn");
+        if (btn) {
+          btn.textContent = W.musicMuted ? t("v0.track.muted", "MUTE") : t("v0.track.on", "ON");
+          btn.classList.toggle("is-muted", W.musicMuted);
+          btn.classList.toggle("is-on", !W.musicMuted);
+          const row = btn.closest(".watch-track-ctrl");
+          if (row) row.classList.toggle("is-muted", W.musicMuted);
+        }
+        P.applyTrackAudioSettings(W);
+        if (W.playing && !P.hasSeparateStems(W)) P.ensureStemsLoaded(W, () => syncStems(true, true));
+        P.drawWaveform(W, totalFrames(), curGlobalFrame(), hasRange());
         return true;
       }
       case "watch-copy-ref": {
@@ -659,6 +684,17 @@ pub const JS_WATCH: &str = r#####"(function () {
     if (act === "watch-remark-input") W.remarkDraft = el.value;
     else if (act === "watch-lico-input") W.licoDraft = el.value;
     else if (act === "watch-jump") W.jumpDraft = el.value;
+    else if (act === "watch-voice-vol") {
+      W.voiceVol = Math.max(0, Math.min(150, parseInt(el.value, 10) || 0));
+      const lbl = document.getElementById("watch-voice-vol-val");
+      if (lbl) lbl.textContent = W.voiceVol + "%";
+      P.applyTrackAudioSettings(W);
+    } else if (act === "watch-music-vol") {
+      W.musicVol = Math.max(0, Math.min(150, parseInt(el.value, 10) || 0));
+      const lbl = document.getElementById("watch-music-vol-val");
+      if (lbl) lbl.textContent = W.musicVol + "%";
+      P.applyTrackAudioSettings(W);
+    }
   }
 
   function handleWatchKeydown(ev) {
@@ -676,6 +712,8 @@ pub const JS_WATCH: &str = r#####"(function () {
   V.handleWatchKeydown = handleWatchKeydown;
   V.invalidateWatchData = function () {
     W.watch = null;
+    W.stems = null;
+    W.stemsPromise = null;
     W.loadedMediaKey = "";
     W.ver = { projectMtimeMs: null, remarksMtimeMs: null, projectRev: null, remarksRev: null };
   };

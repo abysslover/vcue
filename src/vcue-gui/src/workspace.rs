@@ -16,7 +16,7 @@ use vcue_audio::prefilter::{
     AudioPrefilterEvaluator, AudioPrefilterReport, AudioPrefilterThresholds, DspBaselineEvaluator,
     PrefilterTargetKind, PrefilterTier,
 };
-use vcue_audio::sync::{build_chapter_audio_mix_wav, BgmMixSpan, VoiceMixSpan};
+use vcue_audio::sync::{build_chapter_audio_mix_with_gains, BgmMixSpan, VoiceMixSpan};
 use vcue_audio::wav::{read_wav_frames_f32, read_wav_header, write_wav_file, WavAudio, WavFormat};
 use vcue_job::{ModelCatalog, MODELS_V1_FILENAME};
 use vcue_model::{save_json_atomic, FileRef, ProjectV4, QualityTier};
@@ -542,6 +542,17 @@ pub(crate) fn prepare_shot_audio_preview_wav(
     project: &ProjectV4,
     shot_id: &str,
 ) -> Option<PathBuf> {
+    prepare_shot_audio_preview_wav_with_gains(workspace_dir, project, shot_id, 1.0, 1.0)
+}
+
+/// Build a disk-streamable WAV for a single shot applying explicit per-track linear gains.
+pub(crate) fn prepare_shot_audio_preview_wav_with_gains(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot_id: &str,
+    voice_gain: f32,
+    bgm_gain: f32,
+) -> Option<PathBuf> {
     let shot = project.shot(shot_id)?;
     let fps = project.chapter.fps.max(1) as f64;
     let shot_dur_sec = (shot.duration_frames.max(1) as f64) / fps;
@@ -600,8 +611,16 @@ pub(crate) fn prepare_shot_audio_preview_wav(
     let out_dir = workspace_dir.join("work").join("preview_audio");
     let _ = fs::create_dir_all(&out_dir);
     let mix_path = out_dir.join(format!("shot_{shot_id}_mix.wav"));
-    build_chapter_audio_mix_wav(shot_dur_sec.max(0.2), 48_000, &voice_spans, &bgm_spans, &mix_path)
-        .ok()?;
+    build_chapter_audio_mix_with_gains(
+        shot_dur_sec.max(0.2),
+        48_000,
+        &voice_spans,
+        &bgm_spans,
+        voice_gain,
+        bgm_gain,
+        &mix_path,
+    )
+    .ok()?;
     Some(mix_path)
 }
 

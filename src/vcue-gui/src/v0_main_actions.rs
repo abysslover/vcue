@@ -244,24 +244,27 @@ impl WorkbenchState {
         let total_f = tl.total_frames().max(1) as f32;
         let frac = (cur_g as f32 / total_f).clamp(0.0, 1.0);
 
-        if self
-            .v0
-            .waveform
-            .god_windows
-            .iter()
-            .any(|&(gs, ge)| frac >= gs && frac < ge)
+        if self.v0.waveform.god_duck_db.is_none()
+            && self
+                .v0
+                .waveform
+                .god_windows
+                .iter()
+                .any(|&(gs, ge)| frac >= gs && frac < ge)
         {
             return (None, None, None);
         }
 
-        // Also guard against God lines directly if waveform wasn't computed yet
-        if let Some(shot) = self.current_shot() {
-            if shot.lines.iter().any(|lr| {
-                self.project
-                    .line(&lr.line_id)
-                    .is_some_and(|l| !l.subtitle_only && is_god_speaker(&l.speaker))
-            }) {
-                return (None, None, None);
+        // Also guard against God lines directly if waveform wasn't computed yet (hard-mute mode)
+        if self.v0.waveform.god_duck_db.is_none() {
+            if let Some(shot) = self.current_shot() {
+                if shot.lines.iter().any(|lr| {
+                    self.project
+                        .line(&lr.line_id)
+                        .is_some_and(|l| !l.subtitle_only && is_god_speaker(&l.speaker))
+                }) {
+                    return (None, None, None);
+                }
             }
         }
 
@@ -377,6 +380,54 @@ impl WorkbenchState {
                         .i18n
                         .tf("video.review.range_out_set", &[("s", &ss), ("e", &es)]);
                 }
+                true
+            }
+            Action::ToggleVoiceTrackMute => {
+                self.v0.voice_muted = !self.v0.voice_muted;
+                self.rebuild_live_audio_after_track_change();
+                let trk = self.i18n.t("v0.track.voice");
+                let st = if self.v0.voice_muted {
+                    self.i18n.t("v0.track.muted")
+                } else {
+                    self.i18n.t("v0.track.on")
+                };
+                self.status_line = format!("{trk}: {st}");
+                true
+            }
+            Action::ToggleMusicTrackMute => {
+                self.v0.music_muted = !self.v0.music_muted;
+                self.rebuild_live_audio_after_track_change();
+                let trk = self.i18n.t("v0.track.music");
+                let st = if self.v0.music_muted {
+                    self.i18n.t("v0.track.muted")
+                } else {
+                    self.i18n.t("v0.track.on")
+                };
+                self.status_line = format!("{trk}: {st}");
+                true
+            }
+            Action::AdjustVoiceTrackGainDb(delta) => {
+                self.v0.voice_gain_db = self.v0.voice_gain_db.saturating_add(delta).clamp(-24, 12);
+                self.rebuild_live_audio_after_track_change();
+                let trk = self.i18n.t("v0.track.voice");
+                let g = self.v0.voice_gain_db;
+                self.status_line = if g > 0 {
+                    format!("{trk}: +{g} dB")
+                } else {
+                    format!("{trk}: {g} dB")
+                };
+                true
+            }
+            Action::AdjustMusicTrackGainDb(delta) => {
+                self.v0.music_gain_db = self.v0.music_gain_db.saturating_add(delta).clamp(-24, 12);
+                self.rebuild_live_audio_after_track_change();
+                let trk = self.i18n.t("v0.track.music");
+                let g = self.v0.music_gain_db;
+                self.status_line = if g > 0 {
+                    format!("{trk}: +{g} dB")
+                } else {
+                    format!("{trk}: {g} dB")
+                };
                 true
             }
             _ => false,

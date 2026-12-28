@@ -6,10 +6,14 @@
 use crate::http::{HttpRequest, HttpResponse};
 use crate::state::{resolve_workspace_path, WebStudioState};
 use serde_json::{json, Value};
+use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use vcue_audio::sync::{build_chapter_audio_mix_with_stems, BgmMixSpan, VoiceMixSpan};
 use vcue_core::{
-    clean_user_facing_direction, compute_chapter_waveform_summary, effective_chapter_script,
+    clean_user_facing_direction, compute_bgm_duck_and_dip_windows,
+    compute_chapter_waveform_summary, effective_chapter_script, resolve_bgm_regions_to_mix_spans,
+    DEFAULT_CHAPTER_BGM_DUCK_DB, DEFAULT_CHAPTER_BGM_GAIN_DB,
 };
 use vcue_model::{effective_part_label, effective_shot_part_label, FileRef};
 
@@ -27,6 +31,7 @@ pub fn try_route(
         "/api/version" => Some(handle_version(state)),
         "/api/v0/watch" => Some(handle_v0_watch(state)),
         "/api/v0/waveform" => Some(handle_v0_waveform(state)),
+        "/api/v0/audio-stems" => Some(handle_v0_audio_stems(state)),
         _ => None,
     }
 }
@@ -150,6 +155,184 @@ fn handle_v0_waveform(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
         "ok": true,
         "project_rev": st.project_rev,
         "waveform": waveform,
+    }))
+}
+
+fn handle_v0_audio_stems(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
+    let (ws, is_demo, project_loaded, rev, project) = {
+        let mut st = lock_state(state);
+        let _ = st.check_and_reload_external_changes();
+        (
+            st.workspace_dir.clone(),
+            st.is_demo,
+            st.project_loaded,
+            st.project_rev,
+            st.project.clone(),
+        )
+    };
+
+    if is_demo || !project_loaded {
+        return HttpResponse::ok_json(&json!({
+            "ok": true,
+            "voice_url": null,
+            "bgm_url": null,
+            "has_voice": false,
+            "has_bgm": false,
+            "total_sec": 0.0,
+            "rev": rev,
+        }));
+    }
+
+    let spans = project.computed_shot_spans();
+    if spans.is_empty() {
+        return HttpResponse::ok_json(&json!({
+            "ok": true,
+            "voice_url": null,
+            "bgm_url": null,
+            "has_voice": false,
+            "has_bgm": false,
+            "total_sec": 0.0,
+            "rev": rev,
+        }));
+    }
+
+    let fps = project.chapter.fps.max(1);
+    let fps_f = fps as f64;
+    let total_frames = project.total_frames().max(1);
+    let total_sec = (total_frames as f64) / fps_f;
+
+    let exported_spans: Vec<(String, u32, u32)> = spans
+        .iter()
+        .map(|s| (s.shot_id.clone(), s.start_frame, s.end_frame))
+        .collect();
+
+    let mut voice_spans = Vec::new();
+    for span in &spans {
+        if let Some(shot) = project.shot(&span.shot_id) {
+            for lref in &shot.lines {
+                if let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) {
+                    if let Some(ref audio) = line.audio {
+                        let abs = resolve_workspace_path(&ws, &audio.path);
+                        if abs.is_file() {
+                            let abs_frame = span.start_frame.saturating_add(lref.offset_frames);
+                            voice_spans.push(VoiceMixSpan {
+                                audio_path: abs,
+                                start_sec: (abs_frame as f64) / fps_f,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let duck_windows =
+        compute_bgm_duck_and_dip_windows(Some(&ws), &project, &exported_spans, fps);
+    let mut bgm_spans: Vec<BgmMixSpan> = if !project.chapter.bgm_regions.is_empty() {
+        resolve_bgm_regions_to_mix_spans(&ws, &project, &exported_spans, fps, &duck_windows)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.audio_path.is_file())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if bgm_spans.is_empty() {
+        if let Some(cand) = project.chapter.selected_bgm_candidate() {
+            let abs = resolve_workspace_path(&ws, &cand.audio.path);
+            if abs.is_file() {
+                bgm_spans.push(BgmMixSpan {
+                    audio_path: abs,
+                    start_sec: 0.0,
+                    end_sec: total_sec,
+                    source_in_ms: 0,
+                    source_out_ms: None,
+                    gain_db: DEFAULT_CHAPTER_BGM_GAIN_DB,
+                    duck_db: DEFAULT_CHAPTER_BGM_DUCK_DB,
+                    fade_in_ms: 250,
+                    fade_out_ms: 500,
+                    loop_audio: true,
+                    mute_windows: duck_windows,
+                });
+            }
+        }
+    }
+
+    let has_voice = !voice_spans.is_empty();
+    let has_bgm = !bgm_spans.is_empty();
+
+    let rel_voice = format!("work/watch_stems/voice_r{rev}.wav");
+    let rel_bgm = format!("work/watch_stems/bgm_r{rev}.wav");
+    let abs_voice = ws.join(&rel_voice);
+    let abs_bgm = ws.join(&rel_bgm);
+
+    if has_voice || has_bgm {
+        let already_cached =
+            (!has_voice || abs_voice.is_file()) && (!has_bgm || abs_bgm.is_file());
+        if !already_cached {
+            let stems_dir = ws.join("work").join("watch_stems");
+            if let Err(e) = fs::create_dir_all(&stems_dir) {
+                return HttpResponse::err_json(
+                    500,
+                    "Internal Server Error",
+                    format!("failed to create watch_stems directory: {e}"),
+                );
+            }
+            let nonce = std::process::id();
+            let tmp_master = stems_dir.join(format!(".master_r{rev}_{nonce}.tmp.wav"));
+            let tmp_voice = stems_dir.join(format!(".voice_r{rev}_{nonce}.tmp.wav"));
+            let tmp_bgm = stems_dir.join(format!(".bgm_r{rev}_{nonce}.tmp.wav"));
+
+            if let Err(e) = build_chapter_audio_mix_with_stems(
+                total_sec.max(0.2),
+                48_000,
+                &voice_spans,
+                &bgm_spans,
+                &tmp_master,
+                has_voice.then_some(tmp_voice.as_path()),
+                has_bgm.then_some(tmp_bgm.as_path()),
+            ) {
+                let _ = fs::remove_file(&tmp_master);
+                let _ = fs::remove_file(&tmp_voice);
+                let _ = fs::remove_file(&tmp_bgm);
+                return HttpResponse::err_json(
+                    500,
+                    "Internal Server Error",
+                    format!("failed to build watch audio stems: {e}"),
+                );
+            }
+
+            let _ = fs::remove_file(&tmp_master);
+            if has_voice {
+                let _ = fs::rename(&tmp_voice, &abs_voice);
+            }
+            if has_bgm {
+                let _ = fs::rename(&tmp_bgm, &abs_bgm);
+            }
+        }
+    }
+
+    let rev_tag = format!("r{rev}");
+    let voice_url = if has_voice {
+        media_url_if_exists(&ws, false, &rel_voice, Some(&rev_tag))
+    } else {
+        None
+    };
+    let bgm_url = if has_bgm {
+        media_url_if_exists(&ws, false, &rel_bgm, Some(&rev_tag))
+    } else {
+        None
+    };
+
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "voice_url": voice_url,
+        "bgm_url": bgm_url,
+        "has_voice": has_voice && voice_url.is_some(),
+        "has_bgm": has_bgm && bgm_url.is_some(),
+        "total_sec": total_sec,
+        "rev": rev,
     }))
 }
 

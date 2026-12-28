@@ -259,7 +259,7 @@ pub const WATCH_CSS: &str = r#####"
 .watch-script-row.spk-cast .watch-spk { color: #60a5fa; }
 .watch-script-row.spk-sub { opacity: 0.62; font-style: italic; }
 
-/* Bottom Interactive Full-Chapter Waveform */
+/* Bottom Interactive Dual-Lane dB-Scale Full-Chapter Waveform */
 .watch-wave-legend {
   display: flex;
   flex-wrap: wrap;
@@ -275,10 +275,108 @@ pub const WATCH_CSS: &str = r#####"
   border-radius: 2px;
   display: inline-block;
 }
+.watch-active-music-pill {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.watch-db-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.watch-wave-grid {
+  display: grid;
+  grid-template-columns: 196px 1fr;
+  gap: 8px;
+  align-items: stretch;
+}
+.watch-track-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: space-between;
+}
+.watch-track-ctrl {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.watch-track-ctrl.is-muted {
+  opacity: 0.72;
+}
+.watch-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.watch-track-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.watch-track-swatch {
+  width: 4px;
+  height: 12px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.watch-track-mute {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.watch-track-mute.is-on {
+  background: #16a34a;
+  border-color: #15803d;
+  color: #ffffff;
+}
+.watch-track-mute.is-muted {
+  background: #991b1b;
+  border-color: #7f1d1d;
+  color: #ffffff;
+}
+.watch-vol-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.watch-vol-slider {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.watch-vol-val {
+  width: 36px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
 .watch-wave-wrap {
   position: relative;
   width: 100%;
-  height: 96px;
+  height: 112px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border-strong);

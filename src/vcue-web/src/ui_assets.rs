@@ -117,6 +117,8 @@ mod tests {
         assert!(css.contains(".ff-strip"));
         assert!(css.contains(".watch-shell"));
         assert!(css.contains(".watch-wave-canvas"));
+        assert!(css.contains(".watch-wave-grid"));
+        assert!(css.contains(".watch-track-mute"));
         assert!(css.contains(".btn-fixed-again"));
 
         let js = render_app_js();
@@ -126,6 +128,12 @@ mod tests {
             "renderWatchTab",
             "afterRenderWatchTab",
             "/api/v0/watch",
+            "/api/v0/audio-stems",
+            "watch-voice-audio",
+            "watch-bgm-audio",
+            "watch-toggle-voice-mute",
+            "watch-toggle-music-mute",
+            "v0.wave.db_scale",
             "/api/version",
             "/api/remarks/lico-session",
             "remarks.fixed_watch_again",

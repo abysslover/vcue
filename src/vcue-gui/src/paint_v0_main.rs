@@ -37,7 +37,7 @@ pub(crate) fn paint_v0_main_tab(
     let total_w = (bounds[2] - bounds[0]).max(320.0);
     let total_h = (bounds[3] - bounds[1]).max(240.0);
 
-    let wave_h = V0_WAVE_TOTAL_H.min((total_h * 0.24).max(96.0));
+    let wave_h = V0_WAVE_TOTAL_H.min((total_h * 0.24).max(108.0));
     let wave_y0 = (bounds[3] - wave_h).max(bounds[1] + 180.0);
     let top_y1 = (wave_y0 - 8.0).max(bounds[1] + 160.0);
 

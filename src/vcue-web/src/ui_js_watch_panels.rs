@@ -1,10 +1,11 @@
-//! Embedded JS helpers for V10 `0. Watch` right-side Bible Script panel,
-//! bottom interactive full-chapter waveform `<canvas>`, and live Lico remarks list.
+//! Embedded JS helpers for V12 `0. Watch` right-side Bible Script panel,
+//! bottom interactive dual-lane dB-scale (`-56..-10 dB`) Voice & Music waveform `<canvas>`
+//! with per-track Mute/Volume controls, and live Lico remarks list.
 
 pub const JS_WATCH_PANELS: &str = r#####"(function () {
   const V = window.VCUE;
   const { esc, t, tf } = V;
-  const WAVE_COLORS = ["#3b82f6", "#10b981", "#a855f7", "#06b6d4", "#f97316", "#ec4899"];
+  const WAVE_COLORS = ["#4f9dde", "#d9774f", "#9a87df", "#6fae5a", "#ec4899", "#06b6d4"];
 
   function fmtSec(sec) {
     const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
@@ -28,13 +29,86 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     return ctx.shot_id + timeTxt;
   }
 
+  function fmtGodDuckDb(db) {
+    if (db == null || !Number.isFinite(db)) return "";
+    return Math.abs(db - Math.round(db)) < 0.05 ? String(Math.round(db)) : db.toFixed(1);
+  }
+
+  function renderWaveCardHtml(W) {
+    const wf = (W.watch && W.watch.waveform) || {};
+    const spans = wf.music_spans || [];
+    const seen = [];
+    for (const sp of spans) {
+      const ci = sp.color_index || 0;
+      if (!seen.some((x) => x.ci === ci)) seen.push({ ci, label: sp.label || "" });
+      if (seen.length >= 4) break;
+    }
+    const pieceLegend = seen.length
+      ? seen.map((p) => {
+          const col = WAVE_COLORS[p.ci % WAVE_COLORS.length];
+          return '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:' + col + '"></span>' + esc(p.label) + "</span>";
+        }).join("")
+      : '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:' + WAVE_COLORS[0] + '"></span>' + esc(t("v0.wave.legend_music", "Music")) + "</span>";
+
+    const hasGodDuck = wf.god_duck_db != null && Number.isFinite(wf.god_duck_db);
+    const godLabel = hasGodDuck
+      ? tf("v0.wave.legend_god_duck", { db: fmtGodDuckDb(wf.god_duck_db) }, "God (" + fmtGodDuckDb(wf.god_duck_db) + " dB)")
+      : t("v0.wave.legend_god", "God (No Music)");
+    const godDotStyle = hasGodDuck
+      ? "background:#d99b26;border:1px solid #fbbf24"
+      : "background:#0a0d12;border:1px solid #f5b942";
+    const hasDips = Array.isArray(wf.dip_windows) && wf.dip_windows.length > 0;
+    const onLbl = t("v0.track.on", "ON");
+    const mutedLbl = t("v0.track.muted", "MUTE");
+
+    return '<section class="watch-wave-card">' +
+      '<div class="watch-wave-legend">' +
+        pieceLegend +
+        '<span class="watch-leg-item"><span class="watch-leg-dot" style="' + godDotStyle + '"></span>' + esc(godLabel) + "</span>" +
+        (hasDips
+          ? '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#ec4899"></span>' + esc(t("v0.wave.legend_dip", "Dip")) + "</span>"
+          : "") +
+        '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#fbbf24"></span>' + esc(t("v0.wave.legend_voice", "Voice")) + "</span>" +
+        '<span class="watch-leg-item"><span class="watch-leg-dot" style="background:#ef4444"></span>' + esc(t("v0.wave.legend_remark", "Remark")) + "</span>" +
+        '<span id="watch-active-music" class="watch-active-music-pill"></span>' +
+        '<span class="watch-db-badge">' + esc(t("v0.wave.db_scale", "-56..-10 dB")) + "</span>" +
+        '<span class="section-sub">' + esc(t("remarks.range_hint", "Drag waveform to select range")) + "</span>" +
+      "</div>" +
+      '<div class="watch-wave-grid">' +
+        '<div class="watch-track-col">' +
+          '<div class="watch-track-ctrl voice' + (W.voiceMuted ? " is-muted" : "") + '">' +
+            '<div class="watch-track-head">' +
+              '<span class="watch-track-name"><span class="watch-track-swatch" style="background:#fbbf24"></span>' + esc(t("v0.track.voice", "Voice")) + "</span>" +
+              '<button id="watch-voice-mute-btn" class="watch-track-mute ' + (W.voiceMuted ? "is-muted" : "is-on") + '" data-act="watch-toggle-voice-mute">' + esc(W.voiceMuted ? mutedLbl : onLbl) + "</button>" +
+            "</div>" +
+            '<div class="watch-vol-row">' +
+              '<input id="watch-voice-vol" class="watch-vol-slider" type="range" min="0" max="150" step="5" value="' + esc(String(W.voiceVol)) + '" data-input="watch-voice-vol" />' +
+              '<span id="watch-voice-vol-val" class="watch-vol-val">' + esc(String(W.voiceVol)) + "%</span>" +
+            "</div>" +
+          "</div>" +
+          '<div class="watch-track-ctrl music' + (W.musicMuted ? " is-muted" : "") + '">' +
+            '<div class="watch-track-head">' +
+              '<span class="watch-track-name"><span class="watch-track-swatch" style="background:#4f9dde"></span>' + esc(t("v0.track.music", "Music")) + "</span>" +
+              '<button id="watch-music-mute-btn" class="watch-track-mute ' + (W.musicMuted ? "is-muted" : "is-on") + '" data-act="watch-toggle-music-mute">' + esc(W.musicMuted ? mutedLbl : onLbl) + "</button>" +
+            "</div>" +
+            '<div class="watch-vol-row">' +
+              '<input id="watch-music-vol" class="watch-vol-slider" type="range" min="0" max="150" step="5" value="' + esc(String(W.musicVol)) + '" data-input="watch-music-vol" />' +
+              '<span id="watch-music-vol-val" class="watch-vol-val">' + esc(String(W.musicVol)) + "%</span>" +
+            "</div>" +
+          "</div>" +
+        "</div>" +
+        '<div class="watch-wave-wrap"><canvas id="watch-wave-canvas" class="watch-wave-canvas"></canvas></div>' +
+      "</div>" +
+    "</section>";
+  }
+
   function drawWaveform(W, totalFrames, curGlobalFrame, hasRange) {
     const canvas = document.getElementById("watch-wave-canvas");
     if (!canvas || !W.watch || !W.watch.waveform) return;
     const wf = W.watch.waveform;
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(200, Math.floor(rect.width || 640));
-    const cssH = Math.max(60, Math.floor(rect.height || 96));
+    const cssH = Math.max(84, Math.floor(rect.height || 112));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== cssW * dpr || canvas.height !== cssH * dpr) {
       canvas.width = cssW * dpr;
@@ -45,67 +119,115 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     ctx.save();
     ctx.scale(dpr, dpr);
 
+    const sepH = 2;
+    const voiceH = Math.floor((cssH - sepH) / 2);
+    const musicY = voiceH + sepH;
+    const musicH = cssH - musicY;
+
+    // Base dark canvas
     ctx.fillStyle = "#0b0f17";
     ctx.fillRect(0, 0, cssW, cssH);
 
+    // --- TOP LANE: VOICE (-56..-10 dB) ---
+    const voiceMidY = voiceH * 0.5;
+    const voiceMaxAmp = Math.max(6, voiceH * 0.43);
+    ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+    ctx.fillRect(0, Math.round(voiceMidY), cssW, 1);
+
+    const vPeaks = wf.voice_peaks_db || [];
+    const hasVoicePeaks = vPeaks.some((v) => v > 0.002);
+    ctx.fillStyle = W.voiceMuted ? "rgba(251, 191, 36, 0.28)" : "#fbbf24";
+    if (hasVoicePeaks) {
+      const barW = cssW / vPeaks.length;
+      for (let i = 0; i < vPeaks.length; i++) {
+        const amp = Math.max(0, Math.min(1, vPeaks[i] || 0));
+        if (amp <= 0.002) continue;
+        const h = Math.max(2, amp * voiceMaxAmp * 2);
+        ctx.fillRect(i * barW, voiceMidY - h / 2, Math.max(1, barW - 0.5), h);
+      }
+    } else {
+      const indH = Math.max(5, Math.min(10, Math.round(voiceH * 0.22)));
+      for (const vw of (wf.voice_windows || [])) {
+        const x0 = vw[0] * cssW;
+        const x1 = vw[1] * cssW;
+        ctx.fillRect(x0, voiceMidY - indH / 2, Math.max(2, x1 - x0), indH);
+      }
+    }
+
+    // Lane separator
+    ctx.fillStyle = "#263042";
+    ctx.fillRect(0, voiceH, cssW, sepH);
+
+    // --- BOTTOM LANE: MUSIC (-56..-10 dB) ---
     const spans = wf.music_spans || [];
     for (const ms of spans) {
       const x0 = ms.start_frac * cssW;
       const x1 = ms.end_frac * cssW;
       const col = WAVE_COLORS[(ms.color_index || 0) % WAVE_COLORS.length];
       ctx.fillStyle = col + "22";
-      ctx.fillRect(x0, 0, Math.max(1, x1 - x0), cssH);
+      ctx.fillRect(x0, musicY, Math.max(1, x1 - x0), musicH);
     }
 
+    const hasGodDuck = wf.god_duck_db != null && Number.isFinite(wf.god_duck_db);
     for (const gw of (wf.god_windows || [])) {
       const x0 = gw[0] * cssW;
       const x1 = gw[1] * cssW;
-      ctx.fillStyle = "rgba(5, 7, 11, 0.88)";
-      ctx.fillRect(x0, 0, Math.max(2, x1 - x0), cssH);
-      ctx.fillStyle = "rgba(245, 185, 66, 0.45)";
-      ctx.fillRect(x0, cssH - 3, Math.max(2, x1 - x0), 3);
+      ctx.fillStyle = hasGodDuck ? "rgba(217, 155, 38, 0.16)" : "rgba(5, 7, 11, 0.85)";
+      ctx.fillRect(x0, musicY, Math.max(2, x1 - x0), musicH);
+      ctx.fillStyle = hasGodDuck ? "rgba(251, 191, 36, 0.65)" : "rgba(245, 185, 66, 0.45)";
+      ctx.fillRect(x0, musicY, Math.max(2, x1 - x0), 2);
     }
 
-    ctx.fillStyle = "#f5b942";
-    for (const vw of (wf.voice_windows || [])) {
-      const x0 = vw[0] * cssW;
-      const x1 = vw[1] * cssW;
-      ctx.fillRect(x0, 2, Math.max(2, x1 - x0), 5);
+    for (const dw of (wf.dip_windows || [])) {
+      const x0 = dw[0] * cssW;
+      const x1 = dw[1] * cssW;
+      ctx.fillStyle = "rgba(236, 72, 153, 0.20)";
+      ctx.fillRect(x0, musicY, Math.max(2, x1 - x0), musicH);
+      ctx.fillStyle = "#ec4899";
+      ctx.fillRect(x0, musicY, Math.max(2, x1 - x0), 2);
     }
 
-    const peaks = wf.peaks || [];
-    const midY = cssH * 0.56;
-    const maxAmp = cssH * 0.36;
-    if (peaks.length > 0) {
-      const barW = cssW / peaks.length;
-      for (let i = 0; i < peaks.length; i++) {
-        const amp = Math.max(0, Math.min(1, peaks[i] || 0));
+    const musicMidY = musicY + musicH * 0.5;
+    const musicMaxAmp = Math.max(6, musicH * 0.43);
+    ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+    ctx.fillRect(0, Math.round(musicMidY), cssW, 1);
+
+    const mPeaks = (wf.music_peaks_db && wf.music_peaks_db.length) ? wf.music_peaks_db : (wf.peaks || []);
+    if (mPeaks.length > 0) {
+      const barW = cssW / mPeaks.length;
+      ctx.save();
+      if (W.musicMuted) ctx.globalAlpha = 0.28;
+      for (let i = 0; i < mPeaks.length; i++) {
+        const amp = Math.max(0, Math.min(1, mPeaks[i] || 0));
         if (amp <= 0.002) continue;
-        const frac = (i + 0.5) / peaks.length;
+        const frac = (i + 0.5) / mPeaks.length;
+        if (!hasGodDuck && (wf.god_windows || []).some((gw) => frac >= gw[0] && frac < gw[1])) continue;
         const ms = spans.find((s) => frac >= s.start_frac && frac <= s.end_frac);
         ctx.fillStyle = ms ? WAVE_COLORS[(ms.color_index || 0) % WAVE_COLORS.length] : "#64748b";
-        const h = Math.max(2, amp * maxAmp * 2);
-        ctx.fillRect(i * barW, midY - h / 2, Math.max(1, barW - 0.5), h);
+        const h = Math.max(2, amp * musicMaxAmp * 2);
+        ctx.fillRect(i * barW, musicMidY - h / 2, Math.max(1, barW - 0.5), h);
       }
+      ctx.restore();
     }
 
+    // --- SHARED OVERLAYS SPANNING BOTH LANES ---
     const partBorders = wf.part_borders || [];
-    const actLabelY = partBorders.length > 0 ? 25 : 18;
+    const actLabelY = partBorders.length > 0 ? 24 : 13;
     ctx.font = "10px monospace";
     for (const ab of (wf.act_borders || [])) {
       const x = Math.round(ab[0] * cssW) + 0.5;
-      ctx.strokeStyle = "rgba(255,255,255,0.55)";
+      ctx.strokeStyle = "rgba(255,255,255,0.48)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, cssH);
       ctx.stroke();
-      ctx.fillStyle = "rgba(255,255,255,0.8)";
+      ctx.fillStyle = "rgba(255,255,255,0.82)";
       ctx.fillText(String(ab[1] || "").slice(0, 14), x + 4, actLabelY);
     }
 
     if (partBorders.length > 0) {
-      ctx.font = "bold 10.5px monospace";
+      ctx.font = "bold 10px monospace";
       for (const pb of partBorders) {
         const x = Math.round(pb[0] * cssW) + 0.5;
         const lbl = String(pb[1] || "").slice(0, 12);
@@ -137,7 +259,7 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       ctx.stroke();
       ctx.fillStyle = "#ef4444";
       ctx.beginPath();
-      ctx.arc(rx, 11, 3.2, 0, Math.PI * 2);
+      ctx.arc(rx, 10, 3.0, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -146,9 +268,9 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       const re = Math.max(W.rangeStartGlobal, W.rangeEndGlobal);
       const x0 = (rs / total) * cssW;
       const x1 = (re / total) * cssW;
-      ctx.fillStyle = "rgba(59, 130, 246, 0.28)";
+      ctx.fillStyle = "rgba(56, 189, 248, 0.25)";
       ctx.fillRect(x0, 0, Math.max(3, x1 - x0), cssH);
-      ctx.strokeStyle = "#60a5fa";
+      ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x0, 0.5, Math.max(3, x1 - x0), cssH - 1);
     }
@@ -292,14 +414,150 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     });
   }
 
+  function getStemElements() {
+    return {
+      watchVoiceAudio: document.getElementById("watch-voice-audio"),
+      watchBgmAudio: document.getElementById("watch-bgm-audio")
+    };
+  }
+
+  function hasSeparateStems(W) {
+    return !!(W.stems && (W.stems.has_voice || W.stems.has_bgm));
+  }
+
+  function applyGainToAudioEl(W, el, muted, volPct) {
+    if (!el) return;
+    const gainVal = Math.max(0, Math.min(1.5, (Number(volPct) || 0) / 100));
+    el.muted = !!muted;
+    let node = W.stemGains.get(el);
+    if (gainVal > 1.0 && !node && (window.AudioContext || window.webkitAudioContext)) {
+      try {
+        if (!W.audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          W.audioCtx = new Ctx();
+        }
+        const src = W.audioCtx.createMediaElementSource(el);
+        node = W.audioCtx.createGain();
+        src.connect(node);
+        node.connect(W.audioCtx.destination);
+        W.stemGains.set(el, node);
+      } catch (_) {
+        node = null;
+      }
+    }
+    if (node) {
+      if (W.audioCtx && W.audioCtx.state === "suspended") W.audioCtx.resume().catch(() => {});
+      el.volume = 1;
+      node.gain.value = muted ? 0 : gainVal;
+    } else {
+      el.volume = Math.max(0, Math.min(1, gainVal));
+    }
+  }
+
+  function applyTrackAudioSettings(W) {
+    const { watchVoiceAudio, watchBgmAudio } = getStemElements();
+    applyGainToAudioEl(W, watchVoiceAudio, W.voiceMuted, W.voiceVol);
+    applyGainToAudioEl(W, watchBgmAudio, W.musicMuted, W.musicVol);
+    const vid = document.getElementById("watch-video");
+    if (vid) vid.muted = hasSeparateStems(W);
+  }
+
+  function bindStemSources(W) {
+    const { watchVoiceAudio, watchBgmAudio } = getStemElements();
+    const st = W.stems || {};
+    for (const [el, url] of [[watchVoiceAudio, st.voice_url || ""], [watchBgmAudio, st.bgm_url || ""]]) {
+      if (!el) continue;
+      if (el.dataset.stemSrc !== url) {
+        el.dataset.stemSrc = url;
+        if (url) el.src = url;
+        else el.removeAttribute("src");
+      }
+    }
+    applyTrackAudioSettings(W);
+  }
+
+  function pauseStemAudio() {
+    const { watchVoiceAudio, watchBgmAudio } = getStemElements();
+    for (const aud of [watchVoiceAudio, watchBgmAudio]) {
+      if (aud && !aud.paused) { try { aud.pause(); } catch (_) {} }
+    }
+  }
+
+  function setStemPlaybackRate(speed) {
+    const { watchVoiceAudio, watchBgmAudio } = getStemElements();
+    if (watchVoiceAudio) watchVoiceAudio.playbackRate = speed;
+    if (watchBgmAudio) watchBgmAudio.playbackRate = speed;
+  }
+
+  function ensureStemsLoaded(W, onReadyPlay) {
+    if (!W.watch || (V.S && V.S.data && V.S.data.is_demo)) return Promise.resolve(null);
+    const rev = W.watch.project_rev;
+    if (W.stems && W.stems.rev === rev) {
+      bindStemSources(W);
+      return Promise.resolve(W.stems);
+    }
+    if (W.stemsPromise) return W.stemsPromise;
+    W.stemsPromise = V.apiGet("/api/v0/audio-stems")
+      .then((res) => {
+        W.stems = res || null;
+        bindStemSources(W);
+        if (W.playing && onReadyPlay) onReadyPlay();
+        return W.stems;
+      })
+      .catch(() => null)
+      .finally(() => { W.stemsPromise = null; });
+    return W.stemsPromise;
+  }
+
+  function syncStemAudio(W, targetSec, shouldPlay, forceSeek) {
+    const { watchVoiceAudio, watchBgmAudio } = getStemElements();
+    const vid = document.getElementById("watch-video");
+    if (!hasSeparateStems(W)) {
+      if (vid) vid.muted = false;
+      if (shouldPlay && W.watch && !W.stems && !W.stemsPromise) {
+        ensureStemsLoaded(W, () => syncStemAudio(W, targetSec, true, true));
+      }
+      return;
+    }
+    if (vid) vid.muted = true;
+    applyTrackAudioSettings(W);
+    for (const aud of [watchVoiceAudio, watchBgmAudio]) {
+      if (!aud || !aud.dataset.stemSrc) continue;
+      if (!shouldPlay) {
+        if (!aud.paused) { try { aud.pause(); } catch (_) {} }
+        if (forceSeek && aud.readyState >= 1) { try { aud.currentTime = targetSec; } catch (_) {} }
+        continue;
+      }
+      const drift = Math.abs((aud.currentTime || 0) - targetSec);
+      if ((forceSeek || drift > 0.35) && aud.readyState >= 1) {
+        try { aud.currentTime = targetSec; } catch (_) {}
+      } else if (aud.readyState < 1) {
+        aud.addEventListener("loadedmetadata", () => {
+          try { aud.currentTime = targetSec; } catch (_) {}
+          if (W.playing) { aud.playbackRate = W.speed; aud.play().catch(() => {}); }
+        }, { once: true });
+      }
+      aud.playbackRate = W.speed;
+      if (aud.paused) aud.play().catch(() => {});
+    }
+  }
+
   V.WatchPanels = {
     fmtSec,
     isGodSpeaker,
     formatContextPill,
+    renderWaveCardHtml,
     drawWaveform,
     bindWaveCanvas,
     renderScriptListHtml,
-    renderRemarksListHtml
+    renderRemarksListHtml,
+    hasSeparateStems,
+    applyTrackAudioSettings,
+    bindStemSources,
+    pauseStemAudio,
+    setStemPlaybackRate,
+    ensureStemsLoaded,
+    syncStemAudio
   };
 })();
 "#####;

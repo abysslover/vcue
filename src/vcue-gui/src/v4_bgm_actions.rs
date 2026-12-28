@@ -3,10 +3,10 @@
 //! click-to-play (`PlayChapterAudioAt`) mixing voices + BGM regions + God-speech mute windows.
 
 use crate::state::WorkbenchState;
-use crate::workspace::{prepare_shot_audio_preview_wav, resolve_workspace_path};
+use crate::workspace::{prepare_shot_audio_preview_wav_with_gains, resolve_workspace_path};
 use std::fs;
 use std::path::PathBuf;
-use vcue_audio::sync::{build_chapter_audio_mix_wav, BgmMixSpan, VoiceMixSpan};
+use vcue_audio::sync::{build_chapter_audio_mix_with_gains, BgmMixSpan, VoiceMixSpan};
 use vcue_audio::wav::read_wav_header;
 use vcue_audio::ChapterAudioPlayer;
 use vcue_core::{
@@ -36,6 +36,29 @@ impl WorkbenchState {
         self.refresh_shot_audio_player();
     }
 
+    pub(crate) fn v0_track_linear_gains(&self) -> (f32, f32) {
+        let voice_gain = if self.v0.voice_muted {
+            0.0
+        } else {
+            10_f32.powf(self.v0.voice_gain_db as f32 / 20.0)
+        };
+        let bgm_gain = if self.v0.music_muted {
+            0.0
+        } else {
+            10_f32.powf(self.v0.music_gain_db as f32 / 20.0)
+        };
+        (voice_gain, bgm_gain)
+    }
+
+    pub(crate) fn v0_track_mix_key(&self) -> (bool, i32, bool, i32) {
+        (
+            self.v0.voice_muted,
+            self.v0.voice_gain_db,
+            self.v0.music_muted,
+            self.v0.music_gain_db,
+        )
+    }
+
     pub(crate) fn refresh_shot_audio_player(&mut self) {
         self.audio_player.stop();
         self.bgm_preview_playing = false;
@@ -45,9 +68,14 @@ impl WorkbenchState {
         let Some(shot_id) = self.current_shot().map(|s| s.id.clone()) else {
             return;
         };
-        if let Some(wav_path) =
-            prepare_shot_audio_preview_wav(&self.workspace_dir, &self.project, &shot_id)
-        {
+        let (vg, bg) = self.v0_track_linear_gains();
+        if let Some(wav_path) = prepare_shot_audio_preview_wav_with_gains(
+            &self.workspace_dir,
+            &self.project,
+            &shot_id,
+            vg,
+            bg,
+        ) {
             let _ = self.audio_player.load_wav(&wav_path);
             self.audio_player.set_muted(self.audio_muted);
             self.audio_player.seek_frame(self.playhead_frame);
@@ -288,7 +316,10 @@ impl WorkbenchState {
         if self.is_demo || !self.project_loaded {
             return None;
         }
-        if self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen) {
+        let track_key = self.v0_track_mix_key();
+        if self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen)
+            && self.bgm_ui.chapter_mix_track_key == Some(track_key)
+        {
             if let Some(ref p) = self.bgm_ui.chapter_mix_path {
                 if p.is_file() {
                     return Some(p.clone());
@@ -314,7 +345,8 @@ impl WorkbenchState {
         for span in &spans {
             if let Some(shot) = self.project.shot(&span.shot_id) {
                 for lref in &shot.lines {
-                    if let Some(line) = self.project.line(&lref.line_id) {
+                    if let Some(line) = self.project.line(&lref.line_id).filter(|l| !l.subtitle_only)
+                    {
                         if let Some(ref audio) = line.audio {
                             let abs = resolve_workspace_path(&self.workspace_dir, &audio.path);
                             if abs.is_file() {
@@ -377,18 +409,47 @@ impl WorkbenchState {
             return None;
         }
 
+        let (voice_gain, bgm_gain) = self.v0_track_linear_gains();
         let out_dir = self.workspace_dir.join("work").join("preview_audio");
         let _ = fs::create_dir_all(&out_dir);
         let mix_path = out_dir.join("chapter_bgm_preview_mix.wav");
-        build_chapter_audio_mix_wav(total_sec.max(0.2), 48_000, &voice_spans, &bgm_spans, &mix_path)
-            .ok()?;
+        build_chapter_audio_mix_with_gains(
+            total_sec.max(0.2),
+            48_000,
+            &voice_spans,
+            &bgm_spans,
+            voice_gain,
+            bgm_gain,
+            &mix_path,
+        )
+        .ok()?;
 
         self.bgm_ui.chapter_mix_cache_gen = Some(self.project_mutation_gen);
+        self.bgm_ui.chapter_mix_track_key = Some(track_key);
         self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
         Some(mix_path)
     }
 
-    fn action_play_chapter_audio_at(&mut self, ratio: f32) {
+    pub(crate) fn rebuild_live_audio_after_track_change(&mut self) {
+        self.bgm_ui.chapter_mix_cache_gen = None;
+        self.bgm_ui.chapter_mix_track_key = None;
+        if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
+            let ratio = if self.bgm_preview_dur_sec > 0.0 {
+                (self.bgm_preview_pos_sec / self.bgm_preview_dur_sec).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            self.action_play_chapter_audio_at(ratio);
+        } else if self.playing && !self.is_demo {
+            let cur_f = self.playhead_frame;
+            self.refresh_shot_audio_player();
+            if self.review.review_speed.is_realtime() && !self.audio_muted {
+                let _ = self.audio_player.play_from_frame(cur_f);
+            }
+        }
+    }
+
+    pub(crate) fn action_play_chapter_audio_at(&mut self, ratio: f32) {
         let frac = if ratio.is_finite() {
             ratio.clamp(0.0, 1.0)
         } else {
@@ -434,8 +495,10 @@ impl WorkbenchState {
         self.playing = false;
         self.clear_seam_loop();
 
+        let track_key = self.v0_track_mix_key();
         let already_loaded_mix = self.bgm_ui.is_chapter_mix
             && self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen)
+            && self.bgm_ui.chapter_mix_track_key == Some(track_key)
             && self.audio_player.has_loaded_audio();
 
         if let Some(mix_path) = self.ensure_chapter_audio_preview_mix_wav() {

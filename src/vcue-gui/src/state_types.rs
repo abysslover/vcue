@@ -175,6 +175,7 @@ pub struct BgmUiState {
     pub is_chapter_mix: bool,
     pub preview_label: String,
     pub chapter_mix_cache_gen: Option<u64>,
+    pub chapter_mix_track_key: Option<(bool, i32, bool, i32)>,
     pub chapter_mix_path: Option<PathBuf>,
 }
 
@@ -214,6 +215,10 @@ pub struct V0MainState {
     pub fallback_blocking_shot_id: Option<String>,
     pub fallback_blocking_frame: Option<RgbFrame>,
     pub chapter_audio_loaded: bool,
+    pub voice_muted: bool,
+    pub voice_gain_db: i32,
+    pub music_muted: bool,
+    pub music_gain_db: i32,
     pub(crate) project_disk_stamp: Option<DiskFileStamp>,
     pub(crate) remarks_disk_stamp: Option<DiskFileStamp>,
     pub(crate) last_watch_poll: Option<Instant>,
@@ -229,6 +234,10 @@ impl V0MainState {
         self.fallback_blocking_shot_id = None;
         self.fallback_blocking_frame = None;
         self.chapter_audio_loaded = false;
+        self.voice_muted = false;
+        self.voice_gain_db = 0;
+        self.music_muted = false;
+        self.music_gain_db = 0;
         self.project_disk_stamp = None;
         self.remarks_disk_stamp = None;
         self.last_watch_poll = None;
