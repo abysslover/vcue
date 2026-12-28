@@ -12,6 +12,10 @@ pub mod server;
 pub mod state;
 mod state_helpers;
 pub mod ui_assets;
+mod ui_css;
+mod ui_js_audio_video;
+mod ui_js_core;
+mod ui_js_plan_chars;
 
 pub use server::{start_web_server, WebServerConfig, WebServerHandle};
 pub use state::{

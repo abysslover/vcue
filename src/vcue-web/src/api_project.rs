@@ -77,19 +77,15 @@ fn handle_fs_list(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Http
     let (workspace_dir_str, remembered_dir) = {
         let st = lock_state(state);
         let ws = st.workspace_dir.to_string_lossy().into_owned();
-        let rem = match kind.to_ascii_lowercase().as_str() {
-            "plan" => st.last_plan_dir.clone(),
-            "wav" | "mp4" | "png" => st.last_media_dir.clone(),
-            "project" | "episode" => st.last_project_dir.clone(),
-            _ => None,
-        };
+        let rem = st.remembered_dir_for_kind(&kind);
         (ws, rem)
     };
 
     let home_dir = user_home_dir();
+    let valid_remembered = remembered_dir.clone().filter(|d| Path::new(d).is_dir());
     // Keep user-supplied or remembered paths verbatim (never canonicalize FUSE/symlink paths).
     let chosen_str = requested_dir
-        .or_else(|| remembered_dir.filter(|d| Path::new(d).is_dir()))
+        .or(valid_remembered)
         .unwrap_or_else(|| {
             if Path::new(&workspace_dir_str).is_dir() {
                 workspace_dir_str.clone()
@@ -166,6 +162,7 @@ fn handle_fs_list(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Http
         "parent_dir": parent_dir,
         "home_dir": home_dir,
         "workspace_dir": workspace_dir_str,
+        "remembered_dir": remembered_dir,
         "dirs": dirs_json,
         "files": files_json,
     }))
@@ -190,12 +187,8 @@ fn handle_fs_native_dialog(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| {
             let st = lock_state(state);
-            match kind.as_str() {
-                "plan" => st.last_plan_dir.clone(),
-                "wav" | "mp4" | "png" => st.last_media_dir.clone(),
-                _ => st.last_project_dir.clone(),
-            }
-            .unwrap_or_else(|| st.workspace_dir.to_string_lossy().into_owned())
+            st.remembered_dir_for_kind(&kind)
+                .unwrap_or_else(|| st.workspace_dir.to_string_lossy().into_owned())
         });
 
     let is_folder = matches!(kind.as_str(), "project" | "episode");
@@ -323,7 +316,10 @@ fn handle_import_plan(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         match create_project_from_markdown_plan(&plan_path, &target_dir) {
             Ok((_proj, _hist, summary)) => {
                 st.reload_workspace_dir(&target_dir);
-                st.source_plan_path = Some(plan_path_str.to_string());
+                if st.source_plan_path() != Some(plan_path_str) {
+                    st.set_source_plan_path(Some(plan_path_str.to_string()));
+                    let _ = st.persist_workspace();
+                }
                 let s_shots = summary.shots_imported.to_string();
                 let s_chars = summary.characters_imported.to_string();
                 let s_lines = summary.lines_imported.to_string();
@@ -362,7 +358,7 @@ fn handle_import_plan(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
                 Err(e) => return HttpResponse::bad_request(e),
             }
         };
-        st.source_plan_path = Some(plan_path_str.to_string());
+        st.set_source_plan_path(Some(plan_path_str.to_string()));
         if let Err(e) = st.persist_workspace() {
             return HttpResponse::bad_request(e);
         }
@@ -393,8 +389,8 @@ fn handle_reload_plan(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-        .or_else(|| st.source_plan_path.clone())
-        .or_else(|| st.last_plan_path.clone());
+        .or_else(|| st.source_plan_path().map(ToOwned::to_owned))
+        .or_else(|| st.prefs.last_plan_path.clone());
     let Some(plan_path_str) = plan_path_str else {
         return HttpResponse::bad_request("no source_plan_path recorded for reload");
     };
@@ -419,7 +415,7 @@ fn handle_reload_plan(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
             Err(e) => return HttpResponse::bad_request(e),
         }
     };
-    st.source_plan_path = Some(plan_path_str.clone());
+    st.set_source_plan_path(Some(plan_path_str.clone()));
     st.record_recent_plan(&plan_path_str);
     if let Err(e) = st.persist_workspace() {
         return HttpResponse::bad_request(e);
@@ -464,7 +460,6 @@ fn handle_new_project(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
     if let Err(e) = create_blank_v4_project(&out_dir, title) {
         return HttpResponse::bad_request(e);
     }
-    st.source_plan_path = None;
     st.reload_workspace_dir(&out_dir);
     let dir_s = out_dir.display().to_string();
     let msg = st.i18n.tf("status.blank_created", &[("dir", &dir_s)]);
@@ -490,7 +485,6 @@ fn handle_open_project(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         return HttpResponse::bad_request(format!("directory not found: {dir_str}"));
     }
     let mut st = lock_state(state);
-    st.source_plan_path = None;
     st.reload_workspace_dir(&dir);
     let msg = st.status_message.clone();
     HttpResponse::ok_json(&st.ok_response_json(msg))
@@ -516,7 +510,6 @@ fn handle_import_episode(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
 
     let mut st = lock_state(state);
     if src_dir.join(PROJECT_V4_FILENAME).is_file() {
-        st.source_plan_path = None;
         st.reload_workspace_dir(&src_dir);
         let msg = st.status_message.clone();
         return HttpResponse::ok_json(&st.ok_response_json(msg));
@@ -547,7 +540,6 @@ fn handle_import_episode(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
             if let Some(director_root) = parent.parent() {
                 match import_director_to_v4(director_root, name, &out_dir) {
                     Ok(rep) => {
-                        st.source_plan_path = None;
                         st.reload_workspace_dir(&out_dir);
                         let s_shots = rep.shots_count.to_string();
                         let s_lines = rep.lines_count.to_string();
@@ -587,7 +579,10 @@ fn handle_import_episode(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
             Ok((_p, _h, summary)) => {
                 st.record_recent_plan(&plan_verbatim);
                 st.reload_workspace_dir(&out_dir);
-                st.source_plan_path = Some(plan_verbatim);
+                if st.source_plan_path() != Some(plan_verbatim.as_str()) {
+                    st.set_source_plan_path(Some(plan_verbatim));
+                    let _ = st.persist_workspace();
+                }
                 let s_shots = summary.shots_imported.to_string();
                 let s_lines = summary.lines_imported.to_string();
                 let s_dir = out_dir.display().to_string();

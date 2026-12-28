@@ -714,6 +714,52 @@ fn web_api_media_range_guard_repair_and_export_gates() {
     srv.shutdown();
 }
 
+#[test]
+fn web_ui_assets_and_plan_prefs_persist_across_server_restart() {
+    let _g = serial_guard();
+    let ws = scratch_dir("restart_ws");
+    let cfg_dir = scratch_dir("restart_cfg");
+    std::env::set_var(CONFIG_DIR_ENV, &cfg_dir);
+    let real_plans = scratch_dir("restart_plans");
+    let plan_file = real_plans.join("chapter_09.md");
+    fs::write(&plan_file, GEN09_V31_PLAN).unwrap();
+    let sym_dir = scratch_dir("restart_sym").join("drive_mount");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_plans, &sym_dir).expect("create symlink");
+    let verbatim_plan = if sym_dir.exists() { sym_dir.join("chapter_09.md") } else { plan_file };
+    let verbatim_str = verbatim_plan.to_string_lossy().to_string();
+    let verbatim_dir = verbatim_plan.parent().unwrap().to_string_lossy().to_string();
+
+    let mut srv1 = start_web_server(WebServerConfig {
+        workspace_dir: ws, port: 0, auto_port_fallback: true, lang_override: None, demo: false,
+    }).expect("start srv1");
+    let p1 = srv1.port();
+    let html = String::from_utf8(send_http(p1, "GET", "/", &[], &[]).body).unwrap();
+    let css = String::from_utf8(send_http(p1, "GET", "/app.css", &[], &[]).body).unwrap();
+    let js = String::from_utf8(send_http(p1, "GET", "/app.js", &[], &[]).body).unwrap();
+    assert!(html.contains("studio-header") && html.contains("/app.js"));
+    assert!(css.contains(".theme-light") && css.contains(".video-shot-strip"));
+    assert!(js.contains("renderPlanTab") && js.contains("renderVideoTab") && js.contains("/api/repair/seam-check"));
+
+    let (st, imp) = post_json(p1, "/api/project/import-plan", &json!({ "plan_path": verbatim_str }));
+    assert_eq!(st, 200, "import failed: {imp}");
+    let created_dir = PathBuf::from(imp["state"]["workspace_dir"].as_str().unwrap());
+    srv1.shutdown();
+
+    let mut srv2 = start_web_server(WebServerConfig {
+        workspace_dir: created_dir, port: 0, auto_port_fallback: true, lang_override: None, demo: false,
+    }).expect("start srv2");
+    let (st2, st_after) = get_json(srv2.port(), "/api/state");
+    assert_eq!(st2, 200);
+    assert_eq!(st_after["source_plan_path"], verbatim_str);
+    assert_eq!(st_after["prefs"]["last_plan_path"], verbatim_str);
+    assert_eq!(st_after["prefs"]["last_plan_dir"], verbatim_dir);
+    let (st_fs, fs_res) = get_json(srv2.port(), "/api/fs/list?kind=plan");
+    assert_eq!(st_fs, 200);
+    assert_eq!(fs_res["current_dir"], verbatim_dir);
+    srv2.shutdown();
+}
+
 fn write_test_wav(path: &Path, freq_hz: f32) {
     let sr = 48_000u32;
     let total = sr as usize; // 1.0s

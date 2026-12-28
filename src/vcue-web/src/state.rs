@@ -21,7 +21,7 @@ use vcue_core::{
     LineTimingViolation,
 };
 use vcue_gui_primitives::i18n::{I18n, DEFAULT_LANG};
-use vcue_gui_primitives::prefs::{UserPrefs, MAX_RECENT_PROJECTS};
+use vcue_gui_primitives::prefs::{UserPrefs, MAX_RECENT_PLANS, MAX_RECENT_PROJECTS};
 use vcue_job::ModelCatalog;
 use vcue_memguard::{Level, Limits};
 use vcue_model::{
@@ -29,8 +29,6 @@ use vcue_model::{
     ComputeClusterConfig, ProjectHistoryV4, ProjectV4, StaleStatus, PROJECT_V4_FILENAME,
 };
 use vcue_splice::read_process_rss_kib;
-
-const MAX_RECENT_PLANS: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WebJobView {
@@ -92,14 +90,8 @@ pub struct WebStudioState {
     pub is_demo: bool,
     pub load_errors: Vec<String>,
     pub base_load_errors: Vec<String>,
-    pub source_plan_path: Option<String>,
     pub i18n: I18n,
     pub prefs: UserPrefs,
-    pub recent_plans: Vec<String>,
-    pub last_plan_path: Option<String>,
-    pub last_plan_dir: Option<String>,
-    pub last_media_dir: Option<String>,
-    pub last_project_dir: Option<String>,
     pub project: ProjectV4,
     pub history: ProjectHistoryV4,
     pub change_impact: ChangeImpactReport,
@@ -126,14 +118,8 @@ impl WebStudioState {
             is_demo: false,
             load_errors: Vec::new(),
             base_load_errors: Vec::new(),
-            source_plan_path: None,
             i18n,
             prefs,
-            recent_plans: Vec::new(),
-            last_plan_path: None,
-            last_plan_dir: None,
-            last_media_dir: None,
-            last_project_dir: Some(dir.to_string_lossy().into_owned()),
             project: empty_project(),
             history: ProjectHistoryV4::new(),
             change_impact: empty_project().compute_change_impact(),
@@ -220,7 +206,6 @@ impl WebStudioState {
         self.is_demo = true;
         self.project_loaded = true;
         self.missing_project = false;
-        self.source_plan_path = None;
         self.base_load_errors.clear();
         self.load_errors.clear();
         self.export_summary = None;
@@ -278,41 +263,61 @@ impl WebStudioState {
         }
     }
 
-    pub fn record_recent_project(&mut self, dir: &Path) {
-        let verbatim = dir.to_string_lossy().trim().to_string();
-        if !verbatim.is_empty() {
-            self.last_project_dir = Some(verbatim);
-        }
-        if should_record_recent_path(dir) {
-            self.prefs.record_recent(dir);
-            self.save_prefs_best_effort();
+    pub fn source_plan_path(&self) -> Option<&str> {
+        if self.is_demo || !self.project_loaded {
+            None
+        } else {
+            self.history.source_plan_path.as_deref()
         }
     }
 
-    /// Record a verbatim plan path (NEVER canonicalized, preserving FUSE/symlink paths).
+    pub fn set_source_plan_path(&mut self, plan_path: Option<String>) {
+        self.history.source_plan_path = plan_path;
+    }
+
+    /// Resolve remembered directory for a file/folder browser `kind` without canonicalizing
+    /// symlinks/FUSE mounts.
+    pub fn remembered_dir_for_kind(&self, kind: &str) -> Option<String> {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "plan" => self.prefs.last_plan_dir.clone().or_else(|| {
+                self.history
+                    .source_plan_path
+                    .as_deref()
+                    .and_then(|p| Path::new(p).parent())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+            }),
+            "wav" | "mp4" | "png" => self.prefs.last_media_dir.clone(),
+            "project" | "episode" => self.prefs.last_project_dir.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn record_recent_project(&mut self, dir: &Path) {
+        self.prefs.record_project_dir(dir);
+        if should_record_recent_path(dir) {
+            self.prefs.record_recent(dir);
+        }
+        self.save_prefs_best_effort();
+    }
+
+    /// Record a verbatim plan path in shared `UserPrefs` (NEVER canonicalized, preserving
+    /// FUSE/symlink paths such as cloud drive mounts).
     pub fn record_recent_plan(&mut self, plan_path_verbatim: &str) {
         let trimmed = plan_path_verbatim.trim();
         if trimmed.is_empty() {
             return;
         }
-        self.last_plan_path = Some(trimmed.to_string());
-        if let Some(parent) = Path::new(trimmed).parent() {
-            let p_str = parent.to_string_lossy().trim().to_string();
-            if !p_str.is_empty() {
-                self.last_plan_dir = Some(p_str);
-            }
-        }
-        self.recent_plans.retain(|p| p != trimmed);
-        self.recent_plans.insert(0, trimmed.to_string());
-        self.recent_plans.truncate(MAX_RECENT_PLANS);
+        self.prefs.record_recent_plan(Path::new(trimmed));
+        self.save_prefs_best_effort();
     }
 
-    /// Record a verbatim media directory from a user-selected media file path.
+    /// Record a verbatim media directory from a user-selected media file path in shared `UserPrefs`.
     pub fn record_media_file_dir(&mut self, src_path_verbatim: &str) {
         if let Some(parent) = Path::new(src_path_verbatim.trim()).parent() {
-            let p_str = parent.to_string_lossy().trim().to_string();
-            if !p_str.is_empty() {
-                self.last_media_dir = Some(p_str);
+            if !parent.as_os_str().is_empty() {
+                self.prefs.record_media_dir(parent);
+                self.save_prefs_best_effort();
             }
         }
     }
@@ -328,7 +333,8 @@ impl WebStudioState {
     }
 
     pub fn valid_recent_plans(&self) -> Vec<String> {
-        self.recent_plans
+        self.prefs
+            .recent_plans
             .iter()
             .filter(|p| Path::new(p).is_file())
             .take(MAX_RECENT_PLANS)
@@ -493,7 +499,7 @@ impl WebStudioState {
             "project_loaded": self.project_loaded,
             "is_demo": self.is_demo,
             "load_errors": self.load_errors,
-            "source_plan_path": self.source_plan_path,
+            "source_plan_path": self.source_plan_path(),
             "lang": {
                 "code": self.i18n.active_code(),
                 "label": self.i18n.active_label(),
@@ -504,10 +510,10 @@ impl WebStudioState {
             "prefs": {
                 "recent_projects": self.valid_recent_projects(),
                 "recent_plans": self.valid_recent_plans(),
-                "last_plan_path": self.last_plan_path,
-                "last_plan_dir": self.last_plan_dir,
-                "last_media_dir": self.last_media_dir,
-                "last_project_dir": self.last_project_dir,
+                "last_plan_path": self.prefs.last_plan_path,
+                "last_plan_dir": self.prefs.last_plan_dir,
+                "last_media_dir": self.prefs.last_media_dir,
+                "last_project_dir": self.prefs.last_project_dir,
             },
             "project": self.project,
             "computed_spans": computed_spans_json,

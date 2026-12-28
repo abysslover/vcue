@@ -182,9 +182,9 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
     // Embedded UI assets
     if method == "GET" {
         match req.path.as_str() {
-            "/" | "/index.html" => return HttpResponse::ok_html(ui_assets::INDEX_HTML),
-            "/app.css" => return HttpResponse::ok_css(ui_assets::APP_CSS),
-            "/app.js" => return HttpResponse::ok_js(ui_assets::APP_JS),
+            "/" | "/index.html" => return HttpResponse::ok_html(ui_assets::render_index_html()),
+            "/app.css" => return HttpResponse::ok_css(ui_assets::render_app_css()),
+            "/app.js" => return HttpResponse::ok_js(ui_assets::render_app_js()),
             _ => {}
         }
     }

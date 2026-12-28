@@ -1,7 +1,10 @@
 //! Unified single-binary `vcue` entrypoint.
-//! - No args or `[--root <dir>] [--tab 0..4] [--demo] [--diag]`: launches the native `winit` +
-//!   `softbuffer` + `cosmic-text` Korean 5-tab workbench directly. Without `--demo`, loads real
-//!   `vcue_project.json` + `vcue_history.json` workspace files only.
+//! - Default (no args, `vcue web`, or `[--root <dir>] [--port <port>] [--lang <code>] [--no-open] [--demo]`):
+//!   launches the Local Web Studio server on `127.0.0.1:18195` (auto-fallback if busy), prints
+//!   the studio URL, and opens the default browser via detached `xdg-open` unless `--no-open`
+//!   or `VCUE_NO_OPEN=1` is set.
+//! - `--native [--root <dir>] [--tab 0..4] [--lang <code>] [--demo] [--diag]`:
+//!   launches the legacy native `winit` + `softbuffer` + `cosmic-text` desktop window.
 //! - `--render-frame <path.png> [--tab 0..4] [--width W] [--height H] [--root <dir>] [--demo] [--diag] [--json]`:
 //!   renders an offscreen PNG of the native workbench without X11/Wayland and reports live RSS.
 //! - `<subcmd> ...`: delegates directly to `vcue_core::run_cli`.
@@ -9,10 +12,24 @@
 use serde_json::json;
 use std::env;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use vcue_gui::{render_frame_to_png, run_native_window, WorkbenchState, WorkbenchTab};
+use vcue_web::{start_web_server, WebServerConfig};
+
+const DEFAULT_WEB_PORT: u16 = 18195;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct GuiLaunchArgs {
+struct WebLaunchArgs {
+    root: Option<PathBuf>,
+    port: u16,
+    lang: Option<String>,
+    no_open: bool,
+    demo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NativeLaunchArgs {
     root: Option<PathBuf>,
     tab_idx: usize,
     demo: bool,
@@ -20,48 +37,149 @@ struct GuiLaunchArgs {
     lang: Option<String>,
 }
 
-/// Parse GUI-only startup flags (`[--root <dir>] [--tab <0..4>] [--lang <code>] [--demo] [--diag]`).
-/// Returns `Some(GuiLaunchArgs)` when no CLI subcommand or `--render-frame` is present.
-fn parse_gui_launch_args(args: &[String]) -> Option<GuiLaunchArgs> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LaunchMode {
+    Web(WebLaunchArgs),
+    Native(NativeLaunchArgs),
+}
+
+/// Parse studio launch arguments into either default Local Web Studio mode or legacy `--native`
+/// desktop window mode. Returns `None` for `--render-frame` and all CLI subcommands.
+fn parse_launch_mode(args: &[String]) -> Option<LaunchMode> {
+    if args.iter().any(|a| a == "--native") {
+        let mut root: Option<PathBuf> = None;
+        let mut tab_idx: usize = 0;
+        let mut demo = false;
+        let mut diag = false;
+        let mut lang: Option<String> = None;
+        let mut i = 0usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--native" => i += 1,
+                "--demo" => {
+                    demo = true;
+                    i += 1;
+                }
+                "--diag" => {
+                    diag = true;
+                    i += 1;
+                }
+                "--root" if i + 1 < args.len() => {
+                    root = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                }
+                "--lang" if i + 1 < args.len() => {
+                    lang = Some(args[i + 1].clone());
+                    i += 2;
+                }
+                "--tab" if i + 1 < args.len() => {
+                    tab_idx = args[i + 1].parse::<usize>().ok()?;
+                    i += 2;
+                }
+                _ => return None,
+            }
+        }
+        return Some(LaunchMode::Native(NativeLaunchArgs {
+            root,
+            tab_idx,
+            demo,
+            diag,
+            lang,
+        }));
+    }
+
     let mut root: Option<PathBuf> = None;
-    let mut tab_idx: usize = 0;
-    let mut demo = false;
-    let mut diag = false;
+    let mut port: u16 = DEFAULT_WEB_PORT;
     let mut lang: Option<String> = None;
-    let mut i = 0usize;
+    let mut no_open = false;
+    let mut demo = false;
+    let mut i = if args.first().map(String::as_str) == Some("web") {
+        1
+    } else {
+        0
+    };
     while i < args.len() {
         match args[i].as_str() {
-            "--demo" => {
-                demo = true;
+            "--no-open" => {
+                no_open = true;
                 i += 1;
             }
-            "--diag" => {
-                diag = true;
+            "--demo" => {
+                demo = true;
                 i += 1;
             }
             "--root" if i + 1 < args.len() => {
                 root = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--lang" if i + 1 < args.len() => {
-                lang = Some(args[i + 1].clone());
+            "--port" if i + 1 < args.len() => {
+                port = args[i + 1].parse::<u16>().ok()?;
                 i += 2;
             }
-            "--tab" if i + 1 < args.len() => {
-                let parsed = args[i + 1].parse::<usize>().ok()?;
-                tab_idx = parsed;
+            "--lang" if i + 1 < args.len() => {
+                lang = Some(args[i + 1].clone());
                 i += 2;
             }
             _ => return None,
         }
     }
-    Some(GuiLaunchArgs {
+    Some(LaunchMode::Web(WebLaunchArgs {
         root,
-        tab_idx,
-        demo,
-        diag,
+        port,
         lang,
-    })
+        no_open,
+        demo,
+    }))
+}
+
+fn should_open_browser(no_open_flag: bool) -> bool {
+    if no_open_flag {
+        return false;
+    }
+    !matches!(
+        env::var("VCUE_NO_OPEN").ok().as_deref(),
+        Some("1") | Some("true") | Some("TRUE")
+    )
+}
+
+fn open_browser_detached(url: &str) {
+    let _ = Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn run_web_studio(launch: WebLaunchArgs) -> i32 {
+    let workspace_dir = launch
+        .root
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let cfg = WebServerConfig {
+        workspace_dir,
+        port: launch.port,
+        auto_port_fallback: true,
+        lang_override: launch.lang,
+        demo: launch.demo,
+    };
+    let handle = match start_web_server(cfg) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("vcue web studio error: {e}");
+            return 1;
+        }
+    };
+    let url = format!("{}/", handle.url());
+    println!("VCUE Web Studio: {url}");
+    println!("Press Ctrl+C to stop. (Use `vcue --native` for the legacy desktop window.)");
+
+    if should_open_browser(launch.no_open) {
+        open_browser_detached(&url);
+    }
+
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
 }
 
 fn run_render_frame(args: &[String]) -> i32 {
@@ -179,17 +297,30 @@ fn main() {
         return;
     }
 
-    if let Some(launch) = parse_gui_launch_args(&args) {
-        let mut state = if launch.demo {
-            WorkbenchState::demo_with_lang(launch.root.as_deref(), launch.lang.as_deref())
-        } else {
-            WorkbenchState::load_workspace_with_lang(launch.root.as_deref(), launch.lang.as_deref())
-        };
-        state.active_tab = WorkbenchTab::from_index(launch.tab_idx);
-        state.show_diagnostics = launch.diag;
-        if let Err(err) = run_native_window(state) {
-            eprintln!("vcue gui error: {err}");
-            std::process::exit(1);
+    if let Some(mode) = parse_launch_mode(&args) {
+        match mode {
+            LaunchMode::Web(web_args) => {
+                let code = run_web_studio(web_args);
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            LaunchMode::Native(launch) => {
+                let mut state = if launch.demo {
+                    WorkbenchState::demo_with_lang(launch.root.as_deref(), launch.lang.as_deref())
+                } else {
+                    WorkbenchState::load_workspace_with_lang(
+                        launch.root.as_deref(),
+                        launch.lang.as_deref(),
+                    )
+                };
+                state.active_tab = WorkbenchTab::from_index(launch.tab_idx);
+                state.show_diagnostics = launch.diag;
+                if let Err(err) = run_native_window(state) {
+                    eprintln!("vcue gui error: {err}");
+                    std::process::exit(1);
+                }
+            }
         }
         return;
     }
@@ -202,7 +333,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_gui_launch_args, GuiLaunchArgs};
+    use super::{
+        parse_launch_mode, LaunchMode, NativeLaunchArgs, WebLaunchArgs, DEFAULT_WEB_PORT,
+    };
     use std::path::PathBuf;
 
     fn sv(items: &[&str]) -> Vec<String> {
@@ -210,45 +343,98 @@ mod tests {
     }
 
     #[test]
-    fn gui_launch_args_parse_root_tab_demo_diag_and_lang() {
+    fn default_and_web_launch_args_parse_cleanly() {
         assert_eq!(
-            parse_gui_launch_args(&sv(&[])),
-            Some(GuiLaunchArgs {
+            parse_launch_mode(&sv(&[])),
+            Some(LaunchMode::Web(WebLaunchArgs {
+                root: None,
+                port: DEFAULT_WEB_PORT,
+                lang: None,
+                no_open: false,
+                demo: false,
+            }))
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "web",
+                "--root",
+                "ws_dir",
+                "--port",
+                "19001",
+                "--lang",
+                "ko",
+                "--no-open",
+                "--demo",
+            ])),
+            Some(LaunchMode::Web(WebLaunchArgs {
+                root: Some(PathBuf::from("ws_dir")),
+                port: 19001,
+                lang: Some("ko".to_string()),
+                no_open: true,
+                demo: true,
+            }))
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&["--root", "my_ws", "--no-open"])),
+            Some(LaunchMode::Web(WebLaunchArgs {
+                root: Some(PathBuf::from("my_ws")),
+                port: DEFAULT_WEB_PORT,
+                lang: None,
+                no_open: true,
+                demo: false,
+            }))
+        );
+        assert_eq!(parse_launch_mode(&sv(&["--port", "not_a_port"])), None);
+    }
+
+    #[test]
+    fn native_launch_args_parse_root_tab_demo_diag_and_lang() {
+        assert_eq!(
+            parse_launch_mode(&sv(&["--native"])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
                 root: None,
                 tab_idx: 0,
                 demo: false,
                 diag: false,
                 lang: None,
-            })
+            }))
         );
         assert_eq!(
-            parse_gui_launch_args(&sv(&["--demo", "--tab", "4", "--diag", "--lang", "ko"])),
-            Some(GuiLaunchArgs {
+            parse_launch_mode(&sv(&[
+                "--native", "--demo", "--tab", "4", "--diag", "--lang", "ko"
+            ])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
                 root: None,
                 tab_idx: 4,
                 demo: true,
                 diag: true,
                 lang: Some("ko".to_string()),
-            })
+            }))
         );
         assert_eq!(
-            parse_gui_launch_args(&sv(&["--root", "ws_dir", "--tab", "3", "--lang", "en"])),
-            Some(GuiLaunchArgs {
+            parse_launch_mode(&sv(&[
+                "--native", "--root", "ws_dir", "--tab", "3", "--lang", "en"
+            ])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
                 root: Some(PathBuf::from("ws_dir")),
                 tab_idx: 3,
                 demo: false,
                 diag: false,
                 lang: Some("en".to_string()),
-            })
+            }))
         );
+        assert_eq!(parse_launch_mode(&sv(&["--native", "--tab", "bad"])), None);
     }
 
     #[test]
-    fn cli_subcommands_do_not_match_gui_launch() {
-        assert_eq!(parse_gui_launch_args(&sv(&["status"])), None);
-        assert_eq!(parse_gui_launch_args(&sv(&["init-sample", "--out", "dir"])), None);
+    fn cli_subcommands_do_not_match_studio_launch() {
+        assert_eq!(parse_launch_mode(&sv(&["status"])), None);
         assert_eq!(
-            parse_gui_launch_args(&sv(&[
+            parse_launch_mode(&sv(&["init-sample", "--out", "dir"])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
                 "v4-export",
                 "--root",
                 "dir",
@@ -259,30 +445,37 @@ mod tests {
             None
         );
         assert_eq!(
-            parse_gui_launch_args(&sv(&["import-v4", "--director-root", "src", "--episode", "gen_09", "--out", "out"])),
+            parse_launch_mode(&sv(&[
+                "import-v4",
+                "--director-root",
+                "src",
+                "--episode",
+                "gen_09",
+                "--out",
+                "out"
+            ])),
             None
         );
-        assert_eq!(parse_gui_launch_args(&sv(&["models-status"])), None);
-        assert_eq!(parse_gui_launch_args(&sv(&["tier-plan"])), None);
+        assert_eq!(parse_launch_mode(&sv(&["models-status"])), None);
+        assert_eq!(parse_launch_mode(&sv(&["tier-plan"])), None);
         assert_eq!(
-            parse_gui_launch_args(&sv(&["tier-set", "--shot", "s1", "--tier", "highlight"])),
+            parse_launch_mode(&sv(&["tier-set", "--shot", "s1", "--tier", "highlight"])),
             None
         );
         assert_eq!(
-            parse_gui_launch_args(&sv(&["run-stage", "--stage", "tts"])),
+            parse_launch_mode(&sv(&["run-stage", "--stage", "tts"])),
             None
         );
         assert_eq!(
-            parse_gui_launch_args(&sv(&["batch-phase", "--phase", "draft"])),
+            parse_launch_mode(&sv(&["batch-phase", "--phase", "draft"])),
             None
         );
-        assert_eq!(parse_gui_launch_args(&sv(&["prefilter"])), None);
-        assert_eq!(parse_gui_launch_args(&sv(&["--help"])), None);
-        assert_eq!(parse_gui_launch_args(&sv(&["--version"])), None);
+        assert_eq!(parse_launch_mode(&sv(&["prefilter"])), None);
+        assert_eq!(parse_launch_mode(&sv(&["--help"])), None);
+        assert_eq!(parse_launch_mode(&sv(&["--version"])), None);
         assert_eq!(
-            parse_gui_launch_args(&sv(&["--render-frame", "out.png", "--diag"])),
+            parse_launch_mode(&sv(&["--render-frame", "out.png", "--diag"])),
             None
         );
-        assert_eq!(parse_gui_launch_args(&sv(&["--tab", "bad"])), None);
     }
 }

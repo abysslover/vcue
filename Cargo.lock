@@ -1689,6 +1689,7 @@ dependencies = [
  "serde_json",
  "vcue-core",
  "vcue-gui",
+ "vcue-web",
 ]
 
 [[package]]
