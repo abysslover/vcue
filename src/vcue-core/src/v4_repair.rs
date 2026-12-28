@@ -15,8 +15,8 @@ use vcue_model::{
 use vcue_splice::{check_cancelled, SeamVerification, SpliceBranch, DEFAULT_OVERLAP_FRAMES};
 
 pub use crate::v4_repair_detached::{
-    merge_detached_splice_in_memory, merge_detached_splice_result, run_repair_splice_detached,
-    DetachedSpliceResult,
+    merge_detached_splice_in_memory, merge_detached_splice_result,
+    merge_detached_splice_result_merging_disk, run_repair_splice_detached, DetachedSpliceResult,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,14 +361,13 @@ pub fn create_repair_and_splice_candidate(
     )
 }
 
-/// Cancellable variant of [`create_repair_and_splice_candidate`] using monotonic take/repair IDs,
-/// detached splicing, hash-bound seam verification, and transactional merge.
 #[allow(clippy::too_many_arguments)]
-pub fn create_repair_and_splice_candidate_with_cancel(
+fn prepare_and_run_repair_splice_detached(
     root: &Path,
-    project: &mut ProjectV4,
+    project: &ProjectV4,
     history: &mut ProjectHistoryV4,
     shot_id: &str,
+    explicit_base_take_id: Option<&str>,
     defect: [u32; 2],
     before_frame: u32,
     after: RepairAfter,
@@ -377,7 +376,7 @@ pub fn create_repair_and_splice_candidate_with_cancel(
     engine: &str,
     allow_failed_seam: bool,
     cancel: Option<&AtomicBool>,
-) -> Result<CandidateBuildReport, String> {
+) -> Result<DetachedSpliceResult, String> {
     check_cancelled(cancel).map_err(|e| format!("repair candidate cancelled: {e}"))?;
     project
         .validate()
@@ -387,11 +386,14 @@ pub fn create_repair_and_splice_candidate_with_cancel(
         .shot(shot_id)
         .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
         .clone();
-    let base_take_id = shot
-        .selected_take_id
-        .clone()
-        .or_else(|| shot.approved_take_id.clone())
-        .ok_or_else(|| format!("shot '{shot_id}' has no selected or approved base take"))?;
+    let base_take_id = match explicit_base_take_id {
+        Some(tid) => tid.to_string(),
+        None => shot
+            .selected_take_id
+            .clone()
+            .or_else(|| shot.approved_take_id.clone())
+            .ok_or_else(|| format!("shot '{shot_id}' has no selected or approved base take"))?,
+    };
     let base_take = project
         .take(&base_take_id)
         .ok_or_else(|| format!("unknown base take '{base_take_id}'"))?
@@ -414,7 +416,7 @@ pub fn create_repair_and_splice_candidate_with_cancel(
     let candidate_take_id =
         allocate_next_candidate_take_id(root, project, history, &planned_repair_id);
 
-    let detached = run_repair_splice_detached(
+    run_repair_splice_detached(
         root,
         project,
         shot_id,
@@ -429,9 +431,87 @@ pub fn create_repair_and_splice_candidate_with_cancel(
         &candidate_take_id,
         allow_failed_seam,
         cancel,
-    )?;
+    )
+}
 
+/// Cancellable variant of [`create_repair_and_splice_candidate`] using monotonic take/repair IDs,
+/// detached splicing, hash-bound seam verification, and transactional merge.
+#[allow(clippy::too_many_arguments)]
+pub fn create_repair_and_splice_candidate_with_cancel(
+    root: &Path,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_id: &str,
+    defect: [u32; 2],
+    before_frame: u32,
+    after: RepairAfter,
+    instruction: &str,
+    bridge_video_rel: &str,
+    engine: &str,
+    allow_failed_seam: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<CandidateBuildReport, String> {
+    let detached = prepare_and_run_repair_splice_detached(
+        root,
+        project,
+        history,
+        shot_id,
+        None,
+        defect,
+        before_frame,
+        after,
+        instruction,
+        bridge_video_rel,
+        engine,
+        allow_failed_seam,
+        cancel,
+    )?;
     merge_detached_splice_result(root, project, history, detached)
+}
+
+/// 3-way disk-merging variant of [`create_repair_and_splice_candidate`] for CLI stages.
+/// Preserves concurrent external edits and takes made during long bridge synthesis / ffmpeg
+/// splicing, returning `(report, new_project_sha256)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_repair_and_splice_candidate_merging_disk(
+    root: &Path,
+    base_project: Option<&ProjectV4>,
+    expected_disk_sha: Option<&str>,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_id: &str,
+    base_take_id: &str,
+    defect: [u32; 2],
+    before_frame: u32,
+    after: RepairAfter,
+    instruction: &str,
+    bridge_video_rel: &str,
+    engine: &str,
+    allow_failed_seam: bool,
+) -> Result<(CandidateBuildReport, String), String> {
+    let detached = prepare_and_run_repair_splice_detached(
+        root,
+        project,
+        history,
+        shot_id,
+        Some(base_take_id),
+        defect,
+        before_frame,
+        after,
+        instruction,
+        bridge_video_rel,
+        engine,
+        allow_failed_seam,
+        None,
+    )?;
+    merge_detached_splice_result_merging_disk(
+        root,
+        base_project,
+        expected_disk_sha,
+        project,
+        history,
+        detached,
+    )
 }
 
 /// Record that the user reviewed either the entry (`is_after_seam == false`) or exit

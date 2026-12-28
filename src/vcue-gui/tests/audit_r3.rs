@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vcue_core::v4_sample::{create_gen09_sample_project, SAMPLE_SHOT2_ID};
-use vcue_gui::{read_self_rss_kib, render_frame_to_png, SeamLoopMode, WorkbenchState as S, WorkbenchTab};
+use vcue_gui::{render_frame_to_png, SeamLoopMode, WorkbenchState as S, WorkbenchTab};
 use vcue_gui_primitives::controls::{Action as A, TextInputTarget};
 use vcue_model::{sha256_file, FileRef, ProjectV4, RepairAfter, PROJECT_V4_FILENAME};
 use vcue_splice::find_ffmpeg_bin;
@@ -499,53 +499,8 @@ fn g_files_changed() {
     let _ = fs::remove_dir_all(&d2);
 }
 
-#[test]
-fn h_playback() {
-    let _guard = serial_guard();
-    let d = temp_ws("h");
-    let mut s = S::load_workspace(Some(&d));
-    s.use_null_audio_backend();
-    s.apply_action(A::SelectShot(0));
-    s.apply_action(A::TogglePlay);
-
-    let t0 = Instant::now();
-    let frame_ms = 1000.0 / 24.0;
-    let mut last = Instant::now();
-    let mut stalls = Vec::new();
-    let mut peak_rss_mib = 0.0_f64;
-    let mut advanced = false;
-
-    while t0.elapsed() < Duration::from_secs(6) {
-        let elapsed_ms = last.elapsed().as_secs_f64() * 1000.0;
-        if elapsed_ms >= frame_ms {
-            last = Instant::now();
-            let tick_start = Instant::now();
-            s.tick_playback(elapsed_ms);
-            let tick_ms = tick_start.elapsed().as_millis();
-            if tick_ms > 25 {
-                stalls.push(tick_ms);
-            }
-            if s.playhead_frame > 0 {
-                advanced = true;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(2));
-        let rss = read_self_rss_kib() as f64 / 1024.0;
-        peak_rss_mib = peak_rss_mib.max(rss);
-    }
-
-    assert!(advanced, "continuous playback must advance playhead_frame");
-    assert!(
-        stalls.is_empty(),
-        "expected ZERO decode stalls > 25ms during 6s 24fps playback, got stalls={stalls:?}"
-    );
-    assert!(
-        peak_rss_mib <= 100.0,
-        "Peak RSS {peak_rss_mib:.1} MiB exceeded 100 MiB budget"
-    );
-
-    let _ = fs::remove_dir_all(&d);
-}
+// `h_playback` (100 MiB VmRSS budget check) lives in standalone `memory_budget_r3.rs`
+// so glibc allocator arenas from the other R3 tests cannot skew its RSS reading.
 
 #[test]
 fn i_cancel_bg_ffmpeg_and_ime_and_quit_protection() {

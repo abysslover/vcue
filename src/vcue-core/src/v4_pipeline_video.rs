@@ -12,7 +12,7 @@ use crate::v4_pipeline_backends::{
     tier_to_repair_engine, tier_to_synth_style,
 };
 use crate::v4_pipeline_stages::target_shot_ids;
-use crate::v4_workflow::{create_repair_and_splice_candidate, load_v4_workspace};
+use crate::v4_repair::create_repair_and_splice_candidate_merging_disk;
 use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use std::path::Path;
 use vcue_job::{
@@ -305,7 +305,8 @@ pub(crate) fn run_stage_repair_bridge(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, mut base_project, mut base_sha) =
+        load_v4_workspace_for_merge(root)?;
     let mut repairs: Vec<Repair> = project
         .repairs
         .iter()
@@ -374,11 +375,14 @@ pub(crate) fn run_stage_repair_bridge(
                 )
                 .map_err(|e| format!("synthesize repair bridge '{}': {e}", repair.id))?;
 
-                let build_rep = create_repair_and_splice_candidate(
+                let (build_rep, new_sha) = create_repair_and_splice_candidate_merging_disk(
                     root,
+                    Some(&base_project),
+                    base_sha.as_deref(),
                     &mut project,
                     &mut history,
                     &shot.id,
+                    &repair.base_take_id,
                     repair.defect,
                     repair.before_frame,
                     repair.after.clone(),
@@ -387,6 +391,8 @@ pub(crate) fn run_stage_repair_bridge(
                     engine,
                     false,
                 )?;
+                base_sha = Some(new_sha);
+                base_project = project.clone();
                 let exit_note = match &build_rep.exit_seam {
                     Some(ex) => format!(", exit={:.1}dB", ex.min_overlap_psnr_db),
                     None => String::new(),
@@ -431,11 +437,14 @@ pub(crate) fn run_stage_repair_bridge(
                 );
                 let bridge_ref =
                     copy_drop_file_to_workspace(root, &mut history, &df.path, &bridge_rel)?;
-                let build_rep = create_repair_and_splice_candidate(
+                let (build_rep, new_sha) = create_repair_and_splice_candidate_merging_disk(
                     root,
+                    Some(&base_project),
+                    base_sha.as_deref(),
                     &mut project,
                     &mut history,
                     &shot.id,
+                    &repair.base_take_id,
                     repair.defect,
                     repair.before_frame,
                     repair.after.clone(),
@@ -444,6 +453,8 @@ pub(crate) fn run_stage_repair_bridge(
                     engine,
                     false,
                 )?;
+                base_sha = Some(new_sha);
+                base_project = project.clone();
                 items.push(StageItemOutcome {
                     target_id: repair.id.clone(),
                     stage: ModelStage::VideoRepairBridge,

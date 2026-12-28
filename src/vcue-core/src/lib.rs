@@ -46,6 +46,7 @@ pub mod v4_voice_import;
 pub mod v4_waveform;
 pub mod v4_workflow;
 pub mod v4_workspace_merge;
+mod v4_workspace_merge_ops;
 
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};

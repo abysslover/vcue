@@ -40,6 +40,7 @@ pub struct VoiceImportSummary {
 
 struct StagedVoiceFile {
     line_id: String,
+    started_text_sha256: String,
     audio_ref: FileRef,
     duration_ms: u64,
     sample_rate: u32,
@@ -62,6 +63,7 @@ fn validate_voice_wav(src_audio: &Path) -> Result<(u64, u32, u16), String> {
 fn stage_voice_file_unlocked(
     root: &Path,
     line_id: &str,
+    started_text_sha256: String,
     src_audio: &Path,
     seq_hint: &mut u64,
 ) -> Result<StagedVoiceFile, String> {
@@ -114,6 +116,7 @@ fn stage_voice_file_unlocked(
 
     Ok(StagedVoiceFile {
         line_id: line_id.to_string(),
+        started_text_sha256,
         audio_ref,
         duration_ms,
         sample_rate,
@@ -144,7 +147,9 @@ fn commit_staged_voices_locked(
                 line_snapshot.id
             ));
         }
-        let text_sha = sha256_bytes(line_snapshot.text.as_bytes());
+        // Record the text digest captured BEFORE file copy started so concurrent text edits
+        // during import honestly mark the newly imported voice as stale for the edited text.
+        let text_sha = st.started_text_sha256;
         let shot_id = line_assigned_shot_id(&project, &line_snapshot.id);
         let rel_path = st.audio_ref.path.clone();
 
@@ -253,12 +258,19 @@ pub fn import_voice_for_line(
         ));
     }
     let line_canon = line.id.clone();
+    let started_text_sha256 = sha256_bytes(line.text.as_bytes());
     if changed_only && is_voice_unchanged(&project, &line_canon, src_audio)? {
         return Ok(None);
     }
 
     let mut seq_hint = history.next_asset_seq.max(1);
-    let staged = stage_voice_file_unlocked(root, &line_canon, src_audio, &mut seq_hint)?;
+    let staged = stage_voice_file_unlocked(
+        root,
+        &line_canon,
+        started_text_sha256,
+        src_audio,
+        &mut seq_hint,
+    )?;
     let mut items = commit_staged_voices_locked(
         root,
         vec![staged],
@@ -322,7 +334,17 @@ pub fn import_voices_from_dir(
             unchanged_lines.push(line_id);
             continue;
         }
-        staged.push(stage_voice_file_unlocked(root, &line_id, path, &mut seq_hint)?);
+        let started_text_sha256 = project
+            .line(&line_id)
+            .map(|l| sha256_bytes(l.text.as_bytes()))
+            .unwrap_or_default();
+        staged.push(stage_voice_file_unlocked(
+            root,
+            &line_id,
+            started_text_sha256,
+            path,
+            &mut seq_hint,
+        )?);
     }
 
     if staged.is_empty() && unchanged_lines.is_empty() {

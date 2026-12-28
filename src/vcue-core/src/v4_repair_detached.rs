@@ -11,6 +11,7 @@ use crate::v4_repair::{
     CandidateBuildReport,
 };
 use crate::v4_workflow::{resolve_workspace_path, save_v4_workspace_pair};
+use crate::v4_workspace_merge::save_v4_workspace_pair_merging_disk;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -380,4 +381,26 @@ pub fn merge_detached_splice_result(
     let report = merge_detached_splice_in_memory(live_project, live_history, res)?;
     save_v4_workspace_pair(root, live_project, live_history)?;
     Ok(report)
+}
+
+/// 3-way disk-merging variant of [`merge_detached_splice_result`] for long-running CLI stages
+/// (such as `run-stage --stage video_repair_bridge`), preserving concurrent external edits and
+/// takes made while the detached ffmpeg splice ran. Returns `(report, new_project_sha256)`.
+pub fn merge_detached_splice_result_merging_disk(
+    root: &Path,
+    base_project: Option<&ProjectV4>,
+    expected_disk_sha: Option<&str>,
+    live_project: &mut ProjectV4,
+    live_history: &mut ProjectHistoryV4,
+    res: DetachedSpliceResult,
+) -> Result<(CandidateBuildReport, String), String> {
+    let report = merge_detached_splice_in_memory(live_project, live_history, res)?;
+    let new_sha = save_v4_workspace_pair_merging_disk(
+        root,
+        base_project,
+        expected_disk_sha,
+        live_project,
+        live_history,
+    )?;
+    Ok((report, new_sha))
 }
