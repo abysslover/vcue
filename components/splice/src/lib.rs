@@ -1,3 +1,4 @@
+pub mod animatic;
 pub mod ffmpeg_pipe;
 pub mod laplacian;
 pub mod pipeline;
@@ -11,6 +12,10 @@ pub mod span_splice;
 pub mod synth_media;
 mod synth_render;
 
+pub use animatic::{
+    normalize_2d_clip_for_v2v, render_2d_animatic_mp4, split_keyframe_frame_counts,
+    Animatic2DRequest, Animatic2DResult,
+};
 pub use ffmpeg_pipe::{
     build_assemble_bt709_ledger_cmd, build_extract_bt709_png_ledger_cmd, check_cancelled,
     is_cancelled, run_command_cancellable, FfmpegPipeCommand,
