@@ -561,11 +561,9 @@ pub const JS_CORE: &str = r#####"(function () {
     else if (S.modal.type === "diag") root.innerHTML = renderDiagModal();
     else if (S.modal.type === "newProject") root.innerHTML = renderNewProjectModal();
     else if (S.modal.type === "lightbox") {
-      root.innerHTML = '<div class="modal-panel" style="width:min(960px,96vw)">' +
-        '<div class="modal-head"><strong>' + esc(S.modal.title || "Preview") + '</strong><button class="btn btn-xs" data-act="close-modal">X</button></div>' +
-        '<div class="modal-body"><img class="lightbox-img" src="' + esc(S.modal.url || "") + '" alt="' + esc(S.modal.title || "") + '" /></div>' +
-        '<div class="modal-foot"><span></span><button class="btn" data-act="close-modal">Close</button></div>' +
-      "</div>";
+      root.innerHTML = window.VCUE.renderLightboxModal
+        ? window.VCUE.renderLightboxModal({ src: S.modal.src || S.modal.url || "", title: S.modal.title || "Preview", sub: S.modal.sub || "" })
+        : '<div class="modal-panel"><div class="modal-body"><img class="vcue-lightbox-img" src="' + esc(S.modal.src || S.modal.url || "") + '" /></div></div>';
     }
   }
 
@@ -618,6 +616,10 @@ pub const JS_CORE: &str = r#####"(function () {
       case "redo": await apiPost("/api/redo", {}); return true;
       case "open-diag": S.modal = { type: "diag" }; renderModal(); return true;
       case "close-modal": S.modal = null; renderModal(); return true;
+      case "open-lightbox":
+        S.modal = { type: "lightbox", src: el.dataset.src || "", title: el.dataset.title || "", sub: el.dataset.sub || "" };
+        renderModal();
+        return true;
       case "open-demo": enterStudio(await apiPost("/api/project/demo", {})); return true;
       case "reload-plan": await apiPost("/api/project/reload-plan", {}); return true;
       case "browse-plan":

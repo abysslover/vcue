@@ -8,36 +8,18 @@ use vcue_audio::AudioSinkBackend;
 use vcue_core::update_line_text_safely;
 use vcue_gui_primitives::controls::TextInputTarget;
 use vcue_gui_primitives::i18n::{I18n, DEFAULT_LANG};
-use vcue_gui_primitives::prefs::{UserPrefs, CONFIG_DIR_ENV};
+use vcue_gui_primitives::prefs::{
+    should_record_recent_path as prefs_should_record_recent_path,
+    should_use_user_prefs as prefs_should_use_user_prefs, UserPrefs,
+};
 use vcue_model::{QualityTier, ShotTierStatus, PROJECT_V4_FILENAME};
 
 pub(crate) fn should_use_user_prefs() -> bool {
-    !cfg!(test) || std::env::var_os(CONFIG_DIR_ENV).is_some()
-}
-
-pub(crate) fn is_temp_path(p: &Path) -> bool {
-    let sys_tmp = std::env::temp_dir();
-    if p.starts_with(&sys_tmp) {
-        return true;
-    }
-    if let Some(env_tmp) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
-        if p.starts_with(Path::new(&env_tmp)) {
-            return true;
-        }
-    }
-    let mut comps = p.components();
-    matches!(
-        (comps.next(), comps.next()),
-        (Some(std::path::Component::RootDir), Some(std::path::Component::Normal(s)))
-            if s == "tmp"
-    )
+    prefs_should_use_user_prefs()
 }
 
 pub(crate) fn should_record_recent_path(dir: &Path) -> bool {
-    if std::env::var_os(CONFIG_DIR_ENV).is_some() {
-        return true;
-    }
-    !cfg!(test) && !is_temp_path(dir)
+    prefs_should_record_recent_path(dir)
 }
 
 pub(crate) fn init_i18n_and_prefs(dir: &Path, lang_override: Option<&str>) -> (I18n, UserPrefs) {

@@ -413,6 +413,8 @@ pub fn add_character_sheet_to_project(
         id: sheet_id,
         character_id: final_name,
         age: "adult".to_string(),
+        display_name: None,
+        age_label: None,
         outfit: clean_notes,
         views: FourViews::default(),
         forbid: Vec::new(),

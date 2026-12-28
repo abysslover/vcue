@@ -603,6 +603,8 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 id: "sheet_noah_elder".to_string(),
                 character_id: "노아".to_string(),
                 age: "노년".to_string(),
+                display_name: None,
+                age_label: None,
                 outfit: "거친 아마포 겉옷".to_string(),
                 views: FourViews {
                     face: None,
@@ -623,6 +625,8 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 id: "sheet_shem_adult".to_string(),
                 character_id: "셈".to_string(),
                 age: "장년".to_string(),
+                display_name: None,
+                age_label: None,
                 outfit: "양모 어깨망토".to_string(),
                 views: FourViews {
                     face: None,

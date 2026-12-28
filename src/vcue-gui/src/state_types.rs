@@ -179,7 +179,7 @@ pub struct BgmUiState {
     pub chapter_mix_path: Option<PathBuf>,
 }
 
-/// UI state for V8 Always-Visible Remarks dock bar and history/reply drawer.
+/// UI state for V8 Always-Visible Remarks dock bar and V14 Bulletin Board drawer.
 #[derive(Clone, Debug, Default)]
 pub struct RemarksUiState {
     pub input_text: String,
@@ -187,6 +187,9 @@ pub struct RemarksUiState {
     pub lico_session_input: String,
     pub show_drawer: bool,
     pub scroll: usize,
+    pub board_filter: u8,
+    pub board_page: usize,
+    pub expanded_remark: Option<usize>,
     pub items: Vec<RemarkEntry>,
 }
 
@@ -197,6 +200,9 @@ impl RemarksUiState {
         self.lico_session_input.clear();
         self.show_drawer = false;
         self.scroll = 0;
+        self.board_filter = 0;
+        self.board_page = 0;
+        self.expanded_remark = None;
         self.items.clear();
     }
 }
@@ -224,6 +230,10 @@ pub struct V0MainState {
     pub(crate) last_watch_poll: Option<Instant>,
     pub(crate) last_saved_project_sha: Option<String>,
     pub(crate) last_saved_project_snapshot: Option<ProjectV4>,
+    pub sheet_list_scroll: usize,
+    pub sheet_lightbox: Option<(usize, usize)>,
+    pub lightbox_frame: Option<((usize, usize), RgbFrame)>,
+    pub show_shot_chars: bool,
 }
 
 impl V0MainState {
@@ -245,5 +255,9 @@ impl V0MainState {
         self.last_watch_poll = None;
         self.last_saved_project_sha = None;
         self.last_saved_project_snapshot = None;
+        self.sheet_list_scroll = 0;
+        self.sheet_lightbox = None;
+        self.lightbox_frame = None;
+        self.show_shot_chars = false;
     }
 }

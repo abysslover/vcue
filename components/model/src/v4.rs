@@ -477,6 +477,10 @@ pub struct Sheet {
     pub id: String,
     pub character_id: String,
     pub age: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "name_ko")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "label_ko")]
+    pub age_label: Option<String>,
     pub outfit: String,
     pub views: FourViews,
     #[serde(default)]
@@ -720,6 +724,8 @@ impl ProjectV4 {
             id: new_id.clone(),
             character_id: old.character_id,
             age: old.age,
+            display_name: old.display_name,
+            age_label: old.age_label,
             outfit: new_outfit.unwrap_or(old.outfit),
             views: updated_views,
             forbid: updated_forbid,

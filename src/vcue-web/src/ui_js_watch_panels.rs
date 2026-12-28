@@ -331,40 +331,171 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     return html;
   }
 
-  function renderRemarksListHtml(remarks, defaultLicoSession) {
-    const list = (remarks || []).slice().reverse();
-    if (!list.length) {
-      return '<div class="section-sub" style="padding:4px 2px">' + esc(t("remarks.empty", "No remarks yet.")) + "</div>";
+  function remarkBoardStatus(r) {
+    const hasReply = !!(r && r.reply && String(r.reply).trim());
+    if (!hasReply) return "waiting";
+    if (r.status === "open") return "in_progress";
+    if (r.status === "done" && r.fixed_watch_again === true) return "fixed";
+    return "answered";
+  }
+
+  function remarkStatusLabel(st) {
+    if (st === "waiting") return t("remarks.board.status.waiting", "Waiting");
+    if (st === "in_progress") return t("remarks.board.status.in_progress", "In Progress");
+    if (st === "fixed") return t("remarks.board.status.fixed", "Fixed");
+    return t("remarks.board.status.answered", "Answered");
+  }
+
+  function fmtShortTime(iso) {
+    const s = String(iso || "").trim();
+    if (s.length >= 16 && s[10] === "T") return s.slice(5, 10) + " " + s.slice(11, 16);
+    return s.slice(0, 16);
+  }
+
+  function firstLine(txt) {
+    const line = String(txt || "").split(/\r?\n/)[0].trim();
+    return line.length > 68 ? (line.slice(0, 68) + "...") : line;
+  }
+
+  function renderShotCharsStripHtml(sh) {
+    const chars = (sh && sh.characters) || [];
+    return '<aside class="watch-chars-strip">' +
+      '<div class="watch-chars-head">' +
+        '<span>' + esc(t("v0.shot_chars.title", "Canonical Faces in Shot")) + "</span>" +
+        '<button class="btn btn-xs" data-act="watch-toggle-chars">×</button>' +
+      "</div>" +
+      (chars.length === 0
+        ? '<div class="section-sub">' + esc(t("v0.shot_chars.empty", "No linked character sheets on this shot.")) + "</div>"
+        : '<div class="watch-chars-grid">' +
+            chars.map((ch) => {
+              const imgUrl = ch.face_url || ch.front_url || "";
+              const title = ch.title || ((ch.display_name || ch.character_id) + (ch.age_label ? (" (" + ch.age_label + ")") : ""));
+              return '<div class="watch-char-card"' + (imgUrl
+                  ? ' data-act="open-lightbox" data-src="' + esc(imgUrl) + '" data-title="' + esc(title) + '" data-sub="' + esc(ch.outfit || "") + '"'
+                  : "") + ">" +
+                (imgUrl
+                  ? '<img class="watch-char-face" src="' + esc(imgUrl) + '" alt="' + esc(title) + '" />'
+                  : '<div class="view-empty" style="height:86px">' + esc(t("characters.empty_view", "No image")) + "</div>") +
+                '<div class="watch-char-meta">' +
+                  '<div class="watch-char-name">' + esc(ch.display_name || ch.character_id || "") + "</div>" +
+                  '<div class="watch-char-age">' + esc(ch.age_label || ch.age || "") + "</div>" +
+                "</div>" +
+              "</div>";
+            }).join("") +
+          "</div>") +
+    "</aside>";
+  }
+
+  function renderRemarksListHtml(W) {
+    const remarks = W.remarks || [];
+    const defaultLicoSession = W.licoSession || "";
+    const counts = { all: remarks.length, waiting: 0, in_progress: 0, fixed: 0, answered: 0 };
+    for (const r of remarks) counts[remarkBoardStatus(r)]++;
+
+    const activeFilter = W.boardFilter || "all";
+    const filterDefs = [
+      ["all", t("remarks.board.filter.all", "All"), counts.all],
+      ["waiting", t("remarks.board.status.waiting", "Waiting"), counts.waiting],
+      ["in_progress", t("remarks.board.status.in_progress", "In Progress"), counts.in_progress],
+      ["fixed", t("remarks.board.status.fixed", "Fixed"), counts.fixed],
+      ["answered", t("remarks.board.status.answered", "Answered"), counts.answered]
+    ];
+    const filtersHtml = '<div class="rem-board-filters">' +
+      filterDefs.map(([key, lbl, cnt]) =>
+        '<button class="rem-board-filter' + (activeFilter === key ? " active" : "") + '" data-act="watch-board-filter" data-filter="' + key + '">' +
+          esc(lbl) + " (" + cnt + ")</button>"
+      ).join("") +
+      '<span class="section-sub" style="margin-left:auto">' + esc(t("remarks.board.click_row_hint", "Click a row to expand")) + "</span>" +
+    "</div>";
+
+    const ordered = remarks.slice().reverse().filter((r) => activeFilter === "all" || remarkBoardStatus(r) === activeFilter);
+    if (!ordered.length) {
+      return filtersHtml + '<div class="section-sub" style="padding:6px 2px">' + esc(t("remarks.empty", "No remarks yet.")) + "</div>";
     }
-    return list.map((r) => {
-      const c = r.context || {};
-      const ctxLabel = formatContextPill(c);
-      const sess = r.lico_session || defaultLicoSession || "lico";
-      let licoPill = '<span class="pill">Saved locally</span>';
-      if (r.lico_status === "sending") {
-        licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_sending", { session: sess }, "Sending...")) + "</span>";
-      } else if (r.lico_status === "replied") {
-        licoPill = '<span class="pill pill-ok">' + esc(tf("remarks.lico_replied", { session: sess }, "Replied")) + "</span>";
-      } else if (r.lico_status === "offline_saved") {
-        licoPill = '<span class="pill">' + esc(t("remarks.lico_offline", "Saved locally (Lico offline)")) + "</span>";
+
+    const pageSize = 10;
+    const totalPages = Math.max(1, Math.ceil(ordered.length / pageSize));
+    const page = Math.max(0, Math.min(totalPages - 1, W.boardPage || 0));
+    W.boardPage = page;
+    const slice = ordered.slice(page * pageSize, (page + 1) * pageSize);
+
+    const rowsHtml = slice.map((r) => {
+      const st = remarkBoardStatus(r);
+      const expanded = W.expandedRemarkId === r.id;
+      const loc = formatContextPill(r.context || {});
+      const num = r.seq != null ? ("#" + r.seq) : r.id;
+      let html =
+        '<tr class="rem-board-row' + (expanded ? " expanded" : "") + '" data-act="watch-board-toggle" data-remark-id="' + esc(r.id) + '">' +
+          '<td class="rem-col-no">' + esc(num) + "</td>" +
+          '<td class="rem-col-where" title="' + esc(loc) + '">' + esc(loc) + "</td>" +
+          '<td class="rem-col-summary" title="' + esc(r.text || "") + '">' + esc(firstLine(r.text)) + "</td>" +
+          '<td class="rem-col-status"><span class="rem-status-pill rem-st-' + st + '">' + esc(remarkStatusLabel(st)) + "</span></td>" +
+          '<td class="rem-col-when">' + esc(fmtShortTime(r.created_at)) + "</td>" +
+        "</tr>";
+      if (expanded) {
+        const sess = r.lico_session || defaultLicoSession || "lico";
+        const isFixed = r.fixed_watch_again === true;
+        const btnLbl = isFixed
+          ? t("remarks.fixed_watch_again", "Fixed - Watch again")
+          : t("remarks.board.watch_spot", "Watch this spot");
+        let licoPill = "";
+        if (r.lico_status === "sending") {
+          licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_sending", { session: sess }, "Sending...")) + "</span>";
+        } else if (r.lico_status === "replied") {
+          licoPill = '<span class="pill pill-ok">' + esc(tf("remarks.lico_replied", { session: sess }, "Replied")) + "</span>";
+        } else if (r.lico_status === "offline_saved") {
+          licoPill = '<span class="pill">' + esc(t("remarks.lico_offline", "Saved locally (Lico offline)")) + "</span>";
+        }
+        html +=
+          '<tr class="rem-board-detail-row"><td colspan="5">' +
+            '<div class="rem-board-detail">' +
+              '<div class="row-between">' +
+                '<div class="row">' +
+                  '<span class="mono"><strong>' + esc(r.id) + "</strong></span>" +
+                  '<span class="watch-ctx-pill">' + esc(loc) + "</span>" +
+                  licoPill +
+                "</div>" +
+                '<button class="btn btn-xs ' + (isFixed ? "btn-fixed-again" : "btn-primary") + '" data-act="' + (isFixed ? "watch-fixed-again" : "watch-jump-remark") + '" data-remark-id="' + esc(r.id) + '">' +
+                  esc(btnLbl) + "</button>" +
+              "</div>" +
+              '<div class="watch-remark-text">' + esc(r.text || "") + "</div>" +
+              (r.reply
+                ? '<div class="watch-remark-reply">' + esc(tf("remarks.reply_prefix", { text: r.reply }, "Reply: " + r.reply)) + "</div>"
+                : "") +
+            "</div>" +
+          "</td></tr>";
       }
-      const isFixed = r.fixed_watch_again === true || r.status === "done";
-      return '<div class="watch-remark-item">' +
-        '<div class="watch-remark-top">' +
-          '<span class="mono"><strong>' + esc(r.id) + "</strong></span>" +
-          '<button class="btn btn-xs" data-act="watch-jump-remark" data-remark-id="' + esc(r.id) + '">' + esc(ctxLabel) + "</button>" +
-          licoPill +
-          (isFixed
-            ? '<button class="btn btn-xs btn-fixed-again" data-act="watch-fixed-again" data-remark-id="' + esc(r.id) + '">' +
-                esc(t("remarks.fixed_watch_again", "Fixed - Watch again")) + "</button>"
-            : "") +
-        "</div>" +
-        '<div class="watch-remark-text">' + esc(r.text || "") + "</div>" +
-        (r.reply
-          ? '<div class="watch-remark-reply">' + esc(tf("remarks.reply_prefix", { text: r.reply }, "Reply: " + r.reply)) + "</div>"
-          : "") +
-      "</div>";
+      return html;
     }).join("");
+
+    const maxBtns = Math.min(totalPages, 9);
+    const winStart = Math.max(0, Math.min(page - 4, totalPages - maxBtns));
+    let pageBtns = "";
+    for (let p = winStart; p < winStart + maxBtns; p++) {
+      pageBtns += '<button class="btn btn-xs' + (p === page ? " btn-primary" : "") + '" data-act="watch-board-page" data-page="' + p + '">' + (p + 1) + "</button>";
+    }
+
+    return filtersHtml +
+      '<div class="rem-board-table-wrap">' +
+        '<table class="rem-board-table">' +
+          '<thead><tr>' +
+            '<th class="rem-col-no">' + esc(t("remarks.board.col.no", "#")) + "</th>" +
+            '<th class="rem-col-where">' + esc(t("remarks.board.col.where", "Location")) + "</th>" +
+            '<th class="rem-col-summary">' + esc(t("remarks.board.col.summary", "Remark")) + "</th>" +
+            '<th class="rem-col-status">' + esc(t("remarks.board.col.status", "Status")) + "</th>" +
+            '<th class="rem-col-when">' + esc(t("remarks.board.col.when", "Time")) + "</th>" +
+          "</tr></thead>" +
+          "<tbody>" + rowsHtml + "</tbody>" +
+        "</table>" +
+      "</div>" +
+      '<div class="rem-board-pager">' +
+        '<div class="rem-board-pages">' +
+          '<button class="btn btn-xs" data-act="watch-board-page" data-page="' + Math.max(0, page - 1) + '"' + (page === 0 ? " disabled" : "") + ">" + esc(t("remarks.prev", "Prev")) + "</button>" +
+          pageBtns +
+          '<button class="btn btn-xs" data-act="watch-board-page" data-page="' + Math.min(totalPages - 1, page + 1) + '"' + (page + 1 >= totalPages ? " disabled" : "") + ">" + esc(t("remarks.next", "Next")) + "</button>" +
+        "</div>" +
+        '<span>' + esc(tf("remarks.board.page_fmt", { page: page + 1, total: totalPages }, "Page " + (page + 1) + " / " + totalPages)) + " (" + ordered.length + ")</span>" +
+      "</div>";
   }
 
   function bindWaveCanvas(W, hooks) {
@@ -550,6 +681,7 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     drawWaveform,
     bindWaveCanvas,
     renderScriptListHtml,
+    renderShotCharsStripHtml,
     renderRemarksListHtml,
     hasSeparateStems,
     applyTrackAudioSettings,

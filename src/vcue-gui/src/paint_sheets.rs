@@ -3,6 +3,7 @@
 //! `Right`/`Back`), wardrobe notes, lock/fork controls, and primary `Next: Audio ->` stepper.
 
 use crate::paint::paint_panel;
+pub(crate) use crate::paint_v0_chars::paint_sheet_lightbox_overlay;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
@@ -11,6 +12,7 @@ use vcue_gui_primitives::{
     ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_FAIL, STATUS_LOCKED, STATUS_PASS, SURFACE_ALT,
     TEXT_MUTED, TEXT_PRIMARY,
 };
+use vcue_model::{sheet_age_display, sheet_display_name, sheet_title_display};
 
 const VIEW_KEYS: [&str; 5] = [
     "characters.view.face",
@@ -74,7 +76,10 @@ pub(crate) fn paint_sheets_tab(
         Action::AddCharacter,
     );
 
+    let lang = i18n.active_code();
+    let list_bottom = left[3] - 34.0;
     let mut ly = left[1] + 42.0;
+    let total_sheets = state.project.sheets.len();
     if state.project.sheets.is_empty() {
         controls.text_wrapped(
             fs,
@@ -92,9 +97,17 @@ pub(crate) fn paint_sheets_tab(
             color_from_argb(TEXT_MUTED),
         );
     } else {
-        let card_h = 74.0;
-        for (idx, sheet) in state.project.sheets.iter().enumerate() {
-            if ly + card_h > left[3] - 8.0 {
+        let card_h = 62.0;
+        let card_gap = 6.0;
+        let max_visible = (((list_bottom - ly).max(card_h)) / (card_h + card_gap))
+            .floor()
+            .max(1.0) as usize;
+        let max_scroll = total_sheets.saturating_sub(max_visible);
+        let start_idx = state.v0.sheet_list_scroll.min(max_scroll);
+        let mut drawn = 0usize;
+
+        for (idx, sheet) in state.project.sheets.iter().enumerate().skip(start_idx) {
+            if ly + card_h > list_bottom {
                 break;
             }
             let selected = idx == state.selected_sheet;
@@ -133,6 +146,7 @@ pub(crate) fn paint_sheets_tab(
                 );
             }
 
+            let disp_title = sheet_title_display(&state.project, sheet, lang);
             controls.text_styled(
                 fs,
                 swash,
@@ -140,11 +154,11 @@ pub(crate) fn paint_sheets_tab(
                 width,
                 height,
                 card[0] + 10.0,
-                card[1] + 8.0,
+                card[1] + 5.0,
                 (card[2] - 8.0) as i32,
-                &format!("{} ({})", sheet.character_id, sheet.age),
+                &disp_title,
                 true,
-                94,
+                92,
                 color_from_argb(TEXT_PRIMARY),
             );
             let outfit_line = i18n.tf("characters.wardrobe_fmt", &[("outfit", &sheet.outfit)]);
@@ -155,11 +169,11 @@ pub(crate) fn paint_sheets_tab(
                 width,
                 height,
                 card[0] + 10.0,
-                card[1] + 29.0,
+                card[1] + 24.0,
                 (card[2] - 8.0) as i32,
                 &outfit_line,
                 false,
-                82,
+                78,
                 color_from_argb(TEXT_MUTED),
             );
             let (badge, color) = if sheet.locked {
@@ -174,14 +188,58 @@ pub(crate) fn paint_sheets_tab(
                 width,
                 height,
                 card[0] + 10.0,
-                card[1] + 49.0,
+                card[1] + 41.0,
                 badge,
                 color,
                 color_from_argb(if sheet.locked { TEXT_PRIMARY } else { 0xFF0A_0D12 }),
             );
             controls.target(card, Action::SelectSheet(idx));
-            ly += card_h + 8.0;
+            ly += card_h + card_gap;
+            drawn += 1;
         }
+
+        // Scroll footer (Prev / Next + visible range) so all sheets are always reachable
+        let sy = left[3] - 28.0;
+        let end_idx = (start_idx + drawn).min(total_sheets);
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [left[0] + 10.0, sy, left[0] + 68.0, sy + 20.0],
+            i18n.t("characters.scroll_up"),
+            SURFACE_ALT,
+            color_from_argb(if start_idx > 0 { TEXT_PRIMARY } else { TEXT_MUTED }),
+            Action::ScrollSheetList(-3),
+        );
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [left[0] + 74.0, sy, left[0] + 132.0, sy + 20.0],
+            i18n.t("characters.scroll_down"),
+            SURFACE_ALT,
+            color_from_argb(if end_idx < total_sheets { TEXT_PRIMARY } else { TEXT_MUTED }),
+            Action::ScrollSheetList(3),
+        );
+        let range_txt = format!("{}-{end_idx} / {total_sheets}", start_idx + 1);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            left[0] + 140.0,
+            sy + 2.0,
+            (left[2] - 8.0) as i32,
+            &range_txt,
+            false,
+            78,
+            color_from_argb(TEXT_MUTED),
+        );
     }
 
     // Right panel always shows Next: Blocking -> even if no sheets exist
@@ -242,9 +300,11 @@ pub(crate) fn paint_sheets_tab(
     } else if sheet.character_id.is_empty() {
         i18n.t("characters.name_placeholder").to_string()
     } else {
+        let disp_name = sheet_display_name(&state.project, sheet, lang);
+        let disp_age = sheet_age_display(sheet, lang);
         i18n.tf(
             "characters.turnaround_title",
-            &[("name", &sheet.character_id), ("age", &sheet.age)],
+            &[("name", &disp_name), ("age", &disp_age)],
         )
     };
     controls.text_styled(
@@ -385,7 +445,11 @@ pub(crate) fn paint_sheets_tab(
             84,
             color_from_argb(if active { ACCENT_BLUE } else { TEXT_PRIMARY }),
         );
-        controls.target(cell, Action::SelectViewAngle(idx));
+        if state.sheet_view_cache.contains_key(&(sheet.id.clone(), idx)) {
+            controls.target(cell, Action::OpenSheetLightbox(state.selected_sheet, idx));
+        } else {
+            controls.target(cell, Action::SelectViewAngle(idx));
+        }
     }
 
     // Appearance / Wardrobe notes + Forbidden elements (measured wrapping, zero overlap)

@@ -13,7 +13,10 @@ use vcue_audio::prefilter::{
 };
 use vcue_audio::wav::{read_wav_header, write_wav_file, WavAudio, WavFormat};
 use vcue_gui_primitives::i18n::{I18n, DEFAULT_LANG};
-use vcue_gui_primitives::prefs::{UserPrefs, CONFIG_DIR_ENV};
+use vcue_gui_primitives::prefs::{
+    should_record_recent_path as prefs_should_record_recent_path,
+    should_use_user_prefs as prefs_should_use_user_prefs, UserPrefs,
+};
 use vcue_job::{ModelCatalog, MODELS_V1_FILENAME};
 use vcue_model::{
     sha256_bytes, sha256_file, Chapter, ComputeClusterConfig, ComputeNode, FourViews, GpuRole,
@@ -23,34 +26,11 @@ use vcue_model::{
 use vcue_splice::SynthTierStyle;
 
 pub(crate) fn should_use_user_prefs() -> bool {
-    !cfg!(test) || std::env::var_os(CONFIG_DIR_ENV).is_some()
-}
-
-pub(crate) fn is_temp_path(p: &Path) -> bool {
-    let sys_tmp = std::env::temp_dir();
-    if p.starts_with(&sys_tmp) {
-        return true;
-    }
-    if let Some(env_tmp) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
-        if p.starts_with(Path::new(&env_tmp)) {
-            return true;
-        }
-    }
-    let mut comps = p.components();
-    matches!(
-        (comps.next(), comps.next()),
-        (
-            Some(std::path::Component::RootDir),
-            Some(std::path::Component::Normal(s))
-        ) if s == "tmp"
-    )
+    prefs_should_use_user_prefs()
 }
 
 pub(crate) fn should_record_recent_path(dir: &Path) -> bool {
-    if std::env::var_os(CONFIG_DIR_ENV).is_some() {
-        return true;
-    }
-    !cfg!(test) && !is_temp_path(dir)
+    prefs_should_record_recent_path(dir)
 }
 
 pub(crate) fn init_i18n_and_prefs(dir: &Path, lang_override: Option<&str>) -> (I18n, UserPrefs) {
@@ -229,6 +209,8 @@ pub fn demo_project() -> ProjectV4 {
             id: "sheet_noah".to_string(),
             character_id: "Noah".to_string(),
             age: "adult".to_string(),
+            display_name: None,
+            age_label: None,
             outfit: "Coarse hemp robe with leather belt".to_string(),
             views: FourViews::default(),
             forbid: vec!["modern clothing".to_string()],

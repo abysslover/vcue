@@ -232,7 +232,9 @@ impl WorkbenchState {
                 self.remarks.show_drawer = !self.remarks.show_drawer;
                 if self.remarks.show_drawer {
                     self.remarks.scroll = 0;
+                    self.remarks.board_page = 0;
                     self.refresh_remarks_from_disk();
+                    self.remarks.expanded_remark = self.remarks.items.len().checked_sub(1);
                 }
                 true
             }
@@ -242,11 +244,29 @@ impl WorkbenchState {
                 self.status_line = self.i18n.tf("remarks.refreshed", &[("count", &c)]);
                 true
             }
+            Action::SetRemarksBoardFilter(code) => {
+                self.remarks.board_filter = code.min(4);
+                self.remarks.board_page = 0;
+                self.remarks.expanded_remark = None;
+                true
+            }
+            Action::SetRemarksBoardPage(page) => {
+                self.remarks.board_page = page;
+                self.remarks.expanded_remark = None;
+                true
+            }
+            Action::ToggleRemarkDetail(orig_idx) => {
+                if self.remarks.expanded_remark == Some(orig_idx) {
+                    self.remarks.expanded_remark = None;
+                } else if orig_idx < self.remarks.items.len() {
+                    self.remarks.expanded_remark = Some(orig_idx);
+                }
+                true
+            }
             Action::ScrollRemarks(delta) => {
-                let max_sc = self.remarks.items.len().saturating_sub(1);
-                self.remarks.scroll =
-                    (self.remarks.scroll as isize + delta as isize).clamp(0, max_sc as isize)
-                        as usize;
+                let next = (self.remarks.board_page as isize + delta as isize).max(0) as usize;
+                self.remarks.board_page = next;
+                self.remarks.expanded_remark = None;
                 true
             }
             _ => false,

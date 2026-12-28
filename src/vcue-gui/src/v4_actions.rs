@@ -538,7 +538,11 @@ impl WorkbenchState {
         self.audio_player.pause();
         self.clear_seam_loop();
         self.trim_active_proxy_after_seam_loop();
-        if self.remarks.show_drawer {
+        if self.v0.sheet_lightbox.is_some() {
+            self.v0.sheet_lightbox = None;
+            self.v0.lightbox_frame = None;
+            self.status_line = self.i18n.t("status.ready").to_string();
+        } else if self.remarks.show_drawer {
             self.remarks.show_drawer = false;
             self.status_line = self.i18n.t("status.ready").to_string();
         } else if self.file_picker.is_some() {

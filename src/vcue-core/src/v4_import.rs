@@ -305,10 +305,17 @@ fn collect_sheets(
             explicit_face_paths.insert(sheet_id.clone(), fp);
         }
 
+        let resolved_name = speaker_label_ko(&character_id);
+        let display_name = (resolved_name != character_id).then_some(resolved_name);
+        let resolved_age = vcue_model::friendly_stage_age_label(&age, "ko");
+        let age_label = (resolved_age != age).then_some(resolved_age);
+
         sheets.push(Sheet {
             id: sheet_id,
             character_id,
             age,
+            display_name,
+            age_label,
             outfit,
             views: FourViews::default(),
             forbid: acc.forbid.into_iter().collect(),

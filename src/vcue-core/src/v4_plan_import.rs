@@ -269,6 +269,8 @@ fn build_project_entities(
             id: sheet_id,
             character_id: ch.display_name.clone(),
             age: ch.age.clone(),
+            display_name: Some(ch.display_name.clone()),
+            age_label: None,
             outfit: ch.outfit.clone(),
             views: FourViews::default(),
             forbid: Vec::new(),

@@ -6,6 +6,7 @@ pub mod timeline;
 pub mod v4;
 pub mod v4_bgm;
 pub mod v4_blocking;
+pub mod v4_display;
 pub mod v4_history;
 pub mod v4_impact;
 mod v4_impact_check;
@@ -28,6 +29,7 @@ pub use v4::{
     SCHEMA_PROJECT_V4,
 };
 pub use v4_blocking::*;
+pub use v4_display::*;
 pub use v4_history::*;
 pub use v4_impact::*;
 pub use v4_remarks::{

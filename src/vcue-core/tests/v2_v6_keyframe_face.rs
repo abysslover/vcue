@@ -111,6 +111,8 @@ fn build_workspace(dir: &Path) -> (ProjectV4, ProjectHistoryV4) {
             id: "sheet_noah".to_string(),
             character_id: "chr_era1_noah".to_string(),
             age: "young33".to_string(),
+            display_name: None,
+            age_label: None,
             outfit: "거친 생삼베".to_string(),
             views: FourViews {
                 face: Some(face_ref),

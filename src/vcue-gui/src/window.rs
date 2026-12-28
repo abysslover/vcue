@@ -308,6 +308,8 @@ impl ApplicationHandler for VcueApp {
                         Some(Action::ScrollV0Script(step * 2))
                     } else if self.state.active_tab == WorkbenchTab::Chapter {
                         Some(Action::ScrollShotList(step))
+                    } else if self.state.active_tab == WorkbenchTab::Characters {
+                        Some(Action::ScrollSheetList(step))
                     } else if self.state.active_tab == WorkbenchTab::Blocking {
                         Some(Action::ScrollBlockingShots(step))
                     } else if self.state.active_tab == WorkbenchTab::Sound {

@@ -213,6 +213,8 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
             id: "sheet_noah".to_string(),
             character_id: "chr_noah".to_string(),
             age: "40s".to_string(),
+            display_name: None,
+            age_label: None,
             outfit: "raw hemp robe".to_string(),
             views: FourViews {
                 face: None,

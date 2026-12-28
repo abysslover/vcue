@@ -5,8 +5,8 @@
 use crate::state::WorkbenchState;
 use crate::workspace::{
     build_line_audio_cache, collect_missing_media_paths_fast, estimate_workspace_media_bytes,
-    load_bounded_image_thumbnail, resolve_workspace_path, run_line_prefilter_cache,
-    LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES,
+    load_bounded_image_thumbnail, load_sheet_view_thumbnail, resolve_workspace_path,
+    run_line_prefilter_cache, LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES,
 };
 use std::time::{Duration, Instant};
 use vcue_core::{
@@ -94,8 +94,12 @@ impl WorkbenchState {
     }
 
     /// Lazy-load ONLY the currently displayed shot's V5b blocking viewport PNG/JPG when
-    /// the shot has neither a playable video take nor a first-frame PNG.
+    /// the shot has neither a playable video take nor a first-frame PNG, and keep V13-4
+    /// canonical character faces cached when the Shot Characters strip is open.
     pub(crate) fn refresh_v0_blocking_fallback(&mut self) {
+        if self.v0.show_shot_chars {
+            self.ensure_v0_shot_char_faces_loaded();
+        }
         let Some(shot) = self.current_shot().cloned() else {
             self.v0.fallback_blocking_shot_id = None;
             self.v0.fallback_blocking_frame = None;
@@ -329,9 +333,88 @@ impl WorkbenchState {
         }
     }
 
-    /// Dispatch V0 Main Screen actions. Returns `true` if handled.
+    /// Ensure canonical face (and front fallback) thumbnails for every sheet linked to the
+    /// currently displayed shot are loaded in `self.sheet_view_cache` (V13-4).
+    pub(crate) fn ensure_v0_shot_char_faces_loaded(&mut self) {
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        let Some(shot) = self.current_shot().cloned() else {
+            return;
+        };
+        for sheet_id in &shot.sheet_ids {
+            let Some(sheet) = self.project.sheets.iter().find(|s| &s.id == sheet_id).cloned()
+            else {
+                continue;
+            };
+            for (angle_idx, fref_opt) in [
+                (0usize, sheet.views.face.as_ref()),
+                (1usize, sheet.views.front.as_ref()),
+            ] {
+                let key = (sheet.id.clone(), angle_idx);
+                if self.sheet_view_cache.contains_key(&key) {
+                    continue;
+                }
+                if let Some(fref) = fref_opt {
+                    if let Some(frame) = load_sheet_view_thumbnail(&self.workspace_dir, fref) {
+                        self.sheet_view_cache.insert(key, frame);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Load a high-resolution bounded frame (`<= 960px`) for the V13-3 sheet lightbox modal.
+    fn load_lightbox_frame(&mut self, sheet_idx: usize, angle_idx: usize) {
+        if self.is_demo || !self.project_loaded {
+            self.v0.lightbox_frame = None;
+            return;
+        }
+        let Some(sheet) = self.project.sheets.get(sheet_idx).cloned() else {
+            self.v0.lightbox_frame = None;
+            return;
+        };
+        let fref_opt = match angle_idx % 5 {
+            0 => sheet.views.face.as_ref(),
+            1 => sheet.views.front.as_ref(),
+            2 => sheet.views.left.as_ref(),
+            3 => sheet.views.right.as_ref(),
+            _ => sheet.views.back.as_ref(),
+        };
+        self.v0.lightbox_frame = fref_opt
+            .and_then(|fref| load_bounded_image_thumbnail(&self.workspace_dir, fref, 960))
+            .map(|frame| ((sheet_idx, angle_idx % 5), frame));
+    }
+
+    /// Dispatch V0 Main Screen & V13 Character Sheet actions. Returns `true` if handled.
     pub(crate) fn apply_v0_action(&mut self, action: Action) -> bool {
         match action {
+            Action::ScrollSheetList(delta) => {
+                let max_sc = self.project.sheets.len().saturating_sub(1);
+                self.v0.sheet_list_scroll = (self.v0.sheet_list_scroll as isize + delta as isize)
+                    .clamp(0, max_sc as isize) as usize;
+                true
+            }
+            Action::OpenSheetLightbox(sheet_idx, angle_idx) => {
+                if sheet_idx < self.project.sheets.len() {
+                    let ang = angle_idx % 5;
+                    self.v0.sheet_lightbox = Some((sheet_idx, ang));
+                    self.load_lightbox_frame(sheet_idx, ang);
+                }
+                true
+            }
+            Action::CloseSheetLightbox => {
+                self.v0.sheet_lightbox = None;
+                self.v0.lightbox_frame = None;
+                true
+            }
+            Action::ToggleV0ShotChars => {
+                self.v0.show_shot_chars = !self.v0.show_shot_chars;
+                if self.v0.show_shot_chars {
+                    self.ensure_v0_shot_char_faces_loaded();
+                }
+                true
+            }
             Action::JumpToScriptShot(shot_idx) => {
                 self.v0.last_manual_scroll = Some(Instant::now());
                 let tl = self.chapter_timeline();

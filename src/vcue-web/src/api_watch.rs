@@ -15,7 +15,10 @@ use vcue_core::{
     compute_chapter_waveform_summary, effective_chapter_script, resolve_bgm_regions_to_mix_spans,
     DEFAULT_CHAPTER_BGM_DUCK_DB, DEFAULT_CHAPTER_BGM_GAIN_DB,
 };
-use vcue_model::{effective_part_label, effective_shot_part_label, FileRef};
+use vcue_model::{
+    effective_part_label, effective_shot_part_label, sheet_age_display, sheet_display_name,
+    sheet_title_display, FileRef,
+};
 
 const WATCH_WAVEFORM_BUCKETS: usize = 640;
 
@@ -422,6 +425,36 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
         line_rows.sort_by_key(|(off, idx, _)| (*off, *idx));
         let lines: Vec<Value> = line_rows.into_iter().map(|(_, _, v)| v).collect();
 
+        let lang_code = st.i18n.active_code();
+        let characters: Vec<Value> = shot
+            .sheet_ids
+            .iter()
+            .filter_map(|sid| st.project.sheets.iter().find(|s| &s.id == sid))
+            .map(|sh| {
+                let face_url = sh
+                    .views
+                    .face
+                    .as_ref()
+                    .and_then(|f| file_ref_media_url(&ws, is_demo, f, rev));
+                let front_url = sh
+                    .views
+                    .front
+                    .as_ref()
+                    .and_then(|f| file_ref_media_url(&ws, is_demo, f, rev));
+                json!({
+                    "sheet_id": sh.id,
+                    "character_id": sh.character_id,
+                    "display_name": sheet_display_name(&st.project, sh, lang_code),
+                    "age": sh.age,
+                    "age_label": sheet_age_display(sh, lang_code),
+                    "title": sheet_title_display(&st.project, sh, lang_code),
+                    "outfit": sh.outfit,
+                    "face_url": face_url,
+                    "front_url": front_url,
+                })
+            })
+            .collect();
+
         let clean_direction = clean_user_facing_direction(&shot.direction);
         let part_label = effective_shot_part_label(shot);
         shots_watch.push(json!({
@@ -440,6 +473,7 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
             "first_frame_url": first_frame_url,
             "blocking_url": blocking_url,
             "lines": lines,
+            "characters": characters,
         }));
     }
 

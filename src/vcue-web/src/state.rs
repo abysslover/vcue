@@ -28,9 +28,9 @@ use vcue_gui_primitives::prefs::{UserPrefs, MAX_RECENT_PLANS, MAX_RECENT_PROJECT
 use vcue_job::ModelCatalog;
 use vcue_memguard::{Level, Limits};
 use vcue_model::{
-    audit_project_tiers_with_history, load_json, ChangeImpactReport, ChapterTierSummary,
-    ComputeClusterConfig, ProjectHistoryV4, ProjectV4, StaleStatus, PROJECT_V4_FILENAME,
-    REMARKS_V1_FILENAME,
+    audit_project_tiers_with_history, load_json, sheet_age_display, sheet_display_name,
+    sheet_title_display, ChangeImpactReport, ChapterTierSummary, ComputeClusterConfig,
+    ProjectHistoryV4, ProjectV4, StaleStatus, PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
 };
 use vcue_splice::read_process_rss_kib;
 
@@ -450,11 +450,11 @@ impl WebStudioState {
     }
 
     pub fn record_recent_project(&mut self, dir: &Path) {
-        self.prefs.record_project_dir(dir);
         if should_record_recent_path(dir) {
+            self.prefs.record_project_dir(dir);
             self.prefs.record_recent(dir);
+            self.save_prefs_best_effort();
         }
-        self.save_prefs_best_effort();
     }
 
     /// Record a verbatim plan path in shared `UserPrefs` (NEVER canonicalized, preserving
@@ -464,14 +464,17 @@ impl WebStudioState {
         if trimmed.is_empty() {
             return;
         }
-        self.prefs.record_recent_plan(Path::new(trimmed));
-        self.save_prefs_best_effort();
+        let p = Path::new(trimmed);
+        if should_record_recent_path(p) {
+            self.prefs.record_recent_plan(p);
+            self.save_prefs_best_effort();
+        }
     }
 
     /// Record a verbatim media directory from a user-selected media file path in shared `UserPrefs`.
     pub fn record_media_file_dir(&mut self, src_path_verbatim: &str) {
         if let Some(parent) = Path::new(src_path_verbatim.trim()).parent() {
-            if !parent.as_os_str().is_empty() {
+            if !parent.as_os_str().is_empty() && should_record_recent_path(parent) {
                 self.prefs.record_media_dir(parent);
                 self.save_prefs_best_effort();
             }
@@ -648,6 +651,23 @@ impl WebStudioState {
             })
             .collect();
 
+        let lang_code = self.i18n.active_code();
+        let sheet_labels: BTreeMap<String, Value> = self
+            .project
+            .sheets
+            .iter()
+            .map(|sh| {
+                (
+                    sh.id.clone(),
+                    json!({
+                        "display_name": sheet_display_name(&self.project, sh, lang_code),
+                        "age_label": sheet_age_display(sh, lang_code),
+                        "title": sheet_title_display(&self.project, sh, lang_code),
+                    }),
+                )
+            })
+            .collect();
+
         json!({
             "ok": true,
             "workspace_dir": self.workspace_dir.to_string_lossy(),
@@ -676,6 +696,7 @@ impl WebStudioState {
             "pose_presets": pose_presets_catalog(),
             "blocking_evals": evaluate_all_shots_blocking(&self.project),
             "project": self.project,
+            "sheet_labels": sheet_labels,
             "chapter_part_labels": self.project.chapter_part_labels(),
             "computed_spans": computed_spans_json,
             "total_frames": self.project.total_frames(),

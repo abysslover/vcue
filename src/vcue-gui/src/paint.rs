@@ -7,7 +7,7 @@ use crate::paint_chapter::paint_chapter_tab;
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_export::paint_export_tab;
 use crate::paint_remarks::{paint_remarks_bar, paint_remarks_drawer_overlay, REMARKS_BAR_HEIGHT};
-use crate::paint_sheets::paint_sheets_tab;
+use crate::paint_sheets::{paint_sheet_lightbox_overlay, paint_sheets_tab};
 use crate::paint_sound::paint_sound_tab;
 use crate::paint_v0_main::paint_v0_main_tab;
 use crate::paint_video::paint_video_tab;
@@ -136,6 +136,10 @@ pub fn render_to_buffer(
 
     if state.file_picker.is_some() {
         paint_file_picker_overlay(state, controls, fs, swash, buf, width, height);
+    }
+
+    if state.v0.sheet_lightbox.is_some() {
+        paint_sheet_lightbox_overlay(state, controls, fs, swash, buf, width, height);
     }
 
     if state.show_diagnostics {

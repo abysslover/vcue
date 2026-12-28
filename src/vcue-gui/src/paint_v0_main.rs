@@ -7,6 +7,7 @@
 //! 3. BOTTOM (84px + 18px legend): Full-chapter audio waveform (`paint_v0_wave.rs`).
 
 use crate::paint::paint_panel;
+use crate::paint_v0_chars::paint_v0_shot_chars_strip;
 use crate::paint_v0_script::paint_v0_script_panel;
 use crate::paint_v0_wave::{paint_v0_waveform_panel, V0_WAVE_TOTAL_H};
 use crate::state::WorkbenchState;
@@ -82,7 +83,15 @@ fn paint_v0_left_player(
     let vp_y1 = (bounds[3] - pad - look_h - controls_h - 10.0).max(vp_y0 + 120.0);
     let vp_outer: Rect = [x0, vp_y0, x1, vp_y1];
 
-    paint_v0_viewport(state, tl, controls, fs, swash, buf, width, height, vp_outer);
+    if state.v0.show_shot_chars && inner_w >= 340.0 {
+        let strip_w = (inner_w * 0.34).clamp(160.0, 260.0);
+        let vp_left: Rect = [x0, vp_y0, x1 - strip_w - 6.0, vp_y1];
+        let chars_right: Rect = [vp_left[2] + 6.0, vp_y0, x1, vp_y1];
+        paint_v0_viewport(state, tl, controls, fs, swash, buf, width, height, vp_left);
+        paint_v0_shot_chars_strip(state, controls, fs, swash, buf, width, height, chars_right);
+    } else {
+        paint_v0_viewport(state, tl, controls, fs, swash, buf, width, height, vp_outer);
+    }
 
     let look_y0 = vp_y1 + 4.0;
     let look_y1 = look_y0 + look_h;
@@ -616,11 +625,44 @@ fn paint_v0_controls_rows(
         bx += bw + 2.0;
     }
 
-    // Row 2: Copy Ref, Jump input + Go, clock mm:ss / mm:ss, active BGM track label
+    // Row 2: Shot Characters toggle, Copy Ref, Jump input + Go, clock, active BGM
     let y1 = y0 + row_h + 5.0;
     bx = lx;
+    let char_cnt = state
+        .current_shot()
+        .map(|s| s.sheet_ids.len())
+        .unwrap_or(0);
+    let chars_lbl = if char_cnt > 0 {
+        let cs = char_cnt.to_string();
+        i18n.tf("v0.shot_chars.btn_count", &[("count", &cs)])
+    } else {
+        i18n.t("v0.shot_chars.btn").to_string()
+    };
+    let chars_w = (controls.width(fs, &chars_lbl) + 14.0).clamp(86.0, 148.0);
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [bx, y1, bx + chars_w, y1 + row_h],
+        &chars_lbl,
+        if state.v0.show_shot_chars {
+            ACCENT_AMBER
+        } else {
+            SURFACE_ALT
+        },
+        color_from_argb(if state.v0.show_shot_chars {
+            0xFF0A_0D12
+        } else {
+            TEXT_PRIMARY
+        }),
+        Action::ToggleV0ShotChars,
+    );
+    bx += chars_w + 4.0;
+
     let copy_lbl = i18n.t("video.review.copy_ref");
-    let copy_w = (controls.width(fs, copy_lbl) + 12.0).clamp(64.0, 92.0);
+    let copy_w = (controls.width(fs, copy_lbl) + 12.0).clamp(60.0, 88.0);
     controls.button(
         fs,
         swash,
@@ -635,7 +677,7 @@ fn paint_v0_controls_rows(
     );
     bx += copy_w + 4.0;
 
-    let jump_w = 152.0;
+    let jump_w = 112.0;
     let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
     let jump_rect: Rect = [bx, y1, bx + jump_w, y1 + row_h];
     rect(

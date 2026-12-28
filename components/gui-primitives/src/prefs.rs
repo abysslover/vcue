@@ -11,6 +11,84 @@ pub const MAX_RECENT_PROJECTS: usize = 8;
 pub const MAX_RECENT_PLANS: usize = 8;
 pub const DEFAULT_THEME: &str = "dark";
 pub const CONFIG_DIR_ENV: &str = "VCUE_CONFIG_DIR";
+pub const DISABLE_USER_PREFS_ENV: &str = "VCUE_DISABLE_USER_PREFS";
+
+/// Return `true` when `p` points inside the system temporary directory or `$TMPDIR`.
+pub fn is_temp_path(p: &Path) -> bool {
+    let sys_tmp = std::env::temp_dir();
+    if p.starts_with(&sys_tmp) {
+        return true;
+    }
+    if let Some(env_tmp) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
+        if p.starts_with(Path::new(&env_tmp)) {
+            return true;
+        }
+    }
+    let mut comps = p.components();
+    matches!(
+        (comps.next(), comps.next()),
+        (
+            Some(std::path::Component::RootDir),
+            Some(std::path::Component::Normal(s))
+        ) if s == "tmp"
+    )
+}
+
+/// Detect whether the current process is a Cargo test harness (unit OR integration `tests/*.rs`)
+/// or explicitly opted out via `VCUE_DISABLE_USER_PREFS`.
+pub fn is_test_harness_process() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    if std::env::var_os(DISABLE_USER_PREFS_ENV)
+        .is_some_and(|v| !v.is_empty() && v != "0" && v != "false")
+    {
+        return true;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let parent_is_deps = exe
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("deps");
+        if parent_is_deps {
+            return true;
+        }
+        if let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) {
+            if let Some((_, suffix)) = stem.rsplit_once('-') {
+                let is_hash = suffix.len() == 16
+                    && suffix.bytes().all(|b| b.is_ascii_hexdigit());
+                let under_target = exe
+                    .ancestors()
+                    .any(|a| a.file_name().and_then(|n| n.to_str()) == Some("target"));
+                if is_hash && under_target {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Return `true` when reading/writing `UserPrefs` is allowed.
+///
+/// Explicitly isolated `$VCUE_CONFIG_DIR` is always allowed; otherwise real user preferences
+/// (`~/.config/vcue/prefs.json`) are never touched when running under `cargo test` (`tests/*.rs`
+/// integration tests included).
+pub fn should_use_user_prefs() -> bool {
+    if std::env::var_os(CONFIG_DIR_ENV).is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    !is_test_harness_process()
+}
+
+/// Return `true` when recording `path` into user recent/last-visited preference fields is allowed.
+pub fn should_record_recent_path(path: &Path) -> bool {
+    if std::env::var_os(CONFIG_DIR_ENV).is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    should_use_user_prefs() && !is_temp_path(path)
+}
 
 /// Resolve the VCUE configuration directory (`$VCUE_CONFIG_DIR` or `~/.config/vcue`).
 pub fn config_dir() -> Option<PathBuf> {
@@ -67,8 +145,12 @@ impl Default for UserPrefs {
 }
 
 impl UserPrefs {
-    /// Load preferences from [`prefs_path`], returning defaults on any missing or invalid file.
+    /// Load preferences from [`prefs_path`], returning defaults on any missing or invalid file
+    /// or when running inside a test harness without `$VCUE_CONFIG_DIR`.
     pub fn load() -> Self {
+        if !should_use_user_prefs() {
+            return Self::default();
+        }
         let Some(path) = prefs_path() else {
             return Self::default();
         };
@@ -83,8 +165,12 @@ impl UserPrefs {
         Self::parse_json(&raw).unwrap_or_default()
     }
 
-    /// Persist preferences to [`prefs_path`]. Never panics on I/O errors.
+    /// Persist preferences to [`prefs_path`]. Never panics on I/O errors; becomes a safe no-op
+    /// inside test harnesses when `$VCUE_CONFIG_DIR` is not set.
     pub fn save(&self) -> Result<(), String> {
+        if !should_use_user_prefs() {
+            return Ok(());
+        }
         let Some(path) = prefs_path() else {
             return Err("unable to resolve VCUE config directory".to_string());
         };

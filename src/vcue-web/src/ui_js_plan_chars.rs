@@ -241,14 +241,25 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
       return header + '<div class="card"><div class="section-sub">' + esc(t("characters.empty", "No characters yet.")) + "</div></div>";
     }
 
+    const sheetLabels = (d && d.sheet_labels) || {};
     const cards = sheets.map((sh, idx) => {
       const linkedCount = shots.filter((s) => (s.sheet_ids || []).includes(sh.id)).length;
       const views = sh.views || {};
+      const lblInfo = sheetLabels[sh.id] || {};
+      const dispName = lblInfo.display_name || sh.display_name || sh.character_id || "";
+      const dispAge = lblInfo.age_label || sh.age_label || sh.age || "";
+      const dispTitle = lblInfo.title || (dispAge ? (dispName + " (" + dispAge + ")") : dispName);
       return '<article class="card" style="display:flex;flex-direction:column;gap:10px">' +
         '<div class="row-between">' +
-          '<div class="row" style="flex:1;min-width:0">' +
-            '<input type="text" style="flex:1;min-width:140px;font-weight:700" value="' + esc(sh.character_id || "") + '" data-orig="' + esc(sh.character_id || "") + '" data-blur="char-name" data-sheet-idx="' + idx + '" placeholder="' + esc(t("characters.name_placeholder", "Character Name")) + '" />' +
-            '<input type="text" style="width:120px" value="' + esc(sh.age || "") + '" data-orig="' + esc(sh.age || "") + '" data-blur="char-age" data-sheet-idx="' + idx + '" placeholder="Age / Era" />' +
+          '<div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:0">' +
+            '<div class="row" style="gap:6px">' +
+              '<strong style="font-size:15px">' + esc(dispTitle) + "</strong>" +
+              '<span class="mono section-sub">' + esc(sh.character_id || "") + (sh.age ? " / " + esc(sh.age) : "") + "</span>" +
+            "</div>" +
+            '<div class="row" style="flex:1;min-width:0">' +
+              '<input type="text" style="flex:1;min-width:120px;font-weight:600" value="' + esc(sh.character_id || "") + '" data-orig="' + esc(sh.character_id || "") + '" data-blur="char-name" data-sheet-idx="' + idx + '" placeholder="' + esc(t("characters.name_placeholder", "Character Name")) + '" />' +
+              '<input type="text" style="width:110px" value="' + esc(sh.age || "") + '" data-orig="' + esc(sh.age || "") + '" data-blur="char-age" data-sheet-idx="' + idx + '" placeholder="Age / Era" />' +
+            "</div>" +
           "</div>" +
           '<div class="row">' +
             '<button class="btn btn-xs ' + (sh.locked ? "btn-warn" : "") + '" data-act="char-toggle-lock" data-sheet-idx="' + idx + '" data-locked="' + (sh.locked ? "1" : "0") + '">' +
@@ -263,8 +274,9 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
         '<div class="char-views-grid">' +
           angles.map((ang) => {
             const fref = views[ang.key];
-            const imgHtml = fref && fref.path && !d.is_demo
-              ? '<img src="' + esc(mediaUrl(fref.path, fref.sha256)) + '" alt="' + esc(sh.character_id + " " + ang.label) + '" loading="lazy" />'
+            const srcUrl = fref && fref.path && !d.is_demo ? mediaUrl(fref.path, fref.sha256) : "";
+            const imgHtml = srcUrl
+              ? '<img class="is-zoomable" src="' + esc(srcUrl) + '" alt="' + esc(dispTitle + " " + ang.label) + '" title="' + esc(t("characters.enlarge", "Enlarge")) + '" loading="lazy" data-act="open-lightbox" data-src="' + esc(srcUrl) + '" data-title="' + esc(dispTitle + " | " + ang.label) + '" data-sub="' + esc(sh.outfit || "") + '" />'
               : '<div class="view-empty">' + esc(fref ? fref.path : t("characters.empty_view", "No image")) + "</div>";
             return '<div class="view-slot">' +
               '<div class="view-img-wrap">' + imgHtml + "</div>" +
@@ -423,8 +435,25 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
     return false;
   }
 
+  function renderLightboxModal(m) {
+    return '<div class="modal-panel vcue-lightbox-panel">' +
+      '<div class="modal-head">' +
+        '<strong>' + esc(m.title || t("characters.enlarge", "Enlarge")) + "</strong>" +
+        '<button class="btn btn-xs" data-act="close-modal">' + esc(t("characters.lightbox_close", "Close (Esc)")) + "</button>" +
+      "</div>" +
+      '<div class="vcue-lightbox-body">' +
+        '<img class="vcue-lightbox-img" src="' + esc(m.src || "") + '" alt="' + esc(m.title || "") + '" />' +
+      "</div>" +
+      '<div class="modal-foot">' +
+        '<span class="section-sub">' + esc(m.sub || t("characters.lightbox_hint", "Click outside or press Esc to close")) + "</span>" +
+        '<button class="btn btn-sm" data-act="close-modal">' + esc(t("remarks.close", "Close")) + "</button>" +
+      "</div>" +
+    "</div>";
+  }
+
   V.renderPlanTab = renderPlanTab;
   V.renderCharactersTab = renderCharactersTab;
+  V.renderLightboxModal = renderLightboxModal;
   V.handlePlanCharsAction = handlePlanCharsAction;
   V.handlePlanCharsChange = handlePlanCharsChange;
   V.handlePlanCharsBlur = handlePlanCharsBlur;

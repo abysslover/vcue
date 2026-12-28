@@ -40,6 +40,10 @@ pub const JS_WATCH: &str = r#####"(function () {
     stemsPromise: null,
     audioCtx: null,
     stemGains: new WeakMap(),
+    showShotChars: false,
+    boardFilter: "all",
+    boardPage: 0,
+    expandedRemarkId: null,
     ver: { projectMtimeMs: null, remarksMtimeMs: null, projectRev: null, remarksRev: null }
   };
 
@@ -351,6 +355,18 @@ pub const JS_WATCH: &str = r#####"(function () {
         firstActive.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
     }
+    const charsHost = document.getElementById("watch-chars-host");
+    if (charsHost && sh) {
+      charsHost.innerHTML = W.showShotChars ? P.renderShotCharsStripHtml(sh) : "";
+    }
+    const charsBtn = document.getElementById("watch-chars-btn");
+    if (charsBtn && sh) {
+      const cnt = (sh.characters || []).length;
+      charsBtn.textContent = cnt > 0
+        ? tf("v0.shot_chars.btn_count", { count: cnt }, "Shot Characters (" + cnt + ")")
+        : t("v0.shot_chars.btn", "Shot Characters");
+      charsBtn.classList.toggle("is-on", !!W.showShotChars);
+    }
     P.drawWaveform(W, total, gf, hasRange());
   }
 
@@ -367,16 +383,24 @@ pub const JS_WATCH: &str = r#####"(function () {
     const licoVal = W.licoDraft !== null ? W.licoDraft : W.licoSession;
     const ctxPill = P.formatContextPill(buildRemarkContext());
 
+    const shotCharsCnt = sh && sh.characters ? sh.characters.length : 0;
+    const shotCharsLbl = shotCharsCnt > 0
+      ? tf("v0.shot_chars.btn_count", { count: shotCharsCnt }, "Shot Characters (" + shotCharsCnt + ")")
+      : t("v0.shot_chars.btn", "Shot Characters");
+
     return '<div class="watch-shell">' +
       '<div class="watch-top">' +
         '<section class="watch-player-card">' +
-          '<div id="watch-viewport" class="watch-viewport" data-act="watch-toggle-play">' +
-            '<div id="watch-media-host" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"></div>' +
-            '<div class="watch-hud-top">' +
-              '<span id="watch-hud-badge" class="watch-hud-badge">' + esc(sh ? ((formatPartAct(sh) ? formatPartAct(sh) + " | " : "") + sh.id + " | " + W.localFrame + "/" + dur + " (g" + gf + ")") : "No shots") + "</span>" +
-              '<span id="watch-tier-badge"></span>' +
+          '<div class="watch-stage-row">' +
+            '<div id="watch-viewport" class="watch-viewport" data-act="watch-toggle-play">' +
+              '<div id="watch-media-host" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"></div>' +
+              '<div class="watch-hud-top">' +
+                '<span id="watch-hud-badge" class="watch-hud-badge">' + esc(sh ? ((formatPartAct(sh) ? formatPartAct(sh) + " | " : "") + sh.id + " | " + W.localFrame + "/" + dur + " (g" + gf + ")") : "No shots") + "</span>" +
+                '<span id="watch-tier-badge"></span>' +
+              "</div>" +
+              '<div id="watch-subtitle" class="watch-subtitle"></div>' +
             "</div>" +
-            '<div id="watch-subtitle" class="watch-subtitle"></div>' +
+            '<div id="watch-chars-host">' + (W.showShotChars && sh ? P.renderShotCharsStripHtml(sh) : "") + "</div>" +
           "</div>" +
           '<audio id="watch-voice-audio" preload="auto"></audio>' +
           '<audio id="watch-bgm-audio" preload="auto"></audio>' +
@@ -392,6 +416,7 @@ pub const JS_WATCH: &str = r#####"(function () {
             '<button class="btn btn-xs" data-act="watch-mark-out" title="Mark Range Out">]</button>' +
             '<button class="btn btn-xs" data-act="watch-clear-range">Clear</button>' +
             SPEEDS.map((sp) => '<button class="btn btn-xs' + (W.speed === sp ? " is-on" : "") + '" data-act="watch-speed" data-speed="' + sp + '">' + sp + "x</button>").join("") +
+            '<button id="watch-chars-btn" class="btn btn-xs' + (W.showShotChars ? " is-on" : "") + '" data-act="watch-toggle-chars">' + esc(shotCharsLbl) + "</button>" +
             '<button class="btn btn-xs" data-act="watch-copy-ref">Copy Ref</button>' +
             '<input id="watch-jump-input" class="watch-jump-input" type="text" value="' + esc(W.jumpDraft) + '" placeholder="sh_01 / g120" data-input="watch-jump" />' +
             '<button class="btn btn-xs" data-act="watch-jump-go">Jump</button>' +
@@ -421,7 +446,7 @@ pub const JS_WATCH: &str = r#####"(function () {
           '<input id="watch-remark-input" class="watch-remark-input" type="text" value="' + esc(W.remarkDraft) + '" placeholder="' + esc(t("remarks.placeholder", "Leave a remark for the agent (context auto-attached)...")) + '" data-input="watch-remark-input" />' +
           '<button class="btn btn-sm btn-primary" data-act="watch-send-remark">' + esc(t("remarks.send", "Send")) + "</button>" +
         "</div>" +
-        '<div id="watch-remarks-list" class="watch-remarks-list">' + P.renderRemarksListHtml(W.remarks, W.licoSession) + "</div>" +
+        '<div id="watch-remarks-list">' + P.renderRemarksListHtml(W) + "</div>" +
       "</section>" +
     "</div>";
   }
@@ -480,7 +505,7 @@ pub const JS_WATCH: &str = r#####"(function () {
         if (licoEl && document.activeElement !== licoEl) licoEl.value = W.licoSession;
       }
       const listEl = document.getElementById("watch-remarks-list");
-      if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W.remarks, W.licoSession);
+      if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
       P.drawWaveform(W, totalFrames(), curGlobalFrame(), hasRange());
     } catch (_) {}
   }
@@ -671,6 +696,33 @@ pub const JS_WATCH: &str = r#####"(function () {
           toast(W.licoSession ? tf("remarks.lico_session_saved", { session: W.licoSession }, "Lico session saved") : t("remarks.lico_session_cleared", "Lico session cleared"), "ok");
           await refreshRemarksOnly();
         }
+        return true;
+      }
+      case "watch-toggle-chars": {
+        W.showShotChars = !W.showShotChars;
+        updateLiveUI(false);
+        return true;
+      }
+      case "watch-board-filter": {
+        W.boardFilter = el.dataset.filter || "all";
+        W.boardPage = 0;
+        W.expandedRemarkId = null;
+        const listEl = document.getElementById("watch-remarks-list");
+        if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
+        return true;
+      }
+      case "watch-board-page": {
+        W.boardPage = Math.max(0, parseInt(el.dataset.page || "0", 10) || 0);
+        W.expandedRemarkId = null;
+        const listEl = document.getElementById("watch-remarks-list");
+        if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
+        return true;
+      }
+      case "watch-board-toggle": {
+        const rid = el.dataset.remarkId || "";
+        W.expandedRemarkId = (W.expandedRemarkId === rid) ? null : rid;
+        const listEl = document.getElementById("watch-remarks-list");
+        if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
         return true;
       }
       case "watch-send-remark": await submitRemark(); return true;
