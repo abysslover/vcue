@@ -542,6 +542,8 @@ pub fn create_project_from_markdown_plan(
             height: DEFAULT_HEIGHT,
             shot_ids: shots.iter().map(|s| s.id.clone()).collect(),
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines,
         shots,

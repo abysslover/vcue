@@ -67,6 +67,17 @@ impl ProjectV4 {
             self.chapter.bgm_regions.iter().map(|b| b.id.as_str()),
             "bgm_region",
         )?;
+        let bgm_cand_ids = collect_unique_ids(
+            self.chapter.bgm_candidates.iter().map(|c| c.id.as_str()),
+            "bgm_candidate",
+        )?;
+        if let Some(sel_id) = self.chapter.selected_bgm_candidate_id.as_deref() {
+            if !bgm_cand_ids.contains(sel_id) {
+                return Err(ModelError::Validation(format!(
+                    "chapter.selected_bgm_candidate_id references unknown candidate '{sel_id}'"
+                )));
+            }
+        }
 
         let mut chapter_shot_seen = BTreeSet::new();
         for sid in &self.chapter.shot_ids {

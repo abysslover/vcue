@@ -59,6 +59,8 @@ fn seed_three_tier_workspace(dir: &Path) {
                 "sh_hero".to_string(),
             ],
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![
             Line {

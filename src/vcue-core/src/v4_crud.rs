@@ -77,6 +77,8 @@ pub fn create_blank_v4_project(
             height: 720,
             shot_ids: vec!["shot_01".to_string()],
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![Line {
             id: "line_01".to_string(),

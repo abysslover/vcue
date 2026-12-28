@@ -341,6 +341,8 @@ fn chapter_audio_mix_wav_silence_gap_fades_and_voice_ducking() {
             duck_db: -12.0,
             fade_in_ms: 250,
             fade_out_ms: 250,
+            loop_audio: false,
+            mute_windows: Vec::new(),
         },
         BgmMixSpan {
             audio_path: bgm_path.clone(),
@@ -351,6 +353,8 @@ fn chapter_audio_mix_wav_silence_gap_fades_and_voice_ducking() {
             duck_db: -12.0,
             fade_in_ms: 200,
             fade_out_ms: 200,
+            loop_audio: false,
+            mute_windows: Vec::new(),
         },
     ];
 

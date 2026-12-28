@@ -204,6 +204,8 @@ fn sample_project_with_blocking() -> ProjectV4 {
             height: 768,
             shot_ids: vec!["s1".to_string(), "s2".to_string(), "s3".to_string()],
             bgm_regions: vec![],
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![],
         shots: vec![

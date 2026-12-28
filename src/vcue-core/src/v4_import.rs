@@ -665,6 +665,8 @@ pub fn import_director_to_v4(
             shot_ids: ordered_shot_ids,
             // Clean silence gaps until BgmMusic stage synthesizes or imports real BGM WAVs.
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines,
         shots,

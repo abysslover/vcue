@@ -60,6 +60,8 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 fade_in_ms: 300,
                 fade_out_ms: 500,
             }],
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![
             Line {

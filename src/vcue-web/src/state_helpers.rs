@@ -93,6 +93,8 @@ pub fn empty_project() -> ProjectV4 {
             height: 720,
             shot_ids: Vec::new(),
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: Vec::new(),
         shots: Vec::new(),
@@ -147,6 +149,8 @@ pub fn demo_project() -> ProjectV4 {
             height: 720,
             shot_ids: vec!["shot_01".to_string(), "shot_02".to_string()],
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![
             Line {

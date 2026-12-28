@@ -118,7 +118,8 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
             "</div>") +
       "</section>";
 
-    return header + warnHtml + listHtml + bgmHtml;
+    const bgmCandHtml = V.renderBgmCandidatesSection ? V.renderBgmCandidatesSection() : "";
+    return header + warnHtml + listHtml + bgmCandHtml + bgmHtml;
   }
 
   function syncRepairDefaults(shot, totalFrames) {

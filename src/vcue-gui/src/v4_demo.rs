@@ -29,6 +29,8 @@ pub(crate) fn empty_project() -> ProjectV4 {
             height: 768,
             shot_ids: Vec::new(),
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: Vec::new(),
         shots: Vec::new(),
@@ -269,6 +271,8 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     fade_out_ms: 1200,
                 },
             ],
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![
             Line {

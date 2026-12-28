@@ -5,6 +5,10 @@
 //! - Frame-accurate `Take.in_frame` trimming (`trim=start_frame=..:end_frame=..`)
 //! - Exact probed frame verification (`probed_frames == total_frames && total_frames > 0`).
 
+use crate::v4_bgm_ops::{
+    build_selected_bgm_mix_span, compute_god_bgm_mute_windows,
+    validate_selected_bgm_candidate_for_export,
+};
 use crate::v4_workflow::{resolve_workspace_path, validate_chapter_line_timings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -204,6 +208,9 @@ fn collect_protected_project_paths(root: &Path, project: &ProjectV4) -> BTreeSet
     }
     for region in &project.chapter.bgm_regions {
         add(resolve_workspace_path(root, &region.audio.path));
+    }
+    for cand in &project.chapter.bgm_candidates {
+        add(resolve_workspace_path(root, &cand.audio.path));
     }
     for sheet in &project.sheets {
         for (_, view_ref) in sheet.views.iter_named() {
@@ -426,6 +433,21 @@ pub fn export_v4_chapter_with_options(
         validated_bgms.push((region, audio_abs));
     }
 
+    let selected_bgm_abs = match validate_selected_bgm_candidate_for_export(
+        root,
+        project,
+        mode == ExportMode::FinalMaster,
+    )? {
+        Some((abs, is_mock)) => {
+            if is_mock {
+                has_mock_takes = true;
+                has_mock_assets = true;
+            }
+            Some(abs)
+        }
+        None => None,
+    };
+
     if mode == ExportMode::FinalMaster && !unassigned_lines.is_empty() {
         return Err(format!(
             "최종본 내보내기 차단: 어느 샷에도 배정되지 않은 대사가 {}건 있습니다 ({})",
@@ -520,7 +542,16 @@ pub fn export_v4_chapter_with_options(
         });
     }
 
-    let mut bgm_spans = Vec::with_capacity(validated_bgms.len());
+    let exported_shot_ranges: Vec<(String, u32, u32)> = export_spans
+        .iter()
+        .map(|(sid, start, dur)| (sid.clone(), *start, start.saturating_add(*dur)))
+        .collect();
+    let god_mute_windows = compute_god_bgm_mute_windows(project, &exported_shot_ranges, fps);
+    let total_duration_sec = (total_frames as f64) / (fps as f64);
+
+    let mut bgm_spans = Vec::with_capacity(
+        validated_bgms.len() + usize::from(selected_bgm_abs.is_some()),
+    );
     for (region, audio_abs) in validated_bgms {
         let (_, start_base, start_dur) = export_spans
             .iter()
@@ -543,7 +574,16 @@ pub fn export_v4_chapter_with_options(
             duck_db: region.duck_db,
             fade_in_ms: region.fade_in_ms,
             fade_out_ms: region.fade_out_ms,
+            loop_audio: false,
+            mute_windows: god_mute_windows.clone(),
         });
+    }
+    if let Some(audio_abs) = selected_bgm_abs {
+        bgm_spans.push(build_selected_bgm_mix_span(
+            audio_abs,
+            total_duration_sec,
+            god_mute_windows,
+        ));
     }
 
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
@@ -554,7 +594,6 @@ pub fn export_v4_chapter_with_options(
         fs::create_dir_all(parent)
             .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
     }
-    let total_duration_sec = (total_frames as f64) / (fps as f64);
     build_chapter_audio_mix_wav(
         total_duration_sec,
         EXPORT_AUDIO_SAMPLE_RATE,

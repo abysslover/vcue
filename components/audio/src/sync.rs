@@ -134,6 +134,16 @@ pub fn drift_frames(video_frame: u64, audio_sample: u64, fps: f64, sample_rate: 
     AudioSyncClock::drift_frames(video_frame, audio_sample, fps, sample_rate)
 }
 
+/// Explicit BGM digital silence window (e.g. during God's speech) with raised-cosine
+/// fade-out immediately before `start_ms` and raised-cosine fade-in immediately after `end_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BgmMuteWindow {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub fade_out_ms: u32,
+    pub fade_in_ms: u32,
+}
+
 /// Scheduled BGM placement span on a chapter audio timeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BgmMixSpan {
@@ -145,6 +155,38 @@ pub struct BgmMixSpan {
     pub duck_db: f32,
     pub fade_in_ms: u32,
     pub fade_out_ms: u32,
+    #[serde(default)]
+    pub loop_audio: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mute_windows: Vec<BgmMuteWindow>,
+}
+
+impl BgmMixSpan {
+    /// Construct a `BgmMixSpan` with default `loop_audio: false` and empty `mute_windows`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        audio_path: PathBuf,
+        start_sec: f64,
+        end_sec: f64,
+        source_in_ms: u64,
+        gain_db: f32,
+        duck_db: f32,
+        fade_in_ms: u32,
+        fade_out_ms: u32,
+    ) -> Self {
+        Self {
+            audio_path,
+            start_sec,
+            end_sec,
+            source_in_ms,
+            gain_db,
+            duck_db,
+            fade_in_ms,
+            fade_out_ms,
+            loop_audio: false,
+            mute_windows: Vec::new(),
+        }
+    }
 }
 
 /// Scheduled voice cue placement on a chapter audio timeline.
@@ -270,19 +312,87 @@ fn compute_voice_duck_envelope(
     env
 }
 
-/// Deterministically mix real voice and BGM WAV spans into a chapter master WAV:
-/// - Reads WAV files via [`read_wav_file`] and resamples cleanly to `sample_rate`.
-/// - Applies voice-active ducking (`duck_db`), base gain (`gain_db`), and raised-cosine
-///   `fade_in_ms` / `fade_out_ms` envelopes to each BGM span.
-/// - Preserves strict `0.0` silence in uncovered regions (silence gaps).
-/// - Writes the final master mix as PCM16 WAV via [`write_wav_pcm16`].
-pub fn build_chapter_audio_mix_wav(
+/// Compute exact mute-window gain multiplier in `[0.0, 1.0]` at output frame `dst_f`:
+/// - Inside `[win.start_ms, win.end_ms]`: exact `0.0` (true digital silence, zero bleed).
+/// - Immediately before `win.start_ms`: smooth raised-cosine fade-out over `fade_out_ms`.
+/// - Immediately after `win.end_ms`: smooth raised-cosine fade-in over `fade_in_ms`.
+fn compute_mute_window_gain(dst_f: usize, sample_rate: u32, windows: &[BgmMuteWindow]) -> f32 {
+    if windows.is_empty() {
+        return 1.0;
+    }
+    let sr = sample_rate as f64;
+    let mut gain = 1.0_f32;
+    for w in windows {
+        if w.end_ms <= w.start_ms {
+            continue;
+        }
+        let start_f = ((w.start_ms as f64) * sr / 1000.0).floor() as usize;
+        let end_f = ((w.end_ms as f64) * sr / 1000.0).ceil() as usize;
+        if dst_f >= start_f && dst_f <= end_f {
+            return 0.0;
+        }
+        if dst_f < start_f {
+            let fo = (((w.fade_out_ms as f64) * sr) / 1000.0).round() as usize;
+            if fo > 0 {
+                let fo_start = start_f.saturating_sub(fo);
+                if dst_f >= fo_start {
+                    let frac = ((dst_f - fo_start) as f64) / (fo as f64);
+                    let g = (0.5 * (1.0 + (PI * frac).cos())) as f32;
+                    gain = gain.min(g);
+                }
+            }
+        } else {
+            let fi = (((w.fade_in_ms as f64) * sr) / 1000.0).round() as usize;
+            if fi > 0 {
+                let rel = dst_f - end_f;
+                if rel < fi {
+                    let frac = (rel as f64) / (fi as f64);
+                    let g = (0.5 * (1.0 - (PI * frac).cos())) as f32;
+                    gain = gain.min(g);
+                }
+            }
+        }
+    }
+    gain.clamp(0.0, 1.0)
+}
+
+/// Sample a conformed BGM buffer at `pos` with seamless equal-power raised-cosine loop crossfade.
+#[inline]
+fn sample_looped_bgm(
+    conformed: &[f32],
+    src_total_frames: usize,
+    out_channels: usize,
+    pos: usize,
+    xfade_frames: usize,
+    ch: usize,
+) -> f32 {
+    if xfade_frames == 0 || src_total_frames <= xfade_frames {
+        return conformed[(pos % src_total_frames) * out_channels + ch];
+    }
+    let period = src_total_frames - xfade_frames;
+    if pos < period {
+        return conformed[pos * out_channels + ch];
+    }
+    let u = (pos - period) % period;
+    if u < xfade_frames {
+        let frac = (u as f64) / (xfade_frames as f64);
+        let w_in = (0.5 * (1.0 - (PI * frac).cos())).sqrt() as f32;
+        let w_out = (0.5 * (1.0 + (PI * frac).cos())).sqrt() as f32;
+        let tail = conformed[(period + u) * out_channels + ch];
+        let head = conformed[u * out_channels + ch];
+        tail * w_out + head * w_in
+    } else {
+        conformed[u * out_channels + ch]
+    }
+}
+
+/// Internal deterministic mixer returning `(out_channels, voice_mix, bgm_mix)`.
+fn mix_chapter_tracks(
     total_duration_sec: f64,
     sample_rate: u32,
     voices: &[VoiceMixSpan],
     bgms: &[BgmMixSpan],
-    out_wav: &Path,
-) -> AudioResult<WavAudio> {
+) -> AudioResult<(usize, Vec<f32>, Vec<f32>)> {
     if sample_rate == 0 {
         return Err(AudioError::InvalidConfig(
             "sample_rate must be > 0".to_string(),
@@ -357,7 +467,8 @@ pub fn build_chapter_audio_mix_wav(
     // 2. Compute smooth voice-activity ducking envelope
     let duck_env = compute_voice_duck_envelope(&voice_mix, out_channels, total_frames, sample_rate);
 
-    // 3. Mix BGM spans with gain_db, voice-active duck_db, source_in_ms, and cosine fades
+    // 3. Mix BGM spans with gain_db, voice-active duck_db, source_in_ms, seamless looping,
+    //    raised-cosine fades, and exact digital silence mute windows
     let mut bgm_mix = vec![0.0_f32; total_samples];
     for (span, wav) in &loaded_bgms {
         let dst_start = ((span.start_sec * (sample_rate as f64)).round().max(0.0) as usize)
@@ -370,11 +481,18 @@ pub fn build_chapter_audio_mix_wav(
         let span_frames = dst_end - dst_start;
         let conformed = resample_and_conform(wav, sample_rate, out_channels);
         let src_total_frames = conformed.len() / out_channels;
-        let src_offset =
-            (((span.source_in_ms as f64) / 1000.0) * (sample_rate as f64)).round() as usize;
-        if src_offset >= src_total_frames {
+        if src_total_frames == 0 {
             continue;
         }
+        let raw_src_offset =
+            (((span.source_in_ms as f64) / 1000.0) * (sample_rate as f64)).round() as usize;
+        let src_offset = if span.loop_audio {
+            raw_src_offset % src_total_frames
+        } else if raw_src_offset >= src_total_frames {
+            continue;
+        } else {
+            raw_src_offset
+        };
 
         let fade_in_frames =
             (((span.fade_in_ms as f64) / 1000.0) * (sample_rate as f64)).round() as usize;
@@ -388,10 +506,23 @@ pub fn build_chapter_audio_mix_wav(
             span.duck_db
         };
 
-        let avail = (src_total_frames - src_offset).min(span_frames);
-        for rel in 0..avail {
+        let loop_xfade_frames = if span.loop_audio {
+            (((sample_rate as usize) * 80) / 1000).min(src_total_frames / 4)
+        } else {
+            0
+        };
+        let render_frames = if span.loop_audio {
+            span_frames
+        } else {
+            (src_total_frames - src_offset).min(span_frames)
+        };
+
+        for rel in 0..render_frames {
             let dst_f = dst_start + rel;
-            let src_f = src_offset + rel;
+            let mute_gain = compute_mute_window_gain(dst_f, sample_rate, &span.mute_windows);
+            if mute_gain == 0.0 {
+                continue;
+            }
 
             let fade_in = if fade_in_frames > 0 && rel < fade_in_frames {
                 (0.5 * (1.0 - (PI * (rel as f64) / (fade_in_frames as f64)).cos())) as f32
@@ -405,17 +536,52 @@ pub fn build_chapter_audio_mix_wav(
                 1.0
             };
             let duck_gain = db_to_linear(duck_atten_db * duck_env[dst_f]);
-            let gain = base_gain * duck_gain * fade_in * fade_out;
+            let gain = base_gain * duck_gain * fade_in * fade_out * mute_gain;
 
             let dst_base = dst_f * out_channels;
-            let src_base = src_f * out_channels;
-            for c in 0..out_channels {
-                bgm_mix[dst_base + c] += conformed[src_base + c] * gain;
+            let pos = src_offset + rel;
+            if span.loop_audio {
+                for c in 0..out_channels {
+                    let s = sample_looped_bgm(
+                        &conformed,
+                        src_total_frames,
+                        out_channels,
+                        pos,
+                        loop_xfade_frames,
+                        c,
+                    );
+                    bgm_mix[dst_base + c] += s * gain;
+                }
+            } else {
+                let src_base = pos * out_channels;
+                for c in 0..out_channels {
+                    bgm_mix[dst_base + c] += conformed[src_base + c] * gain;
+                }
             }
         }
     }
 
-    // 4. Combine voice + BGM and clamp cleanly into [-1.0, 1.0]
+    Ok((out_channels, voice_mix, bgm_mix))
+}
+
+/// Deterministically mix real voice and BGM WAV spans into a chapter master WAV:
+/// - Reads WAV files via [`read_wav_file`] and resamples cleanly to `sample_rate`.
+/// - Applies voice-active ducking (`duck_db`), base gain (`gain_db`), seamless crossfaded
+///   looping (`loop_audio`), raised-cosine `fade_in_ms`/`fade_out_ms`, and exact `0.0` digital
+///   silence inside every `mute_windows` interval.
+/// - Preserves strict `0.0` silence in uncovered regions (silence gaps).
+/// - Writes the final master mix as PCM16 WAV via [`write_wav_pcm16`].
+pub fn build_chapter_audio_mix_wav(
+    total_duration_sec: f64,
+    sample_rate: u32,
+    voices: &[VoiceMixSpan],
+    bgms: &[BgmMixSpan],
+    out_wav: &Path,
+) -> AudioResult<WavAudio> {
+    let (out_channels, voice_mix, bgm_mix) =
+        mix_chapter_tracks(total_duration_sec, sample_rate, voices, bgms)?;
+
+    let total_samples = voice_mix.len();
     let mut master_samples = Vec::with_capacity(total_samples);
     for i in 0..total_samples {
         let v = (voice_mix[i] + bgm_mix[i]).clamp(-1.0, 1.0);
@@ -429,4 +595,27 @@ pub fn build_chapter_audio_mix_wav(
     };
     write_wav_pcm16(out_wav, &mixed)?;
     Ok(mixed)
+}
+
+/// Render ONLY the processed BGM track (with identical voice-driven ducking, seamless looping,
+/// fades, and exact digital silence mute windows, excluding voice samples) to a PCM16 WAV.
+/// Useful for inspecting isolated BGM silence (`max_abs == 0.0`, `RMS == 0.0`) during God's speech.
+pub fn render_bgm_track_only_wav(
+    total_duration_sec: f64,
+    sample_rate: u32,
+    voices: &[VoiceMixSpan],
+    bgms: &[BgmMixSpan],
+    out_wav: &Path,
+) -> AudioResult<WavAudio> {
+    let (out_channels, _voice_mix, bgm_mix) =
+        mix_chapter_tracks(total_duration_sec, sample_rate, voices, bgms)?;
+
+    let samples: Vec<f32> = bgm_mix.into_iter().map(|s| s.clamp(-1.0, 1.0)).collect();
+    let bgm_only = WavAudio {
+        sample_rate,
+        channels: out_channels as u16,
+        samples,
+    };
+    write_wav_pcm16(out_wav, &bgm_only)?;
+    Ok(bgm_only)
 }

@@ -1,6 +1,7 @@
 //! Pure-Rust localhost HTTP server (`std::net::TcpListener`) with auto-port fallback,
 //! thread-per-connection dispatch, strict localhost CSRF guard, and graceful shutdown.
 
+use crate::api_bgm;
 use crate::api_blocking;
 use crate::api_edit;
 use crate::api_keyframe;
@@ -209,6 +210,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
 
     // Shot first-frame (keyframe) candidate/approval/mode routes
     if let Some(resp) = api_keyframe::try_route(method, req, state) {
+        return resp;
+    }
+
+    // Chapter BGM candidate draft import & selection routes
+    if let Some(resp) = api_bgm::try_route(method, req, state) {
         return resp;
     }
 

@@ -56,6 +56,8 @@ fn sample_project() -> ProjectV4 {
                 fade_in_ms: 500,
                 fade_out_ms: 800,
             }],
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![
             Line {

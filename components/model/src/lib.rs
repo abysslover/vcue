@@ -18,7 +18,7 @@ pub use io::{
 pub use story::*;
 pub use timeline::*;
 pub use v4::{
-    is_mock_asset_path, BgmRegion, Chapter, ComputedShotSpan, FileRef, FourViews,
+    is_mock_asset_path, BgmCandidate, BgmRegion, Chapter, ComputedShotSpan, FileRef, FourViews,
     KeyframeCandidate, Line, ProjectV4, Recipe, Repair, RepairAfter, Sheet, Shot, ShotAnchor,
     ShotLineRef, Take, TakeOrigin, FIRST_FRAME_NONE_SENTINEL, PROJECT_V4_FILENAME,
     SCHEMA_PROJECT_V4,

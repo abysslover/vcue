@@ -560,6 +560,20 @@ fn paint_bgm_timeline_strip(
         let t_s = state.bgm_prefilter_cache.len().to_string();
         i18n.tf("audio.bgm_timeline_pf", &[("passed", &p_s), ("total", &t_s)])
     };
+    let bgm_title = if state.project.chapter.bgm_candidates.is_empty() {
+        bgm_title
+    } else {
+        let sel_lbl = state
+            .project
+            .chapter
+            .selected_bgm_candidate()
+            .map(|c| c.label.as_str())
+            .unwrap_or("none");
+        format!(
+            "{bgm_title} | BGM Candidates: {} (Selected: {sel_lbl})",
+            state.project.chapter.bgm_candidates.len()
+        )
+    };
     controls.text_styled(
         fs, swash, buf, width, height, x, bounds[1] + 10.0,
         (bounds[2] - 180.0) as i32, &bgm_title, true, 96, color_from_argb(TEXT_PRIMARY),

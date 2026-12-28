@@ -5,6 +5,7 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+pub mod v4_bgm_ops;
 mod v4_blocking_blender;
 pub mod v4_blocking_ops;
 mod v4_blocking_starter;
@@ -31,6 +32,11 @@ pub mod v4_workflow;
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use v4_bgm_ops::{
+    compute_god_bgm_mute_windows, import_chapter_bgm_candidate, is_bgm_candidate_mock,
+    is_god_speaker, select_chapter_bgm_candidate, DEFAULT_CHAPTER_BGM_DUCK_DB,
+    DEFAULT_CHAPTER_BGM_GAIN_DB, GOD_BGM_FADE_IN_MS, GOD_BGM_FADE_OUT_MS,
+};
 pub use v4_blocking_ops::{
     add_2d_keyframe, build_blender_scene_spec, default_shot_blocking_for_shot, delete_spatial_set,
     discover_blender, evaluate_all_shots_blocking, evaluate_shot_blocking, import_2d_clip,

@@ -69,6 +69,8 @@ fn build_workspace(dir: &Path) -> (ProjectV4, ProjectHistoryV4) {
             height: 180,
             shot_ids: vec!["shot_01".to_string()],
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![Line {
             id: "line_01".to_string(),

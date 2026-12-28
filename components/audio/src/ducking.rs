@@ -59,6 +59,9 @@ pub struct DuckingPlan {
 }
 
 /// Build a deterministic `ffmpeg` `sidechaincompress` ducking command plan.
+/// Pads both inputs by +10 s (`apad=pad_dur=10`) before `sidechaincompress` so lookahead
+/// buffers never truncate early, then trims cleanly back to the unpadded duration via
+/// `amix=duration=shortest` (and optional explicit `atrim` when `duration_sec` is known).
 /// Keeps all decoding/encoding strictly outside the `vcue` core process.
 pub fn build_bgm_ducking_plan(
     bgm_input: &str,
@@ -66,6 +69,26 @@ pub fn build_bgm_ducking_plan(
     output_path: &str,
     cfg: &DuckingConfig,
     mute_windows: &[SilenceMuteWindow],
+) -> AudioResult<DuckingPlan> {
+    build_bgm_ducking_plan_with_duration(
+        bgm_input,
+        voice_input,
+        output_path,
+        cfg,
+        mute_windows,
+        None,
+    )
+}
+
+/// Same as [`build_bgm_ducking_plan`], with an optional exact output duration in seconds
+/// for explicit `atrim=0:<duration>` trimming after `+10s` sidechain padding.
+pub fn build_bgm_ducking_plan_with_duration(
+    bgm_input: &str,
+    voice_input: &str,
+    output_path: &str,
+    cfg: &DuckingConfig,
+    mute_windows: &[SilenceMuteWindow],
+    duration_sec: Option<f64>,
 ) -> AudioResult<DuckingPlan> {
     if bgm_input.trim().is_empty() || voice_input.trim().is_empty() || output_path.trim().is_empty()
     {
@@ -90,6 +113,13 @@ pub fn build_bgm_ducking_plan(
             "attack_ms / release_ms out of ffmpeg sidechaincompress bounds".to_string(),
         ));
     }
+    if let Some(d) = duration_sec {
+        if !d.is_finite() || d <= 0.0 {
+            return Err(AudioError::InvalidConfig(format!(
+                "duration_sec must be finite and > 0, got {d}"
+            )));
+        }
+    }
 
     let mut mute_chain = String::new();
     for w in mute_windows {
@@ -101,11 +131,17 @@ pub fn build_bgm_ducking_plan(
         }
     }
 
+    let trim_tail = match duration_sec {
+        Some(d) => format!(",atrim=0:{d:.3},asetpts=PTS-STARTPTS"),
+        None => String::new(),
+    };
+
     let filter_complex = format!(
-        "[0:a]volume={:.2}dB{mute_chain}[bgm_pre];\
-         [1:a]asplit=2[sc][vox];\
+        "[0:a]volume={:.2}dB{mute_chain},apad=pad_dur=10[bgm_pre];\
+         [1:a]asplit=2[sc_raw][vox];\
+         [sc_raw]apad=pad_dur=10[sc];\
          [bgm_pre][sc]sidechaincompress=threshold={:.6}:ratio={:.2}:attack={:.2}:release={:.2}:makeup={:.2}:knee={:.3}[bgm_duck];\
-         [bgm_duck][vox]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,\
+         [bgm_duck][vox]amix=inputs=2:duration=shortest:dropout_transition=0:normalize=0{trim_tail},\
          loudnorm=I={:.1}:TP=-1.5:LRA=11[aout]",
         cfg.bgm_base_gain_db,
         cfg.threshold,

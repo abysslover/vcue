@@ -473,6 +473,8 @@ pub(crate) fn prepare_shot_audio_preview_wav(
                             duck_db: region.duck_db,
                             fade_in_ms: region.fade_in_ms,
                             fade_out_ms: region.fade_out_ms,
+                            loop_audio: false,
+                            mute_windows: Vec::new(),
                         });
                     }
                 }

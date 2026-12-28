@@ -45,6 +45,8 @@ fn base_project() -> ProjectV4 {
             height: 720,
             shot_ids: vec!["s1".to_string(), "s2".to_string()],
             bgm_regions: vec![],
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![Line {
             id: "l1".to_string(),

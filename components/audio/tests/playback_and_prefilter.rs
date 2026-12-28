@@ -378,6 +378,8 @@ fn dsp_prefilter_pass_and_fail_cases_for_clean_clipped_silent_and_noisy_audio() 
             duck_db: -12.0,
             fade_in_ms: 150,
             fade_out_ms: 150,
+            loop_audio: false,
+            mute_windows: Vec::new(),
         }],
         &mix_path,
     )

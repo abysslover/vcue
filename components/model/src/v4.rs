@@ -66,6 +66,24 @@ pub struct BgmRegion {
     pub fade_out_ms: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BgmCandidate {
+    pub id: String,
+    pub label: String,
+    pub audio: FileRef,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub structure: String,
+    #[serde(default)]
+    pub duration_sec: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Recipe>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chapter {
@@ -79,6 +97,22 @@ pub struct Chapter {
     pub shot_ids: Vec<String>,
     #[serde(default)]
     pub bgm_regions: Vec<BgmRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bgm_candidates: Vec<BgmCandidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_bgm_candidate_id: Option<String>,
+}
+
+impl Chapter {
+    pub fn bgm_candidate(&self, id: &str) -> Option<&BgmCandidate> {
+        self.bgm_candidates.iter().find(|c| c.id == id)
+    }
+
+    pub fn selected_bgm_candidate(&self) -> Option<&BgmCandidate> {
+        self.selected_bgm_candidate_id
+            .as_deref()
+            .and_then(|id| self.bgm_candidate(id))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

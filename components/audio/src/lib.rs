@@ -20,7 +20,10 @@ pub mod sync;
 pub mod wav;
 pub mod workers;
 
-pub use ducking::{build_bgm_ducking_plan, DuckingConfig, DuckingPlan, SilenceMuteWindow};
+pub use ducking::{
+    build_bgm_ducking_plan, build_bgm_ducking_plan_with_duration, DuckingConfig, DuckingPlan,
+    SilenceMuteWindow,
+};
 pub use lip_gate::{
     apply_silence_lip_gating, measure_silence_chatter, LipGateConfig, LipGateResult, TimeInterval,
     DEFAULT_FADE_MS, MAX_FADE_MS, MIN_FADE_MS,
@@ -43,7 +46,7 @@ pub use prefilter::{
 };
 pub use sync::{
     audio_sample_for_frame, build_chapter_audio_mix_wav, drift_frames, frame_for_elapsed_ms,
-    AudioSyncClock, BgmMixSpan, VoiceMixSpan,
+    render_bgm_track_only_wav, AudioSyncClock, BgmMixSpan, BgmMuteWindow, VoiceMixSpan,
 };
 pub use wav::{
     read_wav_bytes, read_wav_file, read_wav_frames_f32, read_wav_header, write_wav_bytes,

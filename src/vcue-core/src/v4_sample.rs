@@ -531,6 +531,8 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 fade_in_ms: 250,
                 fade_out_ms: 400,
             }],
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: vec![Line {
             id: "line_god_01".to_string(),

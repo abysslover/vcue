@@ -373,6 +373,8 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
             height: 90,
             shot_ids: vec!["s1".to_string()],
             bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
         },
         lines: Vec::new(),
         shots: vec![Shot {

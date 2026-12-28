@@ -683,6 +683,7 @@ pub const JS_CORE: &str = r#####"(function () {
       if (window.VCUE.handlePlanCharsAction && await window.VCUE.handlePlanCharsAction(act, btn)) return;
       if (window.VCUE.handleBlockingAction && await window.VCUE.handleBlockingAction(act, btn)) return;
       if (window.VCUE.handleFirstFrameAction && await window.VCUE.handleFirstFrameAction(act, btn)) return;
+      if (window.VCUE.handleBgmCandidateAction && await window.VCUE.handleBgmCandidateAction(act, btn)) return;
       if (window.VCUE.handleAudioVideoAction && await window.VCUE.handleAudioVideoAction(act, btn)) return;
     });
 
