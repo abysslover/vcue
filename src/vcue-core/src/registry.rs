@@ -190,6 +190,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-job", "vcue-splice"],
         ),
         spec(
+            "live-gpu-still",
+            "Generate/correct a single still image via Qwen-Image-Edit (or emit correction job JSON)",
+            "vcue live-gpu-still --root <dir> ((--shot <id> | --out <png>) (--prompt-file <txt> | --change <text>) [--image <png>]... [--seed <n>] [--width <w>] [--height <h>] [--node <id>] [--gpu <n>] --confirm-single-click | --write-jobs <file.json> --spec <OUT|SRC|CHANGE|SEEDS>...) [--json] [--dry-run]",
+            &["vcue-model", "vcue-job"],
+        ),
+        spec(
             "commands",
             "List all registered VCUE commands with usage and component dependencies",
             "vcue commands [--json]",

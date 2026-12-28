@@ -5,6 +5,7 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+pub mod still_image_correction;
 pub mod v4_bgm_duck;
 pub mod v4_bgm_ops;
 mod v4_bgm_validate;
@@ -14,6 +15,7 @@ mod v4_blocking_starter;
 mod v4_cli;
 mod v4_cli_live_gpu;
 mod v4_cli_pipeline;
+mod v4_cli_still;
 mod v4_crud;
 mod v4_draft_slate;
 pub mod v4_export;
@@ -52,6 +54,13 @@ mod v4_workspace_merge_ops;
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use still_image_correction::{
+    build_still_correction_jobs, dry_run_single_live_still_job, format_correction_prompt,
+    parse_ed_shorthand_spec, submit_single_live_still_job, CorrectionPromptStyle,
+    LiveStillDryRunReport, LiveStillSubmitReport, SingleLiveStillRequest, StillCorrectionEntry,
+    StillCorrectionJobItem, CORRECTION_CAMERA_SUFFIX, CORRECTION_KEEP_PREFIX,
+    CORRECTION_NATURAL_SUFFIX,
+};
 pub use v4_bgm_duck::{compute_bgm_duck_and_dip_windows, BgmDipInput};
 pub use v4_bgm_ops::{
     apply_bgm_plan_to_project, compute_god_bgm_mute_windows,

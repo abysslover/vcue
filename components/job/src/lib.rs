@@ -12,6 +12,7 @@ pub mod media;
 pub mod model_dispatch;
 pub mod models;
 pub mod queue;
+pub mod still_image_graph_builder;
 pub mod store;
 pub mod task;
 pub mod time;
@@ -47,6 +48,11 @@ pub use models::{
 pub use queue::{
     is_forbidden_local_comfyui_url, list_jobs, CollectReport, CrashHook, CrashPoint,
     JobListSummary, JobManager, JobRequest, NoopCrashHook, SubmitReport, DEFAULT_MAX_TRIES,
+};
+pub use still_image_graph_builder::{
+    build_still_image_graph, extract_png_embedded_prompt, validate_still_image_graph_spec,
+    StillImageGraphSpec, DEFAULT_STILL_FILENAME_PREFIX, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_STEPS,
+    DEFAULT_STILL_WIDTH, STILL_CLIP, STILL_LORA, STILL_UNET, STILL_VAE,
 };
 pub use store::{
     JobHistoryEntry, JobOutput, JobRecord, JobSpec, JobState, JobStore, JobWant, TakeRecord,

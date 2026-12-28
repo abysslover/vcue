@@ -141,7 +141,7 @@ fn seed_valid_workspace(name: &str) -> PathBuf {
 #[test]
 fn all_vcue_commands_registered_and_dispatch_cleanly() {
     let cmds = all_commands();
-    assert_eq!(cmds.len(), 29);
+    assert_eq!(cmds.len(), 30);
     let root = seed_valid_workspace("all_commands");
     let opts = DispatchOptions {
         json: true,
@@ -150,9 +150,13 @@ fn all_vcue_commands_registered_and_dispatch_cleanly() {
     };
     for spec in &cmds {
         let out = dispatch(&spec.id, &json!({}), &opts);
-        if spec.id == "live-gpu-shot" {
-            // Security invariant: live-gpu-shot MUST strictly refuse without --confirm-single-click
-            assert!(!out.ok, "live-gpu-shot must refuse without --confirm-single-click");
+        if spec.id == "live-gpu-shot" || spec.id == "live-gpu-still" {
+            // Security invariant: live GPU commands MUST strictly refuse without --confirm-single-click
+            assert!(
+                !out.ok,
+                "{} must refuse without --confirm-single-click",
+                spec.id
+            );
             assert_eq!(out.exit_code, 2);
             continue;
         }
