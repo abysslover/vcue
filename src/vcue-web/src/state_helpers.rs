@@ -223,8 +223,7 @@ pub fn demo_project() -> ProjectV4 {
 pub(crate) fn load_or_init_model_catalog(workspace_dir: &Path) -> ModelCatalog {
     let path = workspace_dir.join(MODELS_V1_FILENAME);
     if path.is_file() {
-        if let Ok(mut cat) = ModelCatalog::load(&path) {
-            cat.allow_live_gpu = false;
+        if let Ok(cat) = ModelCatalog::load(&path) {
             return cat;
         }
     }

@@ -2,6 +2,9 @@
 //! queue, pure-std HTTP/1.1 ComfyUI client, and atomic agent task folder bridge.
 
 pub mod cluster;
+pub mod comfyui_adapter;
+pub mod comfyui_guards;
+mod comfyui_http;
 pub mod crypto;
 pub mod http;
 pub mod media;
@@ -13,6 +16,18 @@ pub mod task;
 pub mod time;
 
 pub use cluster::{ClusterDispatcher, ResolvedEndpoint, WorkloadKind};
+pub use comfyui_adapter::{
+    LiveCancelOutcome, LiveComfyAdapter, LiveComfyOutput, LiveComfySubmitRequest, LivePollError,
+    LivePromptSubmitError, LiveQueueInfo, UploadedComfyFile,
+};
+pub use comfyui_guards::{
+    canonicalize_path_best_effort, is_forbidden_episode_str, resolve_live_gpu_endpoint,
+    validate_approved_live_endpoint, validate_approved_live_endpoint_strict,
+    validate_downloaded_media, validate_live_gpu_opt_in_ticket, validate_no_forbidden_episode,
+    validate_no_reserved_gpu, validate_payload_no_forbidden_episode, ExpectedMediaKind,
+    LiveGpuOptInTicket, LiveGpuTimeouts, VerifiedMediaOutput, DEFAULT_LIVE_GPU_MAX_WAIT_SECS,
+    ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, MAX_LIVE_GPU_DOWNLOAD_BYTES, STANDARD_COMFYUI_NODES,
+};
 pub use model_dispatch::{
     plan_production_phase, prepare_gpu_job_ticket, BatchProductionPlan, ComfyUiPayloadBuilder,
     ComfyUiPayloadRequest, GpuJobTicket, GpuTicketMode, LocalFileDropResolver, PlannedStageJob,

@@ -1735,6 +1735,7 @@ dependencies = [
  "vcue-audio",
  "vcue-block",
  "vcue-check",
+ "vcue-core",
  "vcue-grid",
  "vcue-job",
  "vcue-memguard",
@@ -1784,6 +1785,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "vcue-job",
  "vcue-model",
 ]
 
@@ -1836,6 +1838,7 @@ dependencies = [
  "vcue-memguard",
  "vcue-model",
  "vcue-splice",
+ "vcue-web",
 ]
 
 [[package]]

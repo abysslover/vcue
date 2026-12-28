@@ -10,6 +10,7 @@ use crate::v4_cli::{
     cmd_bgm_label, cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_import_voice,
     cmd_init_sample, cmd_v4_export, cmd_v4_status,
 };
+use crate::v4_cli_live_gpu::cmd_live_gpu_shot;
 use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
     cmd_run_stage, cmd_tier_plan, cmd_tier_set,
@@ -133,6 +134,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "batch-phase" => cmd_batch_phase(&root, args, opts),
         "prefilter" => cmd_prefilter(&root, args, opts),
         "remarks" => cmd_remarks(&root, args, opts),
+        "live-gpu-shot" => cmd_live_gpu_shot(&root, args, opts),
         _ => CommandOutcome::err(cmd_id, 2, opts.dry_run, "unhandled command"),
     }
 }

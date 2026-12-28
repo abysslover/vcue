@@ -263,6 +263,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
           '<div class="row">' +
             '<button class="btn btn-sm" data-act="video-import" data-shot-idx="' + selIdx + '">' + esc(t("video.import_video", "Import Video")) + "</button>" +
             '<button class="btn btn-sm" data-act="video-mock-shot" data-shot-idx="' + selIdx + '">' + esc(t("video.shot_mock_short", "Render Tier (Mock)")) + "</button>" +
+            (V.renderLiveGpuControls ? V.renderLiveGpuControls(d, shot, selIdx) : "") +
             '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
           "</div>" +
         "</div>" +
@@ -587,6 +588,9 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       await apiPost("/api/video/mock-shot", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10) });
       return true;
     }
+    if (V.handleLiveGpuAction && (await V.handleLiveGpuAction(act, el))) {
+      return true;
+    }
     if (act === "video-approve") {
       await apiPost("/api/video/approve", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10) });
       return true;
@@ -785,13 +789,9 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
   }
 
-  V.renderAudioTab = renderAudioTab;
-  V.renderVideoTab = renderVideoTab;
-  V.afterRenderVideoTab = afterRenderVideoTab;
-  V.renderExportTab = renderExportTab;
-  V.handleAudioVideoAction = handleAudioVideoAction;
-  V.handleAudioVideoChange = handleAudioVideoChange;
-  V.handleAudioVideoBlur = handleAudioVideoBlur;
-  V.handleAudioVideoInput = handleAudioVideoInput;
+  Object.assign(V, {
+    renderAudioTab, renderVideoTab, afterRenderVideoTab, renderExportTab,
+    handleAudioVideoAction, handleAudioVideoChange, handleAudioVideoBlur, handleAudioVideoInput
+  });
 })();
 "#####;

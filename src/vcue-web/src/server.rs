@@ -5,6 +5,7 @@ use crate::api_bgm;
 use crate::api_blocking;
 use crate::api_edit;
 use crate::api_keyframe;
+use crate::api_live_gpu;
 use crate::api_media_repair;
 use crate::api_project;
 use crate::api_remarks;
@@ -232,6 +233,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
 
     // 2D/3D spatial blocking, shared sets, 2D animatics, and Blender bridge routes
     if let Some(resp) = api_blocking::try_route(method, req, state) {
+        return resp;
+    }
+
+    // Single-shot explicit user-confirmed live ComfyUI GPU routes
+    if let Some(resp) = api_live_gpu::try_route(method, req, state) {
         return resp;
     }
 

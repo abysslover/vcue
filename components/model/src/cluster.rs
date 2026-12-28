@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+use std::str::FromStr;
 
 /// Default reserved GPU node ID unconditionally excluded from VCUE scheduling.
 pub const DEFAULT_RESERVED_GPU_NODE: &str = "reserved-llm";
@@ -14,6 +16,8 @@ pub const ENV_VCUE_RESERVED_GPUS: &str = "VCUE_RESERVED_GPUS";
 pub const ENV_VCUE_GPU_POLICY_PATH: &str = "VCUE_GPU_POLICY_PATH";
 /// Default local GPU policy filename under `$XDG_CONFIG_HOME/vcue/` or `$HOME/.config/vcue/`.
 pub const GPU_POLICY_FILENAME: &str = "gpu_policy.json";
+/// Permanently forbidden local ComfyUI port (`:18191`) across all loopback/unspecified aliases.
+pub const FORBIDDEN_LOCAL_18191_PORT: u16 = 18191;
 
 /// Local machine-specific GPU safety policy stored outside the repository
 /// (`~/.config/vcue/gpu_policy.json` or `$VCUE_GPU_POLICY_PATH`).
@@ -22,6 +26,249 @@ pub const GPU_POLICY_FILENAME: &str = "gpu_policy.json";
 pub struct LocalGpuPolicy {
     #[serde(default)]
     pub reserved_gpus: Vec<String>,
+    #[serde(default)]
+    pub approved_endpoint: Option<String>,
+}
+
+/// Alias for [`LocalGpuPolicy`] matching external policy documentation.
+pub type LocalGpuPolicyFile = LocalGpuPolicy;
+
+/// Permanently returns `true` for ANY URL targeting port `18191` on loopback or unspecified
+/// addresses (`127.0.0.1`, `127.x.x.x`, `localhost`, `localhost.`, `*.localhost`, `[::1]`,
+/// `::1`, `0.0.0.0`, `0`, `[::]`, `::`, IPv4-mapped/compatible IPv6, and shorthand IPv4).
+pub fn is_forbidden_local_18191_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let after_scheme = if let Some(idx) = trimmed.find("://") {
+        let scheme = &trimmed[..idx];
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            &trimmed[idx + 3..]
+        } else {
+            return false;
+        }
+    } else {
+        trimmed
+    };
+
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return false;
+    }
+
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+
+    let (raw_host, port_str) = if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((ipv6_host, after_bracket)) = rest.split_once(']') else {
+            return false;
+        };
+        let Some(port_part) = after_bracket.strip_prefix(':') else {
+            return false;
+        };
+        (ipv6_host, port_part)
+    } else {
+        let Some((h, p)) = host_port.rsplit_once(':') else {
+            return false;
+        };
+        (h, p)
+    };
+
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    if port != FORBIDDEN_LOCAL_18191_PORT {
+        return false;
+    }
+
+    is_loopback_or_unspecified_host(raw_host)
+}
+
+fn is_loopback_or_unspecified_host(raw_host: &str) -> bool {
+    let host = raw_host.split('%').next().unwrap_or("").trim();
+    if host.is_empty() {
+        return false;
+    }
+
+    let lower = host.to_ascii_lowercase();
+    let trimmed_dot = lower.trim_end_matches('.');
+    if trimmed_dot == "localhost"
+        || trimmed_dot.ends_with(".localhost")
+        || trimmed_dot == "0"
+    {
+        return true;
+    }
+
+    if let Ok(ip) = IpAddr::from_str(host) {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6
+                        .to_ipv4_mapped()
+                        .map(|v4| v4.is_loopback() || v4.is_unspecified())
+                        .unwrap_or(false)
+                    || v6
+                        .to_ipv4()
+                        .map(|v4| v4.is_loopback() || v4.is_unspecified())
+                        .unwrap_or(false)
+            }
+        };
+    }
+
+    if let Some(v4) = parse_shorthand_ipv4(&lower) {
+        return v4.is_loopback() || v4.is_unspecified();
+    }
+
+    false
+}
+
+fn parse_shorthand_ipv4(host: &str) -> Option<Ipv4Addr> {
+    if let Ok(num) = host.parse::<u32>() {
+        return Some(Ipv4Addr::from(num));
+    }
+    if let Some(hex) = host.strip_prefix("0x") {
+        if let Ok(num) = u32::from_str_radix(hex, 16) {
+            return Some(Ipv4Addr::from(num));
+        }
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() == 2 {
+        let a = parts[0].parse::<u8>().ok()?;
+        let rest = parts[1].parse::<u32>().ok()?;
+        if rest <= 0x00ff_ffff {
+            return Some(Ipv4Addr::from(((a as u32) << 24) | rest));
+        }
+    }
+    None
+}
+
+/// Strictly validates a configured live endpoint URL: MUST be `http://127.0.0.1:<port>` with
+/// `1..=65535`, zero path/query/fragment/userinfo, and NEVER `:18191`.
+pub fn parse_approved_live_endpoint_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("fail-closed: approved_endpoint must not be empty".to_string());
+    }
+    if is_forbidden_local_18191_url(trimmed) {
+        return Err(format!(
+            "fail-closed: approved_endpoint '{raw}' refused: local port {FORBIDDEN_LOCAL_18191_PORT} is permanently blocked"
+        ));
+    }
+    if trimmed.contains(['*', '@', '?', '#']) || trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "fail-closed: approved_endpoint '{raw}' contains forbidden wildcard/userinfo/query/fragment/whitespace"
+        ));
+    }
+    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
+        format!(
+            "fail-closed: approved_endpoint '{raw}' must strictly use http://127.0.0.1:<port>"
+        )
+    })?;
+    if rest.contains('/') {
+        return Err(format!(
+            "fail-closed: approved_endpoint '{raw}' must not include any path segments"
+        ));
+    }
+    let (host, port_str) = rest.split_once(':').ok_or_else(|| {
+        format!(
+            "fail-closed: approved_endpoint '{raw}' must include an explicit numeric port"
+        )
+    })?;
+    if host != "127.0.0.1" {
+        return Err(format!(
+            "fail-closed: approved_endpoint '{raw}' refused: host '{host}' must be exact 127.0.0.1"
+        ));
+    }
+    let port: u16 = port_str.parse().map_err(|_| {
+        format!("fail-closed: approved_endpoint '{raw}' has invalid port '{port_str}'")
+    })?;
+    if port == 0 {
+        return Err(format!(
+            "fail-closed: approved_endpoint '{raw}' refused: port 0 is forbidden"
+        ));
+    }
+    if port == FORBIDDEN_LOCAL_18191_PORT {
+        return Err(format!(
+            "fail-closed: approved_endpoint '{raw}' refused: local port {FORBIDDEN_LOCAL_18191_PORT} is permanently blocked"
+        ));
+    }
+    Ok(format!("http://127.0.0.1:{port}"))
+}
+
+fn read_local_gpu_policy_file() -> Result<Option<LocalGpuPolicy>, String> {
+    let Some(path) = default_gpu_policy_path() else {
+        return Ok(None);
+    };
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|err| {
+        format!(
+            "fail-closed: unable to read local GPU policy '{}': {err}",
+            path.display()
+        )
+    })?;
+    let policy: LocalGpuPolicy = serde_json::from_str(&text).map_err(|err| {
+        format!(
+            "fail-closed: invalid local GPU policy JSON '{}': {err}",
+            path.display()
+        )
+    })?;
+    Ok(Some(policy))
+}
+
+/// Fail-closed loader for the single production-approved live ComfyUI endpoint from
+/// `gpu_policy.json` (`$VCUE_GPU_POLICY_PATH` / `~/.config/vcue/gpu_policy.json`).
+/// Refuses missing/unreadable/corrupt policy files, missing/empty `approved_endpoint`,
+/// non-`http://127.0.0.1:<port>` URLs, and unconditionally rejects `:18191`.
+pub fn load_approved_live_endpoint_from_policy() -> Result<String, String> {
+    let hint_path = default_gpu_policy_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "~/.config/vcue/gpu_policy.json".to_string());
+    let Some(policy) = read_local_gpu_policy_file()? else {
+        return Err(format!(
+            "fail-closed: local GPU policy file missing at '{hint_path}'; configure {{\"reserved_gpus\": [...], \"approved_endpoint\": \"http://127.0.0.1:<port>\"}}"
+        ));
+    };
+    let raw = policy
+        .approved_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "fail-closed: local GPU policy '{hint_path}' is missing required 'approved_endpoint'"
+            )
+        })?;
+    parse_approved_live_endpoint_url(raw)
+}
+
+/// Optional policy endpoint loader for `test-loopback` dev/test builds:
+/// fails closed if the policy file exists and is unreadable/corrupt OR if `approved_endpoint`
+/// is present and invalid/`:18191`, and returns `Ok(None)` when `approved_endpoint` is omitted.
+pub fn load_optional_approved_live_endpoint_from_policy() -> Result<Option<String>, String> {
+    let Some(policy) = read_local_gpu_policy_file()? else {
+        return Ok(None);
+    };
+    let Some(raw) = policy
+        .approved_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    parse_approved_live_endpoint_url(raw).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,25 +334,11 @@ pub fn load_local_reserved_gpus() -> Result<Vec<String>, String> {
     for entry in env_reserved_gpus() {
         merged.insert(entry);
     }
-    if let Some(path) = default_gpu_policy_path() {
-        if path.exists() {
-            let text = std::fs::read_to_string(&path).map_err(|err| {
-                format!(
-                    "fail-closed: unable to read local GPU policy '{}': {err}",
-                    path.display()
-                )
-            })?;
-            let policy: LocalGpuPolicy = serde_json::from_str(&text).map_err(|err| {
-                format!(
-                    "fail-closed: invalid local GPU policy JSON '{}': {err}",
-                    path.display()
-                )
-            })?;
-            for raw in policy.reserved_gpus {
-                let norm = raw.trim().to_ascii_lowercase();
-                if !norm.is_empty() {
-                    merged.insert(norm);
-                }
+    if let Some(policy) = read_local_gpu_policy_file()? {
+        for raw in policy.reserved_gpus {
+            let norm = raw.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                merged.insert(norm);
             }
         }
     }

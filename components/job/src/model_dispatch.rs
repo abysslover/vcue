@@ -441,87 +441,44 @@ impl ComfyUiPayloadBuilder {
             profile.stage.as_str(),
             profile.tier.as_str()
         );
-        let input_entries: Vec<Value> = req
-            .inputs
-            .iter()
-            .map(|f| json!({ "path": f.path, "sha256": f.sha256 }))
-            .collect();
-
-        Ok(json!({
-            "1": {
-                "class_type": "CheckpointLoaderSimple",
-                "inputs": {
-                    "ckpt_name": profile.model_id,
-                    "workflow_template": profile.workflow_template,
-                    "workflow_sha": profile.workflow_sha
-                }
-            },
-            "2": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {
-                    "text": req.prompt,
-                    "clip": ["1", 1]
-                }
-            },
-            "3": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {
-                    "text": negative_joined,
-                    "clip": ["1", 1]
-                }
-            },
-            "4": {
-                "class_type": "EmptyLatentImage",
-                "inputs": {
-                    "width": profile.width,
-                    "height": profile.height,
-                    "batch_size": profile.candidates_per_run,
-                    "frame_count": req.frame_count,
-                    "fps": profile.fps,
-                    "overlap_frames": profile.overlap_frames
-                }
-            },
-            "5": {
-                "class_type": "VcueInputBindings",
-                "inputs": {
-                    "stage": profile.stage.as_str(),
-                    "tier": profile.tier.as_str(),
-                    "shot_id": req.shot_id,
-                    "files": input_entries
-                }
-            },
-            "6": {
-                "class_type": "KSampler",
-                "inputs": {
-                    "model": ["1", 0],
-                    "positive": ["2", 0],
-                    "negative": ["3", 0],
-                    "latent_image": ["4", 0],
-                    "bindings": ["5", 0],
-                    "seed": req.seed,
-                    "steps": profile.steps,
-                    "cfg": profile.cfg_scale,
-                    "sampler_name": "euler",
-                    "scheduler": "normal",
-                    "denoise": 1.0
-                }
-            },
-            "7": {
-                "class_type": "VAEDecode",
-                "inputs": {
-                    "samples": ["6", 0],
-                    "vae": ["1", 2]
-                }
-            },
-            "8": {
-                "class_type": "VcueSaveOutput",
-                "inputs": {
-                    "images": ["7", 0],
-                    "filename_prefix": filename_prefix,
-                    "color_space": "bt709"
-                }
-            }
-        }))
+        let batch_size = if profile.stage.is_video() {
+            req.frame_count.max(1)
+        } else {
+            profile.candidates_per_run.max(1)
+        };
+        let mut graph = json!({
+            "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": profile.model_id } },
+            "2": { "class_type": "CLIPTextEncode", "inputs": { "text": req.prompt, "clip": ["1", 1] } },
+            "3": { "class_type": "CLIPTextEncode", "inputs": { "text": negative_joined, "clip": ["1", 1] } },
+            "4": { "class_type": "EmptyLatentImage", "inputs": {
+                "width": profile.width.max(64), "height": profile.height.max(64), "batch_size": batch_size
+            } },
+            "6": { "class_type": "KSampler", "inputs": {
+                "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
+                "seed": req.seed, "steps": profile.steps, "cfg": profile.cfg_scale,
+                "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0
+            } },
+            "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["1", 2] } }
+        });
+        let map = graph.as_object_mut().expect("workflow object");
+        if profile.stage.is_video() {
+            map.insert(
+                "8".to_string(),
+                json!({ "class_type": "CreateVideo", "inputs": { "images": ["7", 0], "fps": profile.fps.max(1) } }),
+            );
+            map.insert(
+                "9".to_string(),
+                json!({ "class_type": "SaveVideo", "inputs": {
+                    "video": ["8", 0], "filename_prefix": filename_prefix, "format": "mp4", "codec": "h264"
+                } }),
+            );
+        } else {
+            map.insert(
+                "8".to_string(),
+                json!({ "class_type": "SaveImage", "inputs": { "images": ["7", 0], "filename_prefix": filename_prefix } }),
+            );
+        }
+        Ok(graph)
     }
 }
 
