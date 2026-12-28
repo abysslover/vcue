@@ -167,8 +167,11 @@ fn assets_timeline_and_one_take_repair_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+static GPU_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn compute_cluster_refuses_reserved_llm_gpu7_and_unknown_fields() {
+    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bad_gpu7 = r#"{
       "schema": "vcue.cluster/v1",
       "default_node": "local_a6000",
@@ -225,6 +228,7 @@ fn compute_cluster_refuses_reserved_llm_gpu7_and_unknown_fields() {
 
 #[test]
 fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
+    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     struct EnvRestore {
         reserved: Option<std::ffi::OsString>,
         policy_path: Option<std::ffi::OsString>,
