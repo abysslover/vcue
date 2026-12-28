@@ -8,9 +8,9 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
   function findLineAssignment(shots, lineId) {
     for (let si = 0; si < shots.length; si++) {
       const ref = (shots[si].lines || []).find((r) => r.line_id === lineId);
-      if (ref) return { shotIdx: si, offset: ref.offset_frames || 0 };
+      if (ref) return { shotIdx: si, shotId: shots[si].id, offset: ref.offset_frames || 0 };
     }
-    return { shotIdx: -1, offset: 0 };
+    return { shotIdx: -1, shotId: "", offset: 0 };
   }
 
   function renderAudioTab() {
@@ -61,33 +61,33 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
                 ? '<audio controls preload="metadata" src="' + esc(mediaUrl(ln.audio.path, ln.audio.sha256)) + '"></audio>' + (meta.duration_sec ? '<span class="mono section-sub">' + esc(meta.duration_sec) + "s</span>" : "")
                 : '<span class="section-sub">' + esc(t("audio.no_wav_hint", "No voice WAV yet")) + "</span>";
             const audioBtns = isSubOnly ? "" :
-              '<button class="btn btn-sm" data-act="line-import-wav" data-line-idx="' + idx + '">' + esc(t("audio.import_wav_short", "Import WAV")) + "</button>" +
-              '<button class="btn btn-sm" data-act="line-mock-voice" data-line-idx="' + idx + '">' + esc(t("audio.voice_mock_short", "Mock Voice")) + "</button>";
+              '<button class="btn btn-sm" data-act="line-import-wav" data-line-id="' + esc(ln.id) + '" data-line-idx="' + idx + '">' + esc(t("audio.import_wav_short", "Import WAV")) + "</button>" +
+              '<button class="btn btn-sm" data-act="line-mock-voice" data-line-id="' + esc(ln.id) + '" data-line-idx="' + idx + '">' + esc(t("audio.voice_mock_short", "Mock Voice")) + "</button>";
 
-            return '<article class="dialogue-card">' +
+            return '<article class="dialogue-card" data-line-id="' + esc(ln.id) + '">' +
               '<div class="dialogue-top">' +
                 '<span class="pill mono">#' + (idx + 1) + "</span>" +
-                '<input type="text" value="' + esc(ln.speaker || "") + '" data-orig="' + esc(ln.speaker || "") + '" data-blur="line-speaker" data-line-idx="' + idx + '" placeholder="' + esc(t("audio.speaker_placeholder", "Speaker")) + '" />' +
-                '<select data-change="line-assign-shot" data-line-idx="' + idx + '" data-old-shot="' + asgn.shotIdx + '">' +
-                  '<option value="-1"' + (asgn.shotIdx < 0 ? " selected" : "") + '>' + esc(t("plan.badge.unassigned", "Unassigned")) + "</option>" +
+                '<input type="text" value="' + esc(ln.speaker || "") + '" data-orig="' + esc(ln.speaker || "") + '" data-blur="line-speaker" data-line-id="' + esc(ln.id) + '" data-line-idx="' + idx + '" placeholder="' + esc(t("audio.speaker_placeholder", "Speaker")) + '" />' +
+                '<select data-change="line-assign-shot" data-line-id="' + esc(ln.id) + '" data-line-idx="' + idx + '" data-old-shot-id="' + esc(asgn.shotId) + '">' +
+                  '<option value=""' + (!asgn.shotId ? " selected" : "") + '>' + esc(t("plan.badge.unassigned", "Unassigned")) + "</option>" +
                   shots.map((sh, si) =>
-                    '<option value="' + si + '"' + (asgn.shotIdx === si ? " selected" : "") + ">Shot #" + (si + 1) + ": " + esc((sh.title || sh.id).slice(0, 36)) + "</option>"
+                    '<option value="' + esc(sh.id) + '"' + (asgn.shotId === sh.id ? " selected" : "") + ">Shot #" + (si + 1) + ": " + esc((sh.title || sh.id).slice(0, 36)) + "</option>"
                   ).join("") +
                 "</select>" +
                 '<div class="row">' +
-                  (asgn.shotIdx >= 0
-                    ? '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-idx="' + asgn.shotIdx + '" data-line-idx="' + idx + '" data-offset="' + Math.max(0, asgn.offset - 6) + '">-6f</button>' +
-                      '<input type="number" min="0" style="width:68px;text-align:center" value="' + asgn.offset + '" data-change="line-offset-input" data-shot-idx="' + asgn.shotIdx + '" data-line-idx="' + idx + '" />' +
+                  (asgn.shotId
+                    ? '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-id="' + esc(asgn.shotId) + '" data-line-id="' + esc(ln.id) + '" data-shot-idx="' + asgn.shotIdx + '" data-line-idx="' + idx + '" data-offset="' + Math.max(0, asgn.offset - 6) + '">-6f</button>' +
+                      '<input type="number" min="0" style="width:68px;text-align:center" value="' + asgn.offset + '" data-change="line-offset-input" data-shot-id="' + esc(asgn.shotId) + '" data-line-id="' + esc(ln.id) + '" data-shot-idx="' + asgn.shotIdx + '" data-line-idx="' + idx + '" />' +
                       '<span class="section-sub">f</span>' +
-                      '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-idx="' + asgn.shotIdx + '" data-line-idx="' + idx + '" data-offset="' + (asgn.offset + 6) + '">+6f</button>'
+                      '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-id="' + esc(asgn.shotId) + '" data-line-id="' + esc(ln.id) + '" data-shot-idx="' + asgn.shotIdx + '" data-line-idx="' + idx + '" data-offset="' + (asgn.offset + 6) + '">+6f</button>'
                     : '<span class="section-sub">-</span>') +
                 "</div>" +
                 '<div class="row" style="justify-content:flex-end">' +
                   pfPill +
-                  '<button class="btn btn-xs btn-danger" data-act="line-delete" data-line-idx="' + idx + '">' + esc(t("plan.delete_shot", "Delete")) + "</button>" +
+                  '<button class="btn btn-xs btn-danger" data-act="line-delete" data-line-id="' + esc(ln.id) + '" data-line-idx="' + idx + '">' + esc(t("plan.delete_shot", "Delete")) + "</button>" +
                 "</div>" +
               "</div>" +
-              '<textarea rows="2" data-orig="' + esc(ln.text || "") + '" data-blur="line-text" data-line-idx="' + idx + '" placeholder="' + esc(t("audio.dialogue_placeholder", "Dialogue text...")) + '">' + esc(ln.text || "") + "</textarea>" +
+              '<textarea rows="2" data-orig="' + esc(ln.text || "") + '" data-blur="line-text" data-line-id="' + esc(ln.id) + '" data-line-idx="' + idx + '" placeholder="' + esc(t("audio.dialogue_placeholder", "Dialogue text...")) + '">' + esc(ln.text || "") + "</textarea>" +
               '<div class="row-between">' +
                 '<div class="row" style="flex:1;min-width:200px">' + audioEl + "</div>" +
                 '<div class="row">' + audioBtns + "</div>" +
@@ -204,7 +204,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
         shots.map((sh, i) => {
           const appr = sh.approved_take_id && sh.selected_take_id === sh.approved_take_id;
           const durSec = Math.max(1, Math.round((sh.duration_frames || fps) / fps));
-          return '<div class="strip-card' + (i === selIdx ? " selected" : "") + '" data-act="shot-select" data-shot-idx="' + i + '">' +
+          return '<div class="strip-card' + (i === selIdx ? " selected" : "") + '" data-act="shot-select" data-shot-id="' + esc(sh.id) + '" data-shot-idx="' + i + '">' +
             '<div class="row-between" style="margin-bottom:4px">' +
               '<span class="mono section-sub">#' + (i + 1) + " | " + durSec + "s</span>" +
               '<span class="pill ' + tierPillClass(sh.quality_tier) + '">' + esc(tierLabel(sh.quality_tier)) + "</span>" +
@@ -251,7 +251,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
           (r.loopMode ? '<span class="pill pill-warn">Looping ' + esc(r.loopMode) + ' seam +-1s</span>' : "") +
         "</div>" +
         '<div class="row-between">' +
-          '<select style="max-width:260px" data-change="video-select-take" data-shot-idx="' + selIdx + '" ' + (shotTakes.length === 0 ? "disabled" : "") + ">" +
+          '<select style="max-width:260px" data-change="video-select-take" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (shotTakes.length === 0 ? "disabled" : "") + ">" +
             (shotTakes.length === 0
               ? "<option>No takes</option>"
               : shotTakes.map((tk) =>
@@ -261,10 +261,10 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
                 ).join("")) +
           "</select>" +
           '<div class="row">' +
-            '<button class="btn btn-sm" data-act="video-import" data-shot-idx="' + selIdx + '">' + esc(t("video.import_video", "Import Video")) + "</button>" +
-            '<button class="btn btn-sm" data-act="video-mock-shot" data-shot-idx="' + selIdx + '">' + esc(t("video.shot_mock_short", "Render Tier (Mock)")) + "</button>" +
+            '<button class="btn btn-sm" data-act="video-import" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '">' + esc(t("video.import_video", "Import Video")) + "</button>" +
+            '<button class="btn btn-sm" data-act="video-mock-shot" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '">' + esc(t("video.shot_mock_short", "Render Tier (Mock)")) + "</button>" +
             (V.renderLiveGpuControls ? V.renderLiveGpuControls(d, shot, selIdx) : "") +
-            '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
+            '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
           "</div>" +
         "</div>" +
         (V.renderFirstFrameSection ? V.renderFirstFrameSection(shot) : "") +
@@ -291,7 +291,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       '<div class="repair-step">' +
         '<div class="row-between">' +
           '<span class="repair-step-title">' + esc(t("video.repair.step1", "Step 1. Pick Clean Anchors")) + "</span>" +
-          '<button class="btn btn-xs btn-primary" data-act="repair-extract-anchors" data-shot-idx="' + selIdx + '" ' + (!selectedTake || d.is_demo ? "disabled" : "") + ">" + esc(t("video.repair.pick_anchors", "Extract Anchors")) + "</button>" +
+          '<button class="btn btn-xs btn-primary" data-act="repair-extract-anchors" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake || d.is_demo ? "disabled" : "") + ">" + esc(t("video.repair.pick_anchors", "Extract Anchors")) + "</button>" +
         "</div>" +
         '<div class="row"><span class="pill">Before: ' + (r.beforeAnchor != null ? ("#" + r.beforeAnchor) : "Unpicked") + "</span>" +
         (r.keepAfter ? '<span class="pill">After: ' + (r.afterAnchor != null ? ("#" + r.afterAnchor) : "Unpicked") + "</span>" : '<span class="pill">Regen to Cut</span>') + "</div>" +
@@ -338,8 +338,8 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       '<div class="repair-step">' +
         '<span class="repair-step-title">' + esc(t("video.repair.step3", "Step 3. Candidates & Seam Check")) + "</span>" +
         '<div class="row">' +
-          '<button class="btn btn-xs btn-primary" data-act="repair-splice-mock" data-shot-idx="' + selIdx + '" ' + (!selectedTake || d.is_demo ? "disabled" : "") + ">" + esc(t("video.repair.generate_candidate_mock", "Generate Repair (Mock)")) + "</button>" +
-          '<button class="btn btn-xs" data-act="repair-splice-import" data-shot-idx="' + selIdx + '" ' + (!selectedTake || d.is_demo ? "disabled" : "") + ">" + esc(t("video.import_candidate", "Import Candidate")) + "</button>" +
+          '<button class="btn btn-xs btn-primary" data-act="repair-splice-mock" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake || d.is_demo ? "disabled" : "") + ">" + esc(t("video.repair.generate_candidate_mock", "Generate Repair (Mock)")) + "</button>" +
+          '<button class="btn btn-xs" data-act="repair-splice-import" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake || d.is_demo ? "disabled" : "") + ">" + esc(t("video.import_candidate", "Import Candidate")) + "</button>" +
         "</div>" +
         (candTakes.length === 0
           ? '<div class="section-sub">No repair candidates spliced yet.</div>'
@@ -385,10 +385,10 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
               : "")
           : '<div class="section-sub">Splice and review a candidate before adopting.</div>') +
         '<div class="row">' +
-          '<button class="btn btn-sm btn-primary" data-act="repair-adopt" data-shot-idx="' + selIdx + '" ' + (!canAdopt ? "disabled" : "") + ">" +
+          '<button class="btn btn-sm btn-primary" data-act="repair-adopt" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!canAdopt ? "disabled" : "") + ">" +
             esc(canAdopt ? t("video.repair.adopt_ready", "Adopt Candidate") : (seamFailed && !warnAcked ? t("video.repair.adopt_blocked_warn", "Acknowledge Seam Warning First") : t("video.repair.adopt_blocked_loop", "Adopt (Review Seams First)"))) +
           "</button>" +
-          '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
+          '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
           '<button class="btn btn-sm" data-act="tab" data-tab="export">' + esc(t("stepper.next_export", "Next: Export ->")) + "</button>" +
         "</div>" +
       "</div>";
@@ -521,21 +521,15 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       await apiPost("/api/line/add", { speaker: "Narrator", text: "New dialogue line..." });
       return true;
     }
-    if (act === "line-delete") {
-      await apiPost("/api/line/delete", linePayload(parseInt(el.dataset.lineIdx || "0", 10)));
-      return true;
-    }
-    if (act === "line-mock-voice") {
-      await apiPost("/api/line/mock-voice", linePayload(parseInt(el.dataset.lineIdx || "0", 10)));
-      return true;
-    }
+    if (act === "line-delete") { await apiPost("/api/line/delete", linePayload(el)); return true; }
+    if (act === "line-mock-voice") { await apiPost("/api/line/mock-voice", linePayload(el)); return true; }
     if (act === "line-import-wav") {
-      const idx = parseInt(el.dataset.lineIdx || "0", 10);
+      const lineId = el.dataset.lineId || "";
       await openPicker({
         kind: "wav",
         mode: "file",
         title: t("picker.title.voice", "Import Voice WAV"),
-        onSelect: async (p) => { await apiPost("/api/line/import-wav", linePayload(idx, { src_path: p })); }
+        onSelect: async (p) => { await apiPost("/api/line/import-wav", linePayload(lineId, { src_path: p })); }
       });
       return true;
     }
@@ -575,29 +569,20 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       return true;
     }
     if (act === "video-import") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
+      const shotId = el.dataset.shotId || "";
       await openPicker({
         kind: "mp4",
         mode: "file",
         title: t("picker.title.video", "Import Shot Video (.mp4)"),
-        onSelect: async (p) => { await apiPost("/api/video/import", shotPayload(idx, { src_path: p })); }
+        onSelect: async (p) => { await apiPost("/api/video/import", shotPayload(shotId, { src_path: p })); }
       });
       return true;
     }
-    if (act === "video-mock-shot") {
-      await apiPost("/api/video/mock-shot", shotPayload(parseInt(el.dataset.shotIdx || "0", 10)));
-      return true;
-    }
-    if (V.handleLiveGpuAction && (await V.handleLiveGpuAction(act, el))) {
-      return true;
-    }
-    if (act === "video-approve") {
-      await apiPost("/api/video/approve", shotPayload(parseInt(el.dataset.shotIdx || "0", 10)));
-      return true;
-    }
+    if (act === "video-mock-shot") { await apiPost("/api/video/mock-shot", shotPayload(el)); return true; }
+    if (V.handleLiveGpuAction && (await V.handleLiveGpuAction(act, el))) return true;
+    if (act === "video-approve") { await apiPost("/api/video/approve", shotPayload(el)); return true; }
     if (act === "repair-extract-anchors") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/repair/anchors", shotPayload(idx, {
+      await apiPost("/api/repair/anchors", shotPayload(el, {
         defect_start: S.repair.defectStart,
         defect_end: S.repair.defectEnd
       }));
@@ -628,12 +613,12 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       return true;
     }
     if (act === "repair-splice-mock" || act === "repair-splice-import") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
+      const shotId = el.dataset.shotId || "";
       const anc = S.data && S.data.last_anchors;
       const beforeA = S.repair.beforeAnchor != null ? S.repair.beforeAnchor : (anc && anc.recommended_before != null ? anc.recommended_before : Math.max(0, S.repair.defectStart - 4));
       const afterA = S.repair.afterAnchor != null ? S.repair.afterAnchor : (anc && anc.recommended_after != null ? anc.recommended_after : (S.repair.defectEnd + 4));
       const runSplice = async (candPath) => {
-        const body = shotPayload(idx, {
+        const body = shotPayload(shotId, {
           defect_start: S.repair.defectStart,
           defect_end: S.repair.defectEnd,
           before_anchor: beforeA,
@@ -704,7 +689,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
     if (act === "repair-adopt") {
       if (!S.repair.selectedRepairId || !S.repair.selectedCandidateId) return true;
-      const res = await apiPost("/api/repair/adopt", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { repair_id: S.repair.selectedRepairId, take_id: S.repair.selectedCandidateId }));
+      const res = await apiPost("/api/repair/adopt", shotPayload(el, { repair_id: S.repair.selectedRepairId, take_id: S.repair.selectedCandidateId }));
       if (res) { S.repair.previewCandidate = false; render(); }
       return true;
     }
@@ -719,30 +704,28 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
   async function handleAudioVideoChange(act, el) {
     if (act === "export-part-select") { S.exportPart = el.value || ""; return true; }
     if (act === "line-assign-shot") {
-      const lineIdx = parseInt(el.dataset.lineIdx || "0", 10);
-      const oldShot = parseInt(el.dataset.oldShot || "-1", 10);
-      const newShot = parseInt(el.value || "-1", 10);
-      if (oldShot === newShot) return true;
-      if (oldShot >= 0) {
-        const un = await apiPost("/api/line/assign", shotPayload(oldShot, linePayload(lineIdx, { assign: false })), { silent: newShot >= 0 });
+      const lineId = el.dataset.lineId || "";
+      const oldShotId = el.dataset.oldShotId || "";
+      const newShotId = el.value || "";
+      if (!lineId || oldShotId === newShotId) return true;
+      if (oldShotId) {
+        const un = await apiPost("/api/line/assign", { shot_id: oldShotId, line_id: lineId, assign: false }, { silent: Boolean(newShotId) });
         if (!un) return true;
       }
-      if (newShot >= 0) {
-        await apiPost("/api/line/assign", shotPayload(newShot, linePayload(lineIdx, { assign: true })));
+      if (newShotId) {
+        await apiPost("/api/line/assign", { shot_id: newShotId, line_id: lineId, assign: true });
       }
       return true;
     }
     if (act === "line-offset-input") {
-      const shotIdx = parseInt(el.dataset.shotIdx || "0", 10);
-      const lineIdx = parseInt(el.dataset.lineIdx || "0", 10);
       const off = Math.max(0, parseInt(el.value || "0", 10) || 0);
-      await apiPost("/api/line/offset", shotPayload(shotIdx, linePayload(lineIdx, { offset_frames: off })), { silent: true });
+      await apiPost("/api/line/offset", shotPayload(el, linePayload(el, { offset_frames: off })), { silent: true });
       return true;
     }
     if (act === "video-select-take") {
       S.repair.previewCandidate = false;
       S.repair.loopMode = null;
-      await apiPost("/api/video/select-take", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { take_id: el.value }));
+      await apiPost("/api/video/select-take", shotPayload(el, { take_id: el.value }));
       return true;
     }
     return false;
@@ -750,14 +733,8 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
 
   async function handleAudioVideoBlur(act, el) {
     if (el.value === (el.dataset.orig || "")) return true;
-    if (act === "line-speaker") {
-      await apiPost("/api/line/update", linePayload(parseInt(el.dataset.lineIdx || "0", 10), { speaker: el.value }), { silent: true });
-      return true;
-    }
-    if (act === "line-text") {
-      await apiPost("/api/line/update", linePayload(parseInt(el.dataset.lineIdx || "0", 10), { text: el.value }), { silent: true });
-      return true;
-    }
+    if (act === "line-speaker") { await apiPost("/api/line/update", linePayload(el, { speaker: el.value }), { silent: true }); return true; }
+    if (act === "line-text") { await apiPost("/api/line/update", linePayload(el, { text: el.value }), { silent: true }); return true; }
     return false;
   }
 

@@ -52,14 +52,18 @@ fn handle_line_add(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Htt
             .unwrap_or("Narrator"),
     );
     let text = sanitize_text(body.get("text").and_then(Value::as_str).unwrap_or(""));
-    let assign_shot_idx = if let Some(sid) = body
+    let assign_shot_idx = if let Some(raw) = body
         .get("assign_shot_id")
         .or_else(|| body.get("shot_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|v| !v.is_null())
     {
-        st.project.chapter.shot_ids.iter().position(|id| id == sid)
+        let Some(sid) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return HttpResponse::bad_request("invalid or empty 'assign_shot_id'");
+        };
+        match st.project.chapter.shot_ids.iter().position(|id| id == sid) {
+            Some(idx) => Some(idx),
+            None => return HttpResponse::bad_request(format!("unknown assign_shot_id '{sid}'")),
+        }
     } else {
         body.get("assign_shot_idx")
             .and_then(Value::as_u64)

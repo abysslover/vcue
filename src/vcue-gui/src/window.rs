@@ -356,7 +356,14 @@ impl ApplicationHandler for VcueApp {
                 ..
             } => {
                 if let Some(action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
-                    self.drag_mode = match action {
+                    let Some(resolved) = self.state.resolve_click_with_blur(action) else {
+                        self.drag_mode = TimelineDrag::None;
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    };
+                    self.drag_mode = match resolved {
                         Action::ScrubFrame(_) => TimelineDrag::Scrub,
                         Action::ScrubGlobalFrame(frame)
                             if self.state.active_tab == WorkbenchTab::Main =>
@@ -375,13 +382,8 @@ impl ApplicationHandler for VcueApp {
                         Action::SelectStageHandle(2, _) => TimelineDrag::StageTarget,
                         _ => TimelineDrag::None,
                     };
-                    if !matches!(action, Action::FocusTextInput(_))
-                        && self.state.focused_text_input.is_some()
-                    {
-                        self.state.apply_action(Action::BlurTextInput);
-                    }
                     let was_playing = self.state.playing || self.state.bgm_preview_playing;
-                    if self.state.apply_action(action) {
+                    if self.state.apply_action(resolved) {
                         event_loop.exit();
                         return;
                     }

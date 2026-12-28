@@ -11,6 +11,7 @@ pub const JS_CORE: &str = r#####"(function () {
     selectedLineId: null,
     exportPart: "",
     busy: false,
+    pendingRender: false,
     modal: null,
     toasts: [],
     toastSeq: 0,
@@ -150,15 +151,20 @@ pub const JS_CORE: &str = r#####"(function () {
     document.body.className = light ? "theme-light" : "theme-dark";
   }
 
-  function shotIdAt(idx) { const sh = orderedShots()[idx]; return sh ? sh.id : undefined; }
-  function lineIdAt(idx) { const l = ((S.data && S.data.project && S.data.project.lines) || [])[idx]; return l ? l.id : undefined; }
+  function shotById(id) { return id ? orderedShots().find((s) => s.id === id) || null : null; }
+  function shotIdFrom(x) { return typeof x === "string" ? x : ((x && x.dataset && x.dataset.shotId) || ""); }
+  function lineIdFrom(x) { return typeof x === "string" ? x : ((x && x.dataset && x.dataset.lineId) || ""); }
+  function sheetIdFrom(x) { return typeof x === "string" ? x : ((x && x.dataset && x.dataset.sheetId) || ""); }
   function selectShotByIdx(idx) { const sh = orderedShots(); const c = sh.length ? Math.max(0, Math.min(idx, sh.length - 1)) : 0; S.selectedShotIdx = c; S.selectedShotId = sh[c] ? sh[c].id : null; }
   function selectShotById(id) { const sh = orderedShots(); const i = id ? sh.findIndex((s) => s.id === id) : -1; if (i >= 0) { S.selectedShotIdx = i; S.selectedShotId = id; } else selectShotByIdx(S.selectedShotIdx); }
-  function shotPayload(idx, extra) { const id = shotIdAt(idx); return Object.assign(id ? { shot_id: id, shot_idx: idx } : { shot_idx: idx }, extra || {}); }
-  function linePayload(idx, extra) { const id = lineIdAt(idx); return Object.assign(id ? { line_id: id, line_idx: idx } : { line_idx: idx }, extra || {}); }
+  function shotPayload(x, extra) { const id = shotIdFrom(x); return Object.assign(id ? { shot_id: id } : (typeof x === "number" ? { shot_idx: x } : {}), extra || {}); }
+  function linePayload(x, extra) { const id = lineIdFrom(x); return Object.assign(id ? { line_id: id } : (typeof x === "number" ? { line_idx: x } : {}), extra || {}); }
+  function sheetPayload(x, extra) { const id = sheetIdFrom(x); return Object.assign(id ? { sheet_id: id } : (typeof x === "number" ? { sheet_idx: x } : {}), extra || {}); }
+  function isRenderDeferred() { return Boolean(S.modal || isEditableTarget(document.activeElement)); }
+  function flushPendingRender() { if (S.pendingRender && !S.busy && !isRenderDeferred()) { S.pendingRender = false; render(); } }
 
   function hydrateState(stateObj) {
-    const prevShotId = S.selectedShotId || shotIdAt(S.selectedShotIdx) || null;
+    const prevShotId = S.selectedShotId || (orderedShots()[S.selectedShotIdx] && orderedShots()[S.selectedShotIdx].id) || null;
     const prevLineId = S.selectedLineId || null;
     S.data = stateObj;
     applyTheme(stateObj.theme || "dark");
@@ -212,6 +218,7 @@ pub const JS_CORE: &str = r#####"(function () {
       return null;
     } finally {
       S.busy = false;
+      if (S.pendingRender) flushPendingRender();
     }
   }
 
@@ -582,6 +589,7 @@ pub const JS_CORE: &str = r#####"(function () {
 
   function render() {
     if (!S.data) return;
+    S.pendingRender = false;
     renderHeader();
     renderBanner();
     renderFooter();
@@ -628,7 +636,7 @@ pub const JS_CORE: &str = r#####"(function () {
       case "undo": await apiPost("/api/undo", {}); return true;
       case "redo": await apiPost("/api/redo", {}); return true;
       case "open-diag": S.modal = { type: "diag" }; renderModal(); return true;
-      case "close-modal": S.modal = null; renderModal(); return true;
+      case "close-modal": S.modal = null; renderModal(); flushPendingRender(); return true;
       case "open-lightbox":
         S.modal = { type: "lightbox", src: el.dataset.src || "", title: el.dataset.title || "", sub: el.dataset.sub || "" };
         renderModal();
@@ -707,7 +715,7 @@ pub const JS_CORE: &str = r#####"(function () {
   function bindGlobalEvents() {
     document.addEventListener("click", async (ev) => {
       const modalBg = ev.target && ev.target.id === "modal-root";
-      if (modalBg) { S.modal = null; renderModal(); return; }
+      if (modalBg) { S.modal = null; renderModal(); flushPendingRender(); return; }
       const btn = ev.target && ev.target.closest ? ev.target.closest("[data-act]") : null;
       if (!btn) return;
       ev.stopPropagation();
@@ -743,6 +751,8 @@ pub const JS_CORE: &str = r#####"(function () {
       if (window.VCUE.handleAudioVideoBlur && await window.VCUE.handleAudioVideoBlur(act, el)) return;
     }, true);
 
+    document.addEventListener("focusout", () => { if (S.pendingRender) setTimeout(flushPendingRender, 150); });
+
     document.addEventListener("input", (ev) => {
       const el = ev.target && ev.target.closest ? ev.target.closest("[data-input]") : null;
       if (!el) return;
@@ -760,11 +770,7 @@ pub const JS_CORE: &str = r#####"(function () {
     });
 
     document.addEventListener("keydown", async (ev) => {
-      if (ev.key === "Escape" && S.modal) {
-        S.modal = null;
-        renderModal();
-        return;
-      }
+      if (ev.key === "Escape" && S.modal) { S.modal = null; renderModal(); flushPendingRender(); return; }
       if ((ev.ctrlKey || ev.metaKey) && !isEditableTarget(ev.target)) {
         const k = ev.key.toLowerCase();
         if (k === "z" && !ev.shiftKey) { ev.preventDefault(); await apiPost("/api/undo", {}); return; }
@@ -784,14 +790,11 @@ pub const JS_CORE: &str = r#####"(function () {
 
   window.VCUE = {
     S, esc, t, tf, baseName, fmtTimecode, mediaUrl, orderedShots,
-    shotIdAt, lineIdAt, selectShotByIdx, selectShotById, shotPayload, linePayload,
+    shotById, shotIdFrom, lineIdFrom, sheetIdFrom, selectShotByIdx, selectShotById,
+    shotPayload, linePayload, sheetPayload, isRenderDeferred, flushPendingRender,
     tierLabel, tierPillClass, toast, apiGet, apiPost, openPicker,
     hydrateState, renderHeader, render,
-    boot: function () {
-      bindGlobalEvents();
-      refreshState();
-      if (window.VCUE.startVersionPoller) window.VCUE.startVersionPoller();
-    }
+    boot: function () { bindGlobalEvents(); refreshState(); if (window.VCUE.startVersionPoller) window.VCUE.startVersionPoller(); }
   };
 })();
 "#####;

@@ -2,7 +2,7 @@
 
 pub const JS_PLAN_CHARS: &str = r#####"(function () {
   const V = window.VCUE;
-  const { S, esc, t, tf, fmtTimecode, mediaUrl, orderedShots, shotIdAt, selectShotByIdx, shotPayload, linePayload, tierLabel, tierPillClass, apiPost, openPicker, render } = V;
+  const { S, esc, t, tf, fmtTimecode, mediaUrl, orderedShots, shotById, selectShotByIdx, selectShotById, shotPayload, linePayload, sheetPayload, tierLabel, tierPillClass, toast, apiPost, openPicker, render } = V;
 
   function renderPlanTab() {
     const d = S.data;
@@ -70,13 +70,13 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
                 const staleBadge = stInfo.status === "needs_refresh"
                   ? '<span class="pill pill-warn">' + esc(t("plan.badge.stale", "Needs Update")) + "</span>"
                   : "";
-                return '<div class="shot-item' + (i === selIdx ? " selected" : "") + '" data-act="shot-select" data-shot-idx="' + i + '">' +
+                return '<div class="shot-item' + (i === selIdx ? " selected" : "") + '" data-act="shot-select" data-shot-id="' + esc(sh.id) + '" data-shot-idx="' + i + '">' +
                   '<div class="row-between" style="margin-bottom:4px">' +
                     '<span class="mono section-sub">#' + (i + 1) + " | " + durSec + "s (" + sh.duration_frames + "f)</span>" +
                     '<div class="row" style="gap:3px">' +
-                      '<button class="btn btn-xs" data-act="shot-move" data-from="' + i + '" data-to="' + (i - 1) + '" ' + (i === 0 ? "disabled" : "") + ' title="Move Up">↑</button>' +
-                      '<button class="btn btn-xs" data-act="shot-move" data-from="' + i + '" data-to="' + (i + 1) + '" ' + (i === shots.length - 1 ? "disabled" : "") + ' title="Move Down">↓</button>' +
-                      '<button class="btn btn-xs btn-danger" data-act="shot-delete" data-shot-idx="' + i + '" title="Delete">×</button>' +
+                      '<button class="btn btn-xs" data-act="shot-move" data-shot-id="' + esc(sh.id) + '" data-delta="-1" data-from="' + i + '" data-to="' + (i - 1) + '" ' + (i === 0 ? "disabled" : "") + ' title="Move Up">↑</button>' +
+                      '<button class="btn btn-xs" data-act="shot-move" data-shot-id="' + esc(sh.id) + '" data-delta="1" data-from="' + i + '" data-to="' + (i + 1) + '" ' + (i === shots.length - 1 ? "disabled" : "") + ' title="Move Down">↓</button>' +
+                      '<button class="btn btn-xs btn-danger" data-act="shot-delete" data-shot-id="' + esc(sh.id) + '" data-shot-idx="' + i + '" title="Delete">×</button>' +
                     "</div>" +
                   "</div>" +
                   '<div class="shot-item-title">' + esc(sh.title || ("Shot " + (i + 1))) + "</div>" +
@@ -107,33 +107,33 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
               '<span class="pill pill-standard">Shot #' + (selIdx + 1) + "</span>" +
               '<span class="mono section-sub">' + esc(shot.id) + "</span>" +
             "</div>" +
-            '<button class="btn btn-sm btn-primary" data-act="shot-save-fields" data-shot-idx="' + selIdx + '">' + esc(t("status.saved", "Save")) + "</button>" +
+            '<button class="btn btn-sm btn-primary" data-act="shot-save-fields" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '">' + esc(t("status.saved", "Save")) + "</button>" +
           "</div>" +
           '<div>' +
             '<label class="field-label">' + esc(t("plan.shot_title", "Shot Title")) + "</label>" +
-            '<input id="plan-shot-title" type="text" value="' + esc(shot.title || "") + '" data-orig="' + esc(shot.title || "") + '" data-blur="shot-title" data-shot-idx="' + selIdx + '" placeholder="' + esc(t("plan.shot_title_placeholder", "Shot title...")) + '" />' +
+            '<input id="plan-shot-title" type="text" value="' + esc(shot.title || "") + '" data-orig="' + esc(shot.title || "") + '" data-blur="shot-title" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" placeholder="' + esc(t("plan.shot_title_placeholder", "Shot title...")) + '" />' +
           "</div>" +
           '<div>' +
             '<label class="field-label">' + esc(t("plan.visual_prompt", "Visual Prompt")) + "</label>" +
-            '<textarea id="plan-shot-direction" rows="5" data-orig="' + esc(shot.direction || "") + '" data-blur="shot-direction" data-shot-idx="' + selIdx + '" placeholder="' + esc(t("plan.visual_prompt_placeholder", "Visual direction prompt...")) + '">' + esc(shot.direction || "") + "</textarea>" +
+            '<textarea id="plan-shot-direction" rows="5" data-orig="' + esc(shot.direction || "") + '" data-blur="shot-direction" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" placeholder="' + esc(t("plan.visual_prompt_placeholder", "Visual direction prompt...")) + '">' + esc(shot.direction || "") + "</textarea>" +
           "</div>" +
           '<div class="row-between" style="gap:14px">' +
             '<div>' +
               '<label class="field-label">' + esc(t("plan.duration", "Duration")) + " (" + shot.duration_frames + "f @ " + fps + "fps)</label>" +
               '<div class="row">' +
-                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-idx="' + selIdx + '" data-delta="' + (-5 * fps) + '">' + esc(t("plan.dur_minus_5s", "-5s")) + "</button>" +
-                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-idx="' + selIdx + '" data-delta="' + (-fps) + '">' + esc(t("plan.dur_minus_1s", "-1s")) + "</button>" +
-                '<input type="number" min="1" max="600" style="width:78px;text-align:center" value="' + durSec + '" data-change="shot-dur-sec" data-shot-idx="' + selIdx + '" />' +
+                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-delta="' + (-5 * fps) + '">' + esc(t("plan.dur_minus_5s", "-5s")) + "</button>" +
+                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-delta="' + (-fps) + '">' + esc(t("plan.dur_minus_1s", "-1s")) + "</button>" +
+                '<input type="number" min="1" max="600" style="width:78px;text-align:center" value="' + durSec + '" data-change="shot-dur-sec" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" />' +
                 '<span class="section-sub">s</span>' +
-                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-idx="' + selIdx + '" data-delta="' + fps + '">' + esc(t("plan.dur_plus_1s", "+1s")) + "</button>" +
-                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-idx="' + selIdx + '" data-delta="' + (5 * fps) + '">' + esc(t("plan.dur_plus_5s", "+5s")) + "</button>" +
+                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-delta="' + fps + '">' + esc(t("plan.dur_plus_1s", "+1s")) + "</button>" +
+                '<button class="btn btn-sm" data-act="shot-dur-delta" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-delta="' + (5 * fps) + '">' + esc(t("plan.dur_plus_5s", "+5s")) + "</button>" +
               "</div>" +
             "</div>" +
             '<div>' +
               '<label class="field-label">' + esc(t("plan.target_tier", "Target Tier")) + "</label>" +
               '<div class="segmented">' +
                 ["draft", "standard", "highlight"].map((tr) =>
-                  '<button class="seg-btn tier-' + tr + (curTier === tr ? " active" : "") + '" data-act="shot-tier" data-shot-idx="' + selIdx + '" data-tier="' + tr + '">' + esc(tierLabel(tr)) + "</button>"
+                  '<button class="seg-btn tier-' + tr + (curTier === tr ? " active" : "") + '" data-act="shot-tier" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-tier="' + tr + '">' + esc(tierLabel(tr)) + "</button>"
                 ).join("") +
               "</div>" +
             "</div>" +
@@ -141,7 +141,7 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
           '<div class="card-subtle">' +
             '<div class="row-between" style="margin-bottom:8px">' +
               '<strong>' + esc(tf("plan.shot_lines", { count: assignedRefs.length })) + "</strong>" +
-              '<button class="btn btn-xs btn-primary" data-act="plan-add-line" data-shot-idx="' + selIdx + '">+ ' + esc(t("plan.add_line", "Add Line")) + "</button>" +
+              '<button class="btn btn-xs btn-primary" data-act="plan-add-line" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '">+ ' + esc(t("plan.add_line", "Add Line")) + "</button>" +
             "</div>" +
             (assignedRefs.length === 0
               ? '<div class="section-sub">' + esc(t("plan.no_lines_in_shot", "Silent shot (no dialogue assigned)")) + "</div>"
@@ -158,8 +158,8 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
                           '<span class="mono section-sub">+' + ref.offset_frames + "f</span>" +
                         "</div>" +
                         '<div class="row">' +
-                          '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-idx="' + selIdx + '" data-line-idx="' + lIdx + '" data-offset="' + Math.max(0, ref.offset_frames - 6) + '">-6f</button>' +
-                          '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-idx="' + selIdx + '" data-line-idx="' + lIdx + '" data-offset="' + (ref.offset_frames + 6) + '">+6f</button>' +
+                          '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-id="' + esc(shot.id) + '" data-line-id="' + esc(ln.id) + '" data-shot-idx="' + selIdx + '" data-line-idx="' + lIdx + '" data-offset="' + Math.max(0, ref.offset_frames - 6) + '">-6f</button>' +
+                          '<button class="btn btn-xs" data-act="line-offset-delta" data-shot-id="' + esc(shot.id) + '" data-line-id="' + esc(ln.id) + '" data-shot-idx="' + selIdx + '" data-line-idx="' + lIdx + '" data-offset="' + (ref.offset_frames + 6) + '">+6f</button>' +
                           '<button class="btn btn-xs btn-ghost" data-act="tab" data-tab="audio">' + esc(t("plan.edit_line", "Edit Line")) + "</button>" +
                         "</div>" +
                       "</div>" +
@@ -259,19 +259,19 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
               '<strong style="font-size:15px">' + esc(dispTitle) + "</strong>" +
             "</div>" +
             '<div class="row" style="flex:1;min-width:0">' +
-              '<input type="text" style="flex:1;min-width:120px;font-weight:600" value="' + esc(dispName) + '" data-orig="' + esc(dispName) + '" data-blur="char-name" data-sheet-idx="' + idx + '" placeholder="' + esc(t("characters.name_placeholder", "Character Name")) + '" />' +
-              '<input type="text" style="width:110px" value="' + esc(dispAge) + '" data-orig="' + esc(dispAge) + '" data-blur="char-age" data-sheet-idx="' + idx + '" placeholder="Age / Era" />' +
+              '<input type="text" style="flex:1;min-width:120px;font-weight:600" value="' + esc(dispName) + '" data-orig="' + esc(dispName) + '" data-blur="char-name" data-sheet-id="' + esc(sh.id) + '" data-sheet-idx="' + idx + '" placeholder="' + esc(t("characters.name_placeholder", "Character Name")) + '" />' +
+              '<input type="text" style="width:110px" value="' + esc(dispAge) + '" data-orig="' + esc(dispAge) + '" data-blur="char-age" data-sheet-id="' + esc(sh.id) + '" data-sheet-idx="' + idx + '" placeholder="Age / Era" />' +
             "</div>" +
           "</div>" +
           '<div class="row">' +
-            '<button class="btn btn-xs ' + (sh.locked ? "btn-warn" : "") + '" data-act="char-toggle-lock" data-sheet-idx="' + idx + '" data-locked="' + (sh.locked ? "1" : "0") + '">' +
+            '<button class="btn btn-xs ' + (sh.locked ? "btn-warn" : "") + '" data-act="char-toggle-lock" data-sheet-id="' + esc(sh.id) + '" data-sheet-idx="' + idx + '" data-locked="' + (sh.locked ? "1" : "0") + '">' +
               esc(sh.locked ? t("characters.locked", "Locked") : t("characters.unlocked", "Editable")) +
             "</button>" +
           "</div>" +
         "</div>" +
         '<div>' +
           '<label class="field-label">' + esc(t("characters.notes", "Appearance & Wardrobe Notes")) + "</label>" +
-          '<textarea rows="3" data-orig="' + esc(sh.outfit || "") + '" data-blur="char-notes" data-sheet-idx="' + idx + '" placeholder="Era 1 wardrobe, aging arc, visual cues...">' + esc(sh.outfit || "") + "</textarea>" +
+          '<textarea rows="3" data-orig="' + esc(sh.outfit || "") + '" data-blur="char-notes" data-sheet-id="' + esc(sh.id) + '" data-sheet-idx="' + idx + '" placeholder="Era 1 wardrobe, aging arc, visual cues...">' + esc(sh.outfit || "") + "</textarea>" +
         "</div>" +
         '<div class="char-views-grid">' +
           angles.map((ang) => {
@@ -284,7 +284,7 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
               '<div class="view-img-wrap">' + imgHtml + "</div>" +
               '<div class="view-foot">' +
                 '<span>' + esc(ang.label) + "</span>" +
-                '<button class="btn btn-xs" data-act="char-import-view" data-sheet-idx="' + idx + '" data-angle="' + ang.key + '">Import</button>' +
+                '<button class="btn btn-xs" data-act="char-import-view" data-sheet-id="' + esc(sh.id) + '" data-sheet-idx="' + idx + '" data-angle="' + ang.key + '">Import</button>' +
               "</div>" +
             "</div>";
           }).join("") +
@@ -294,7 +294,7 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
             '<span class="pill">' + esc(tf("characters.used_by", { count: linkedCount })) + "</span>" +
             '<span class="mono section-sub">' + esc(sh.id) + "</span>" +
           "</div>" +
-          '<button class="btn btn-sm" data-act="char-mock-sheet" data-sheet-idx="' + idx + '">' + esc(t("characters.generate_mock", "Generate Sheet (Mock)")) + "</button>" +
+          '<button class="btn btn-sm" data-act="char-mock-sheet" data-sheet-id="' + esc(sh.id) + '" data-sheet-idx="' + idx + '">' + esc(t("characters.generate_mock", "Generate Sheet (Mock)")) + "</button>" +
         "</div>" +
       "</article>";
     }).join("");
@@ -304,7 +304,8 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
 
   async function handlePlanCharsAction(act, el) {
     if (act === "shot-select") {
-      selectShotByIdx(parseInt(el.dataset.shotIdx || "0", 10) || 0);
+      if (el.dataset.shotId) selectShotById(el.dataset.shotId);
+      else selectShotByIdx(parseInt(el.dataset.shotIdx || "0", 10) || 0);
       render();
       return true;
     }
@@ -320,56 +321,52 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
       return true;
     }
     if (act === "shot-delete") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/shot/delete", shotPayload(idx));
+      await apiPost("/api/shot/delete", shotPayload(el));
       return true;
     }
     if (act === "shot-move") {
-      const fromIdx = parseInt(el.dataset.from || "0", 10);
-      const toIdx = parseInt(el.dataset.to || "0", 10);
-      const fromId = shotIdAt(fromIdx);
-      const res = await apiPost("/api/shot/move", fromId ? { from_shot_id: fromId, from_idx: fromIdx, to_idx: toIdx } : { from_idx: fromIdx, to_idx: toIdx });
+      const fromId = el.dataset.shotId || "";
+      const delta = el.dataset.delta != null ? parseInt(el.dataset.delta, 10) : NaN;
+      const body = fromId
+        ? (!isNaN(delta) ? { from_shot_id: fromId, delta: delta } : { from_shot_id: fromId, to_idx: parseInt(el.dataset.to || "0", 10) })
+        : { from_idx: parseInt(el.dataset.from || "0", 10), to_idx: parseInt(el.dataset.to || "0", 10) };
+      const res = await apiPost("/api/shot/move", body);
       if (res) {
-        if (fromId) V.selectShotById(fromId); else selectShotByIdx(toIdx);
+        if (fromId) selectShotById(fromId);
         render();
       }
       return true;
     }
     if (act === "shot-dur-delta") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
+      const sid = el.dataset.shotId || "";
       const delta = parseInt(el.dataset.delta || "0", 10);
-      const sh = orderedShots()[idx];
-      if (!sh) return true;
+      const sh = shotById(sid);
+      if (!sh) { toast("Target shot no longer exists", "err"); render(); return true; }
       const next = Math.max(24, (sh.duration_frames || 24) + delta);
-      await apiPost("/api/shot/update", shotPayload(idx, { duration_frames: next }), { silent: true });
+      await apiPost("/api/shot/update", shotPayload(sid, { duration_frames: next }), { silent: true });
       return true;
     }
     if (act === "shot-tier") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/shot/update", shotPayload(idx, { target_tier: el.dataset.tier }));
+      await apiPost("/api/shot/update", shotPayload(el, { target_tier: el.dataset.tier }));
       return true;
     }
     if (act === "shot-save-fields") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
       const tEl = document.getElementById("plan-shot-title");
       const dEl = document.getElementById("plan-shot-direction");
-      await apiPost("/api/shot/update", shotPayload(idx, {
+      await apiPost("/api/shot/update", shotPayload(el, {
         title: tEl ? tEl.value : undefined,
         notes: dEl ? dEl.value : undefined
       }));
       return true;
     }
     if (act === "plan-add-line") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      const sid = shotIdAt(idx);
-      await apiPost("/api/line/add", sid ? { speaker: "Narrator", text: "New dialogue line...", assign_shot_id: sid, assign_shot_idx: idx } : { speaker: "Narrator", text: "New dialogue line...", assign_shot_idx: idx });
+      const sid = el.dataset.shotId || "";
+      await apiPost("/api/line/add", sid ? { speaker: "Narrator", text: "New dialogue line...", assign_shot_id: sid } : { speaker: "Narrator", text: "New dialogue line..." });
       return true;
     }
     if (act === "line-offset-delta") {
-      const shotIdx = parseInt(el.dataset.shotIdx || "0", 10);
-      const lineIdx = parseInt(el.dataset.lineIdx || "0", 10);
       const offset = parseInt(el.dataset.offset || "0", 10);
-      await apiPost("/api/line/offset", shotPayload(shotIdx, linePayload(lineIdx, { offset_frames: Math.max(0, offset) })), { silent: true });
+      await apiPost("/api/line/offset", shotPayload(el, linePayload(el, { offset_frames: Math.max(0, offset) })), { silent: true });
       return true;
     }
     if (act === "batch-tier") {
@@ -381,25 +378,23 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
       return true;
     }
     if (act === "char-toggle-lock") {
-      const idx = parseInt(el.dataset.sheetIdx || "0", 10);
       const cur = el.dataset.locked === "1";
-      await apiPost("/api/character/update", { sheet_idx: idx, locked: !cur });
+      await apiPost("/api/character/update", sheetPayload(el, { locked: !cur }));
       return true;
     }
     if (act === "char-mock-sheet") {
-      const idx = parseInt(el.dataset.sheetIdx || "0", 10);
-      await apiPost("/api/character/mock-sheet", { sheet_idx: idx });
+      await apiPost("/api/character/mock-sheet", sheetPayload(el));
       return true;
     }
     if (act === "char-import-view") {
-      const idx = parseInt(el.dataset.sheetIdx || "0", 10);
+      const sheetId = el.dataset.sheetId || "";
       const angle = el.dataset.angle || "front";
       await openPicker({
         kind: "png",
         mode: "file",
         title: t("characters.import_sheet", "Import Sheet Image") + " (" + angle + ")",
         onSelect: async (p) => {
-          await apiPost("/api/character/import-view", { sheet_idx: idx, angle: angle, src_path: p });
+          await apiPost("/api/character/import-view", sheetPayload(sheetId, { angle: angle, src_path: p }));
         }
       });
       return true;
@@ -409,10 +404,9 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
 
   async function handlePlanCharsChange(act, el) {
     if (act === "shot-dur-sec") {
-      const idx = parseInt(el.dataset.shotIdx || "0", 10);
       const fps = (S.data && S.data.project && S.data.project.chapter && S.data.project.chapter.fps) || 24;
       const secs = Math.max(1, parseInt(el.value || "1", 10) || 1);
-      await apiPost("/api/shot/update", shotPayload(idx, { duration_frames: secs * fps }), { silent: true });
+      await apiPost("/api/shot/update", shotPayload(el, { duration_frames: secs * fps }), { silent: true });
       return true;
     }
     return false;
@@ -421,23 +415,23 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
   async function handlePlanCharsBlur(act, el) {
     if (el.value === (el.dataset.orig || "")) return true;
     if (act === "shot-title") {
-      await apiPost("/api/shot/update", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { title: el.value }), { silent: true });
+      await apiPost("/api/shot/update", shotPayload(el, { title: el.value }), { silent: true });
       return true;
     }
     if (act === "shot-direction") {
-      await apiPost("/api/shot/update", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { notes: el.value }), { silent: true });
+      await apiPost("/api/shot/update", shotPayload(el, { notes: el.value }), { silent: true });
       return true;
     }
     if (act === "char-name") {
-      await apiPost("/api/character/update", { sheet_idx: parseInt(el.dataset.sheetIdx || "0", 10), name: el.value }, { silent: true });
+      await apiPost("/api/character/update", sheetPayload(el, { name: el.value }), { silent: true });
       return true;
     }
     if (act === "char-age") {
-      await apiPost("/api/character/update", { sheet_idx: parseInt(el.dataset.sheetIdx || "0", 10), age: el.value }, { silent: true });
+      await apiPost("/api/character/update", sheetPayload(el, { age: el.value }), { silent: true });
       return true;
     }
     if (act === "char-notes") {
-      await apiPost("/api/character/update", { sheet_idx: parseInt(el.dataset.sheetIdx || "0", 10), notes: el.value }, { silent: true });
+      await apiPost("/api/character/update", sheetPayload(el, { notes: el.value }), { silent: true });
       return true;
     }
     return false;

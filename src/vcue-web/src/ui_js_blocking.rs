@@ -10,7 +10,7 @@
 
 pub const JS_BLOCKING: &str = r#####"(function () {
   const V = window.VCUE;
-  const { S, esc, t, baseName, mediaUrl, orderedShots, shotPayload, toast, apiPost, openPicker, render } = V;
+  const { S, esc, t, baseName, mediaUrl, orderedShots, shotById, shotPayload, toast, apiPost, openPicker, render } = V;
   const {
     MODES, ELEMENT_KINDS, poseLabel, modeLabel, cloneJson, getShotBlocking, evalForShot, routedViewText
   } = V.BlockingStage;
@@ -20,7 +20,8 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     return isFinite(n) ? Number(n.toFixed(2)) : 0;
   }
 
-  function render2dPanel(d, selIdx, blk) {
+  function render2dPanel(d, selIdx, shotId, blk) {
+    const sidAttr = ' data-shot-id="' + esc(shotId) + '" data-shot-idx="' + selIdx + '"';
     const a2d = blk.animatic_2d || { keyframes: [], motion_pan_zoom: false };
     const kfs = a2d.keyframes || [];
     const rendered = a2d.rendered_animatic;
@@ -35,11 +36,11 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         '<div><h3 class="section-title">' + esc(t("blocking.animatic.title", "2D Animatic Experiment & V2V Clip")) + "</h3>" +
         '<div class="section-sub">' + kfs.length + ' keyframe(s)</div></div>' +
         '<div class="row">' +
-          '<label class="inline-check"><input type="checkbox" data-change="blk-2d-panzoom" data-shot-idx="' + selIdx + '" ' + (a2d.motion_pan_zoom ? "checked" : "") + " />" +
+          '<label class="inline-check"><input type="checkbox" data-change="blk-2d-panzoom"' + sidAttr + ' ' + (a2d.motion_pan_zoom ? "checked" : "") + " />" +
             esc(t("blocking.animatic.pan_zoom", "Pan/Zoom Motion")) + "</label>" +
-          '<button class="btn btn-sm" data-act="blk-2d-add-kf" data-shot-idx="' + selIdx + '" ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.animatic.add_kf", "+ Add Keyframe")) + "</button>" +
-          '<button class="btn btn-sm btn-primary" data-act="blk-2d-render" data-shot-idx="' + selIdx + '" ' + (kfs.length === 0 || d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.animatic.render", "Render 2D Animatic")) + "</button>" +
-          '<button class="btn btn-sm" data-act="blk-2d-import-clip" data-shot-idx="' + selIdx + '" ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.animatic.import_clip", "Import 2D Clip (V2V)")) + "</button>" +
+          '<button class="btn btn-sm" data-act="blk-2d-add-kf"' + sidAttr + ' ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.animatic.add_kf", "+ Add Keyframe")) + "</button>" +
+          '<button class="btn btn-sm btn-primary" data-act="blk-2d-render"' + sidAttr + ' ' + (kfs.length === 0 || d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.animatic.render", "Render 2D Animatic")) + "</button>" +
+          '<button class="btn btn-sm" data-act="blk-2d-import-clip"' + sidAttr + ' ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.animatic.import_clip", "Import 2D Clip (V2V)")) + "</button>" +
         "</div>" +
       "</div>" +
       '<div class="animatic-grid">' +
@@ -54,7 +55,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                       : '<div class="kf-thumb"></div>') +
                     '<div class="kf-foot">' +
                       '<span class="mono">#' + (ki + 1) + "</span>" +
-                      '<button class="btn btn-xs btn-danger" data-act="blk-2d-rm-kf" data-shot-idx="' + selIdx + '" data-kf-idx="' + ki + '" title="Remove">×</button>' +
+                      '<button class="btn btn-xs btn-danger" data-act="blk-2d-rm-kf"' + sidAttr + ' data-kf-idx="' + ki + '" title="Remove">×</button>' +
                     "</div>" +
                   "</div>"
                 ).join("") +
@@ -73,7 +74,8 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     "</section>";
   }
 
-  function renderSetEditor(proj, selIdx, blk) {
+  function renderSetEditor(proj, selIdx, shotId, blk) {
+    const sidAttr = ' data-shot-id="' + esc(shotId) + '" data-shot-idx="' + selIdx + '"';
     const sets = proj.sets || [];
     const activeSet = sets.find((s) => s.id === blk.set_id) || null;
     const bState = S.blocking;
@@ -85,7 +87,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       '<div class="row-between">' +
         '<h3 class="section-title">' + esc(t("blocking.set.title", "Shared Spatial Set & Elements")) + "</h3>" +
         '<div class="row">' +
-          '<select style="width:auto;min-width:190px" data-change="blk-set-select" data-shot-idx="' + selIdx + '">' +
+          '<select style="width:auto;min-width:190px" data-change="blk-set-select"' + sidAttr + '>' +
             '<option value=""' + (!blk.set_id ? " selected" : "") + ">" + esc(t("blocking.set.none", "(No Shared Set)")) + "</option>" +
             sets.map((st) =>
               '<option value="' + esc(st.id) + '"' + (st.id === blk.set_id ? " selected" : "") + ">" + esc(st.name || st.id) + " (" + (st.elements || []).length + ")</option>"
@@ -101,7 +103,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
               '<input id="blk-new-set-id" type="text" placeholder="set_courtyard" />' +
               '<input id="blk-new-set-name" type="text" placeholder="Stone Courtyard" />' +
             "</div>" +
-            '<div class="row"><button class="btn btn-xs btn-primary" data-act="blk-set-create" data-shot-idx="' + selIdx + '">Create & Attach Set</button>' +
+            '<div class="row"><button class="btn btn-xs btn-primary" data-act="blk-set-create"' + sidAttr + '>Create & Attach Set</button>' +
             '<button class="btn btn-xs" data-act="blk-set-new-toggle">Cancel</button></div>' +
           "</div>"
         : "") +
@@ -159,7 +161,8 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     "</section>";
   }
 
-  function renderInspector(d, proj, selIdx, blk, ev) {
+  function renderInspector(d, proj, selIdx, shotId, blk, ev) {
+    const sidAttr = ' data-shot-id="' + esc(shotId) + '" data-shot-idx="' + selIdx + '"';
     const presets = (d.pose_presets && d.pose_presets.length > 0)
       ? d.pose_presets
       : ["standing", "looking_up", "walking_backward_cloak", "kneeling", "sitting", "proclaiming", "resting_aged", "custom"].map((id) => ({ id, description: "" }));
@@ -181,7 +184,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
               sheets.map((sh) => '<option value="' + esc(sh.id) + '">' + esc(sh.character_id || sh.id) + "</option>").join("") +
               '<option value="__custom__">Custom Character</option>' +
             "</select>" +
-            '<button class="btn btn-xs btn-primary" data-act="blk-char-add" data-shot-idx="' + selIdx + '">' + esc(t("blocking.chars.add", "+ Add")) + "</button>" +
+            '<button class="btn btn-xs btn-primary" data-act="blk-char-add"' + sidAttr + '>' + esc(t("blocking.chars.add", "+ Add")) + "</button>" +
           "</div>" +
         "</div>" +
         (chars.length === 0
@@ -197,27 +200,27 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                     '<button class="btn btn-xs btn-ghost" style="padding:2px 4px;font-weight:700;color:var(--text)" data-act="blk-char-select" data-char-idx="' + ci + '">' + esc(ch.label || ch.character_id) + "</button>" +
                     (route ? '<span class="routed-badge" title="' + esc(t("blocking.chars.routed_view", "4-View Route")) + '">' + esc(route) + "</span>" : "") +
                   "</div>" +
-                  '<button class="btn btn-xs btn-danger" data-act="blk-char-remove" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '">×</button>' +
+                  '<button class="btn btn-xs btn-danger" data-act="blk-char-remove"' + sidAttr + ' data-char-idx="' + ci + '">×</button>' +
                 "</div>" +
                 '<div class="compact-grid-2">' +
                   '<div><label class="field-label">' + esc(t("blocking.chars.start_pose", "Start Pose")) + "</label>" +
-                    '<select data-change="blk-char-field" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-field="start_pose">' +
+                    '<select data-change="blk-char-field"' + sidAttr + ' data-char-idx="' + ci + '" data-field="start_pose">' +
                       presets.map((pr) => '<option value="' + esc(pr.id) + '"' + (ch.start_pose === pr.id ? " selected" : "") + ">" + esc(poseLabel(pr.id)) + "</option>").join("") +
                     "</select></div>" +
                   '<div><label class="field-label">' + esc(t("blocking.chars.end_pose", "End Pose")) + "</label>" +
-                    '<select data-change="blk-char-field" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-field="end_pose">' +
+                    '<select data-change="blk-char-field"' + sidAttr + ' data-char-idx="' + ci + '" data-field="end_pose">' +
                       presets.map((pr) => '<option value="' + esc(pr.id) + '"' + (ch.end_pose === pr.id ? " selected" : "") + ">" + esc(poseLabel(pr.id)) + "</option>").join("") +
                     "</select></div>" +
                 "</div>" +
                 '<div class="stage-coords-bar">' +
-                  '<div><label class="field-label">' + (isEnd ? "End X" : "Start X") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[0])) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="0" /></div>' +
-                  '<div><label class="field-label">' + (isEnd ? "End Y" : "Start Y") + '</label><input type="number" step="0.05" value="' + esc(fmtNum(pos[1])) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="1" /></div>' +
-                  '<div><label class="field-label">' + (isEnd ? "End Z" : "Start Z") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[2])) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="2" /></div>' +
-                  '<div><label class="field-label">' + esc(t("blocking.chars.yaw", "Yaw")) + '°</label><input type="number" step="15" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End X" : "Start X") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[0])) + '" data-change="blk-char-coord"' + sidAttr + ' data-char-idx="' + ci + '" data-axis="0" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End Y" : "Start Y") + '</label><input type="number" step="0.05" value="' + esc(fmtNum(pos[1])) + '" data-change="blk-char-coord"' + sidAttr + ' data-char-idx="' + ci + '" data-axis="1" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End Z" : "Start Z") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[2])) + '" data-change="blk-char-coord"' + sidAttr + ' data-char-idx="' + ci + '" data-axis="2" /></div>' +
+                  '<div><label class="field-label">' + esc(t("blocking.chars.yaw", "Yaw")) + '°</label><input type="number" step="15" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw"' + sidAttr + ' data-char-idx="' + ci + '" /></div>' +
                 "</div>" +
-                '<input type="range" min="-180" max="180" step="5" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" />' +
+                '<input type="range" min="-180" max="180" step="5" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw"' + sidAttr + ' data-char-idx="' + ci + '" />' +
                 (ch.start_pose === "custom" || ch.end_pose === "custom"
-                  ? '<input type="text" value="' + esc(ch.custom_pose_note || "") + '" placeholder="Custom pose note..." data-blur="blk-char-note" data-orig="' + esc(ch.custom_pose_note || "") + '" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" />'
+                  ? '<input type="text" value="' + esc(ch.custom_pose_note || "") + '" placeholder="Custom pose note..." data-blur="blk-char-note" data-orig="' + esc(ch.custom_pose_note || "") + '"' + sidAttr + ' data-char-idx="' + ci + '" />'
                   : "") +
               "</div>";
             }).join("")) +
@@ -227,7 +230,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       '<section class="card" style="display:flex;flex-direction:column;gap:9px">' +
         '<div class="row-between">' +
           '<h3 class="section-title">' + esc(t("blocking.camera.title", "Camera & Lighting Rig")) + "</h3>" +
-          '<button class="btn btn-xs btn-primary" data-act="blk-save-cam-light" data-shot-idx="' + selIdx + '">' + esc(t("blocking.camera.save", "Save Blocking")) + "</button>" +
+          '<button class="btn btn-xs btn-primary" data-act="blk-save-cam-light"' + sidAttr + '>' + esc(t("blocking.camera.save", "Save Blocking")) + "</button>" +
         "</div>" +
         '<div class="compact-grid-3">' +
           '<div><label class="field-label">' + esc(t("blocking.camera.focal", "Focal (mm)")) + '</label><input id="blk-cam-focal" type="number" min="12" max="200" step="1" value="' + esc(fmtNum(cam.focal_mm || 35)) + '" /></div>' +
@@ -239,7 +242,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Y" : "Cam Y") + '</label><input id="blk-cam-y" type="number" step="0.1" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[1])) + '" /></div>' +
           '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Z" : "Cam Z") + '</label><input id="blk-cam-z" type="number" step="0.2" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[2])) + '" /></div>' +
         "</div>" +
-        '<label class="inline-check"><input id="blk-rainbow-arc" type="checkbox" ' + (light.rainbow_arc ? "checked" : "") + ' data-change="blk-toggle-rainbow" data-shot-idx="' + selIdx + '" />' +
+        '<label class="inline-check"><input id="blk-rainbow-arc" type="checkbox" ' + (light.rainbow_arc ? "checked" : "") + ' data-change="blk-toggle-rainbow"' + sidAttr + ' />' +
           esc(t("blocking.camera.rainbow", "42° Anti-Solar Rainbow Arc")) + "</label>" +
       "</section>";
 
@@ -287,9 +290,9 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           '<button class="btn btn-sm" data-act="blk-save-blender-bin">' + esc(t("blocking.blender.save_path", "Save Path")) + "</button>" +
         "</div>" +
         '<div class="row">' +
-          '<button class="btn btn-sm btn-primary" data-act="blk-blender-render" data-shot-idx="' + selIdx + '" ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.blender.render", "Build .blend & Render Passes")) + "</button>" +
-          '<button class="btn btn-sm" data-act="blk-blender-open" data-shot-idx="' + selIdx + '" ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.blender.open", "Open in Blender")) + "</button>" +
-          '<button class="btn btn-sm" data-act="blk-blender-reimport" data-shot-idx="' + selIdx + '" ' + (d.is_demo || !passes.blend_file ? "disabled" : "") + ">" + esc(t("blocking.blender.reimport", "Re-import Passes")) + "</button>" +
+          '<button class="btn btn-sm btn-primary" data-act="blk-blender-render"' + sidAttr + ' ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.blender.render", "Build .blend & Render Passes")) + "</button>" +
+          '<button class="btn btn-sm" data-act="blk-blender-open"' + sidAttr + ' ' + (d.is_demo ? "disabled" : "") + ">" + esc(t("blocking.blender.open", "Open in Blender")) + "</button>" +
+          '<button class="btn btn-sm" data-act="blk-blender-reimport"' + sidAttr + ' ' + (d.is_demo || !passes.blend_file ? "disabled" : "") + ">" + esc(t("blocking.blender.reimport", "Re-import Passes")) + "</button>" +
         "</div>" +
         (passTiles.length > 0 && !d.is_demo
           ? '<div class="blender-gallery">' +
@@ -328,7 +331,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           const shMode = (sh.blocking && sh.blocking.mode) || "none";
           const shEval = evalForShot(d, sh, i);
           const pass = shEval.all_passed !== false;
-          return '<div class="blocking-strip-card' + (i === selIdx ? " selected" : "") + '" data-act="shot-select" data-shot-idx="' + i + '">' +
+          return '<div class="blocking-strip-card' + (i === selIdx ? " selected" : "") + '" data-act="shot-select" data-shot-id="' + esc(sh.id) + '" data-shot-idx="' + i + '">' +
             '<div class="row-between">' +
               '<span class="mono section-sub">ACT ' + (i + 1) + "</span>" +
               '<span class="gate-dot ' + (pass ? "pass" : "warn") + '" title="' + (pass ? "PASS" : "WARN") + '"></span>' +
@@ -347,7 +350,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           '<strong style="font-size:14px">#' + (selIdx + 1) + " " + esc(shot.title || shot.id) + "</strong>" +
           '<div class="segmented" role="group" aria-label="' + esc(t("blocking.mode_label", "Escalation Stage")) + '">' +
             MODES.map((m) =>
-              '<button class="seg-btn mode-' + m.id + (mode === m.id ? " active" : "") + '" data-act="blk-set-mode" data-shot-idx="' + selIdx + '" data-mode="' + m.id + '">' +
+              '<button class="seg-btn mode-' + m.id + (mode === m.id ? " active" : "") + '" data-act="blk-set-mode" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-mode="' + m.id + '">' +
                 esc(t(m.key, m.fb)) +
               "</button>"
             ).join("") +
@@ -358,17 +361,17 @@ pub const JS_BLOCKING: &str = r#####"(function () {
 
     let modeTopSection = "";
     if (mode === "animatic_2d") {
-      modeTopSection = render2dPanel(d, selIdx, blk);
+      modeTopSection = render2dPanel(d, selIdx, shot.id, blk);
     } else if (mode === "none") {
       modeTopSection =
         '<div class="card-subtle row-between">' +
           '<div><strong>' + esc(t("blocking.mode.none", "None")) + '</strong> <span class="section-sub">' + esc(t("blocking.none_hint", "")) + "</span></div>" +
           '<div class="row">' +
             '<button class="btn btn-xs" data-act="blk-toggle-2d-quick">' + esc(t("blocking.quick_start_2d", "Quick-Start 2D Animatic")) + "</button>" +
-            '<button class="btn btn-xs btn-primary" data-act="blk-set-mode" data-shot-idx="' + selIdx + '" data-mode="stage_3d">' + esc(t("blocking.mode.stage_3d", "3D Stage")) + "</button>" +
+            '<button class="btn btn-xs btn-primary" data-act="blk-set-mode" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-mode="stage_3d">' + esc(t("blocking.mode.stage_3d", "3D Stage")) + "</button>" +
           "</div>" +
         "</div>" +
-        (bState.show2dPanel ? render2dPanel(d, selIdx, blk) : "");
+        (bState.show2dPanel ? render2dPanel(d, selIdx, shot.id, blk) : "");
     }
 
     const stageCard =
@@ -402,8 +405,8 @@ pub const JS_BLOCKING: &str = r#####"(function () {
 
     const stageWorkspace =
       '<div class="blocking-workspace">' +
-        '<div class="stage-col">' + stageCard + renderSetEditor(proj, selIdx, blk) + "</div>" +
-        renderInspector(d, proj, selIdx, blk, ev) +
+        '<div class="stage-col">' + stageCard + renderSetEditor(proj, selIdx, shot.id, blk) + "</div>" +
+        renderInspector(d, proj, selIdx, shot.id, blk, ev) +
       "</div>";
 
     return '<div class="blocking-shell">' + stripHtml + topBar + modeTopSection + stageWorkspace + "</div>";
@@ -422,13 +425,14 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     const ch = proj.chapter || {};
     const aspect = (ch.width || 1280) / Math.max(1, ch.height || 720);
 
+    const shotId = shot.id;
     if (V.BlockingStage && V.BlockingStage.mountStage) {
       V.BlockingStage.mountStage({
         blocking: blk,
         setObj: setObj,
         aspect: aspect,
         onCommit: async (updatedBlk) => {
-          await apiPost("/api/blocking/shot/update", shotPayload(selIdx, { blocking: updatedBlk }), { silent: true });
+          await apiPost("/api/blocking/shot/update", shotPayload(shotId, { blocking: updatedBlk }), { silent: true });
         },
         onSelectChar: (idx) => {
           S.blocking.selectedCharIdx = idx;
@@ -442,19 +446,19 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     }
   }
 
-  async function saveShotBlocking(shotIdx, mutator, silent) {
+  async function saveShotBlocking(shotId, mutator, silent) {
     const proj = S.data && S.data.project;
-    const shot = orderedShots()[shotIdx];
+    const shot = shotById(shotId);
     if (!proj || !shot) return null;
     const blk = getShotBlocking(proj, shot);
     mutator(blk, proj, shot);
-    return apiPost("/api/blocking/shot/update", shotPayload(shotIdx, { blocking: blk }), { silent: Boolean(silent) });
+    return apiPost("/api/blocking/shot/update", shotPayload(shotId, { blocking: blk }), { silent: Boolean(silent) });
   }
 
   async function handleBlockingAction(act, el) {
-    const selIdx = parseInt(el.dataset.shotIdx || String(S.selectedShotIdx), 10) || 0;
+    const shotId = el.dataset.shotId || S.selectedShotId || "";
     if (act === "blk-set-mode") {
-      await apiPost("/api/blocking/mode", shotPayload(selIdx, { mode: el.dataset.mode || "none" }));
+      await apiPost("/api/blocking/mode", shotPayload(shotId, { mode: el.dataset.mode || "none" }));
       return true;
     }
     if (act === "blk-toggle-2d-quick") {
@@ -480,20 +484,20 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         kind: "png",
         mode: "file",
         title: t("blocking.animatic.add_kf", "+ Add Keyframe"),
-        onSelect: async (p) => { await apiPost("/api/blocking/2d/add-keyframe", shotPayload(selIdx, { src_path: p })); }
+        onSelect: async (p) => { await apiPost("/api/blocking/2d/add-keyframe", shotPayload(shotId, { src_path: p })); }
       });
       return true;
     }
     if (act === "blk-2d-rm-kf") {
-      await apiPost("/api/blocking/2d/remove-keyframe", shotPayload(selIdx, {
+      await apiPost("/api/blocking/2d/remove-keyframe", shotPayload(shotId, {
         index: parseInt(el.dataset.kfIdx || "0", 10)
       }));
       return true;
     }
     if (act === "blk-2d-render") {
-      const shot = orderedShots()[selIdx];
+      const shot = shotById(shotId);
       const pz = Boolean(shot && shot.blocking && shot.blocking.animatic_2d && shot.blocking.animatic_2d.motion_pan_zoom);
-      await apiPost("/api/blocking/2d/render", shotPayload(selIdx, { motion_pan_zoom: pz }));
+      await apiPost("/api/blocking/2d/render", shotPayload(shotId, { motion_pan_zoom: pz }));
       return true;
     }
     if (act === "blk-2d-import-clip") {
@@ -501,7 +505,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         kind: "mp4",
         mode: "file",
         title: t("blocking.animatic.import_clip", "Import 2D Clip (V2V)"),
-        onSelect: async (p) => { await apiPost("/api/blocking/2d/import-clip", shotPayload(selIdx, { src_path: p })); }
+        onSelect: async (p) => { await apiPost("/api/blocking/2d/import-clip", shotPayload(shotId, { src_path: p })); }
       });
       return true;
     }
@@ -520,7 +524,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       });
       if (res) {
         S.blocking.showNewSet = false;
-        await saveShotBlocking(selIdx, (b) => { b.set_id = rawId; }, true);
+        await saveShotBlocking(shotId, (b) => { b.set_id = rawId; }, true);
       }
       return true;
     }
@@ -585,7 +589,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     if (act === "blk-char-add") {
       const sel = document.getElementById("blk-add-char-sel");
       const val = (sel && sel.value) || "__custom__";
-      await saveShotBlocking(selIdx, (b, proj) => {
+      await saveShotBlocking(shotId, (b, proj) => {
         const sh = (proj.sheets || []).find((s) => s.id === val);
         const setObj = (proj.sets || []).find((s) => s.id === b.set_id);
         const gy = setObj ? (Number(setObj.ground_y) || 0) : 0;
@@ -610,7 +614,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     }
     if (act === "blk-char-remove") {
       const ci = parseInt(el.dataset.charIdx || "0", 10);
-      await saveShotBlocking(selIdx, (b) => {
+      await saveShotBlocking(shotId, (b) => {
         b.characters.splice(ci, 1);
         S.blocking.selectedCharIdx = Math.max(0, Math.min(S.blocking.selectedCharIdx, b.characters.length - 1));
       }, false);
@@ -619,7 +623,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     if (act === "blk-save-cam-light") {
       const gf = (id, fb) => { const n = document.getElementById(id); const v = n ? parseFloat(n.value) : NaN; return isFinite(v) ? v : fb; };
       const rb = document.getElementById("blk-rainbow-arc");
-      await saveShotBlocking(selIdx, (b) => {
+      await saveShotBlocking(shotId, (b) => {
         b.camera.focal_mm = Math.max(10, Math.min(250, gf("blk-cam-focal", 35)));
         const nextPos = [gf("blk-cam-x", 0), gf("blk-cam-y", 1.6), gf("blk-cam-z", 5)];
         if (S.blocking.editPhase === "end") {
@@ -649,18 +653,9 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       await apiPost("/api/blocking/set-blender-bin", { path: val || null });
       return true;
     }
-    if (act === "blk-blender-render") {
-      await apiPost("/api/blocking/blender/render", shotPayload(selIdx));
-      return true;
-    }
-    if (act === "blk-blender-open") {
-      await apiPost("/api/blocking/blender/open", shotPayload(selIdx));
-      return true;
-    }
-    if (act === "blk-blender-reimport") {
-      await apiPost("/api/blocking/blender/reimport", shotPayload(selIdx));
-      return true;
-    }
+    if (act === "blk-blender-render") { await apiPost("/api/blocking/blender/render", shotPayload(shotId)); return true; }
+    if (act === "blk-blender-open") { await apiPost("/api/blocking/blender/open", shotPayload(shotId)); return true; }
+    if (act === "blk-blender-reimport") { await apiPost("/api/blocking/blender/reimport", shotPayload(shotId)); return true; }
     if (act === "blk-open-lightbox") {
       S.modal = { type: "lightbox", title: el.dataset.title || "Pass Preview", url: el.dataset.url || "" };
       render();
@@ -670,24 +665,24 @@ pub const JS_BLOCKING: &str = r#####"(function () {
   }
 
   async function handleBlockingChange(act, el) {
-    const selIdx = parseInt(el.dataset.shotIdx || String(S.selectedShotIdx), 10) || 0;
+    const shotId = el.dataset.shotId || S.selectedShotId || "";
     if (act === "blk-set-select") {
-      await saveShotBlocking(selIdx, (b) => { b.set_id = el.value || null; }, false);
+      await saveShotBlocking(shotId, (b) => { b.set_id = el.value || null; }, false);
       S.blocking.selectedElId = null;
       return true;
     }
     if (act === "blk-2d-panzoom") {
-      await saveShotBlocking(selIdx, (b) => { b.animatic_2d.motion_pan_zoom = Boolean(el.checked); }, true);
+      await saveShotBlocking(shotId, (b) => { b.animatic_2d.motion_pan_zoom = Boolean(el.checked); }, true);
       return true;
     }
     if (act === "blk-toggle-rainbow") {
-      await saveShotBlocking(selIdx, (b) => { b.lighting.rainbow_arc = Boolean(el.checked); }, true);
+      await saveShotBlocking(shotId, (b) => { b.lighting.rainbow_arc = Boolean(el.checked); }, true);
       return true;
     }
     if (act === "blk-char-field") {
       const ci = parseInt(el.dataset.charIdx || "0", 10);
       const field = el.dataset.field;
-      await saveShotBlocking(selIdx, (b) => { if (b.characters[ci]) b.characters[ci][field] = el.value; }, true);
+      await saveShotBlocking(shotId, (b) => { if (b.characters[ci]) b.characters[ci][field] = el.value; }, true);
       return true;
     }
     if (act === "blk-char-coord") {
@@ -695,7 +690,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       const axis = parseInt(el.dataset.axis || "0", 10);
       const val = parseFloat(el.value);
       if (!isFinite(val)) return true;
-      await saveShotBlocking(selIdx, (b) => {
+      await saveShotBlocking(shotId, (b) => {
         const ch = b.characters[ci];
         if (!ch) return;
         if (S.blocking.editPhase === "end") ch.end_pos[axis] = val;
@@ -707,7 +702,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       const ci = parseInt(el.dataset.charIdx || "0", 10);
       const val = parseFloat(el.value);
       if (!isFinite(val)) return true;
-      await saveShotBlocking(selIdx, (b) => {
+      await saveShotBlocking(shotId, (b) => {
         const ch = b.characters[ci];
         if (!ch) return;
         if (S.blocking.editPhase === "end") ch.end_yaw_deg = val;
@@ -721,9 +716,9 @@ pub const JS_BLOCKING: &str = r#####"(function () {
   async function handleBlockingBlur(act, el) {
     if (el.value === (el.dataset.orig || "")) return true;
     if (act === "blk-char-note") {
-      const selIdx = parseInt(el.dataset.shotIdx || String(S.selectedShotIdx), 10) || 0;
+      const shotId = el.dataset.shotId || S.selectedShotId || "";
       const ci = parseInt(el.dataset.charIdx || "0", 10);
-      await saveShotBlocking(selIdx, (b) => { if (b.characters[ci]) b.characters[ci].custom_pose_note = el.value; }, true);
+      await saveShotBlocking(shotId, (b) => { if (b.characters[ci]) b.characters[ci].custom_pose_note = el.value; }, true);
       return true;
     }
     return false;

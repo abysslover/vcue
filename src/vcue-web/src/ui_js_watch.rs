@@ -634,8 +634,7 @@ pub const JS_WATCH: &str = r#####"(function () {
           W.shotIdx = idx >= 0 ? idx : Math.max(0, Math.min(W.shotIdx, Math.max(0, wShots.length - 1)));
           if (wShots[W.shotIdx]) {
             W.localFrame = Math.min(Math.max(0, (wShots[W.shotIdx].duration_frames || 1) - 1), prevLocal);
-            S.selectedShotIdx = W.shotIdx;
-            S.selectedShotId = wShots[W.shotIdx].id;
+            if (S.activeTab === "watch") { S.selectedShotIdx = W.shotIdx; S.selectedShotId = wShots[W.shotIdx].id; }
           }
         }
         if (S.activeTab === "watch" && !S.showStart) {
@@ -645,6 +644,9 @@ pub const JS_WATCH: &str = r#####"(function () {
           updateLiveUI(false);
           V.renderHeader && V.renderHeader();
           toast(tf("v0.reloaded_external", { shot: prevShotId || "-" }, "Updated from disk"), "ok");
+        } else if (!S.showStart) {
+          if (V.isRenderDeferred && V.isRenderDeferred()) { S.pendingRender = true; V.renderHeader && V.renderHeader(); }
+          else V.render();
         }
       }
       if (remChanged || projChanged) await refreshRemarksOnly();

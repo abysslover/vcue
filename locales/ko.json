@@ -668,5 +668,6 @@
   "header.redo": "다시 실행",
   "common.play": "재생",
   "common.pause": "일시정지",
-  "common.save": "저장"
+  "common.save": "저장",
+  "status.target_removed_external": "외부 변경으로 대상이 삭제되어 동작을 취소했습니다"
 }

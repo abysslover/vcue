@@ -32,13 +32,13 @@ fn lock_state(state: &Arc<Mutex<WebStudioState>>) -> std::sync::MutexGuard<'_, W
 }
 
 fn resolve_shot_id_from_body(st: &WebStudioState, body: &Value) -> Result<String, String> {
-    if let Some(sid) = body
-        .get("shot_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if st.project.shot(sid).is_none() {
+    if let Some(raw) = body.get("shot_id").filter(|v| !v.is_null()) {
+        let sid = raw
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid or empty 'shot_id'".to_string())?;
+        if !st.project.chapter.shot_ids.iter().any(|id| id == sid) {
             return Err(format!("unknown shot_id '{sid}'"));
         }
         return Ok(sid.to_string());

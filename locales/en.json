@@ -668,5 +668,6 @@
   "header.redo": "Redo",
   "common.play": "Play",
   "common.pause": "Pause",
-  "common.save": "Save"
+  "common.save": "Save",
+  "status.target_removed_external": "Cancelled: target was removed by an external update"
 }

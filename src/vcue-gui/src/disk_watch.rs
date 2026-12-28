@@ -18,10 +18,27 @@ use vcue_core::{
     load_remarks, load_v4_workspace_recovering_history, save_v4_workspace_pair_merging_disk,
     workspace_project_sha256, ReviewLoopMode,
 };
-use vcue_gui_primitives::controls::TextInputTarget;
+use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{
     audit_project_tiers_with_history, PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
 };
+
+/// Stable entity IDs captured immediately before `Action::BlurTextInput` commits and 3-way merges
+/// external disk changes, so a pending click `Action` can be safely remapped to its intended
+/// target (or cancelled if the target was deleted externally).
+#[derive(Clone, Debug)]
+pub struct PreBlurActionSnapshot {
+    pub shot_ids: Vec<String>,
+    pub line_ids: Vec<String>,
+    pub sheet_ids: Vec<String>,
+    pub bgm_candidate_ids: Vec<String>,
+    pub compare_take_ids: Vec<String>,
+    pub first_frame_ids: Vec<String>,
+    pub blocking_char_ids: Vec<String>,
+    pub remark_ids: Vec<String>,
+    pub selected_shot_id: Option<String>,
+    pub selected_sheet_id: Option<String>,
+}
 
 const DISK_WATCH_POLL_INTERVAL: Duration = Duration::from_millis(1000);
 
@@ -77,6 +94,259 @@ impl WorkbenchState {
         self.selected_sheet = preferred_sheet_id
             .and_then(|sid| self.project.sheets.iter().position(|s| s.id == sid))
             .unwrap_or_else(|| self.selected_sheet.min(max_sheet));
+    }
+
+    /// Capture stable entity IDs immediately before `Action::BlurTextInput` triggers a 3-way merge.
+    pub fn capture_pre_blur_snapshot(&self) -> PreBlurActionSnapshot {
+        let cur_shot = self.current_shot();
+        PreBlurActionSnapshot {
+            shot_ids: self.project.chapter.shot_ids.clone(),
+            line_ids: self.project.lines.iter().map(|l| l.id.clone()).collect(),
+            sheet_ids: self.project.sheets.iter().map(|s| s.id.clone()).collect(),
+            bgm_candidate_ids: self
+                .project
+                .chapter
+                .bgm_candidates
+                .iter()
+                .map(|c| c.id.clone())
+                .collect(),
+            compare_take_ids: self.compare_take_ids(),
+            first_frame_ids: cur_shot
+                .map(|s| s.first_frames.iter().map(|f| f.id.clone()).collect())
+                .unwrap_or_default(),
+            blocking_char_ids: cur_shot
+                .and_then(|s| s.blocking.as_ref())
+                .map(|b| b.characters.iter().map(|c| c.character_id.clone()).collect())
+                .unwrap_or_default(),
+            remark_ids: self.remarks.items.iter().map(|r| r.id.clone()).collect(),
+            selected_shot_id: cur_shot.map(|s| s.id.clone()),
+            selected_sheet_id: self
+                .project
+                .sheets
+                .get(self.selected_sheet)
+                .map(|s| s.id.clone()),
+        }
+    }
+
+    /// Remap any index-based `Action` captured before `Action::BlurTextInput` onto the latest
+    /// post-merge entity indices using stable IDs. Returns `None` if the target entity was
+    /// removed externally during the merge so the caller cancels safely without mutating neighbors.
+    pub fn remap_action_after_blur(
+        &self,
+        action: Action,
+        snap: &PreBlurActionSnapshot,
+    ) -> Option<Action> {
+        let remap_shot = |idx: usize| -> Option<usize> {
+            let sid = snap.shot_ids.get(idx)?;
+            self.project.chapter.shot_ids.iter().position(|id| id == sid)
+        };
+        let remap_line = |idx: usize| -> Option<usize> {
+            let lid = snap.line_ids.get(idx)?;
+            self.project.lines.iter().position(|l| &l.id == lid)
+        };
+        let remap_sheet = |idx: usize| -> Option<usize> {
+            let sid = snap.sheet_ids.get(idx)?;
+            self.project.sheets.iter().position(|s| &s.id == sid)
+        };
+        let remap_bgm = |idx: usize| -> Option<usize> {
+            let cid = snap.bgm_candidate_ids.get(idx)?;
+            self.project
+                .chapter
+                .bgm_candidates
+                .iter()
+                .position(|c| &c.id == cid)
+        };
+        let remap_compare = |idx: usize| -> Option<usize> {
+            let tid = snap.compare_take_ids.get(idx)?;
+            self.compare_take_ids().iter().position(|id| id == tid)
+        };
+        let remap_first_frame = |idx: usize| -> Option<usize> {
+            let fid = snap.first_frame_ids.get(idx)?;
+            self.current_shot()?
+                .first_frames
+                .iter()
+                .position(|f| &f.id == fid)
+        };
+        let remap_blocking_char = |idx: usize| -> Option<usize> {
+            let cid = snap.blocking_char_ids.get(idx)?;
+            self.current_shot()?
+                .blocking
+                .as_ref()?
+                .characters
+                .iter()
+                .position(|c| &c.character_id == cid)
+        };
+        let remap_remark = |idx: usize| -> Option<usize> {
+            let rid = snap.remark_ids.get(idx)?;
+            self.remarks.items.iter().position(|r| &r.id == rid)
+        };
+        let selected_shot_ok = || match snap.selected_shot_id.as_deref() {
+            Some(sid) => self.project.chapter.shot_ids.iter().any(|id| id == sid),
+            None => true,
+        };
+        let selected_sheet_ok = || match snap.selected_sheet_id.as_deref() {
+            Some(sid) => self.project.sheets.iter().any(|s| s.id == sid),
+            None => true,
+        };
+
+        match action {
+            Action::SelectShot(i) => Some(Action::SelectShot(remap_shot(i)?)),
+            Action::SelectSegment(i) => Some(Action::SelectSegment(remap_shot(i)?)),
+            Action::JumpToScriptShot(i) => Some(Action::JumpToScriptShot(remap_shot(i)?)),
+            Action::DeleteShot(i) => Some(Action::DeleteShot(remap_shot(i)?)),
+            Action::MoveShotUp(i) => Some(Action::MoveShotUp(remap_shot(i)?)),
+            Action::MoveShotDown(i) => Some(Action::MoveShotDown(remap_shot(i)?)),
+            Action::SetShotTier(i, code) => Some(Action::SetShotTier(remap_shot(i)?, code)),
+            Action::CycleShotTier(i) => Some(Action::CycleShotTier(remap_shot(i)?)),
+
+            Action::SelectLine(i) => Some(Action::SelectLine(remap_line(i)?)),
+            Action::DeleteLine(i) => Some(Action::DeleteLine(remap_line(i)?)),
+            Action::ToggleLineShotAssignment(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::ToggleLineShotAssignment(remap_line(i)?))
+            }
+            Action::NudgeShotLineOffset(i, d) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::NudgeShotLineOffset(remap_line(i)?, d))
+            }
+            Action::GenerateVoiceMock(i) => Some(Action::GenerateVoiceMock(remap_line(i)?)),
+
+            Action::SelectSheet(i) => Some(Action::SelectSheet(remap_sheet(i)?)),
+            Action::SelectCharacter(i) => Some(Action::SelectCharacter(remap_sheet(i)?)),
+            Action::OpenSheetLightbox(si, ai) => {
+                Some(Action::OpenSheetLightbox(remap_sheet(si)?, ai))
+            }
+            Action::GenerateSheetMock(i) => Some(Action::GenerateSheetMock(remap_sheet(i)?)),
+            Action::ToggleSheetLock | Action::EditSheetFork => {
+                selected_sheet_ok().then_some(action)
+            }
+
+            Action::SelectCompareTake(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::SelectCompareTake(remap_compare(i)?))
+            }
+            Action::SelectFirstFrame(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::SelectFirstFrame(remap_first_frame(i)?))
+            }
+            Action::ApproveFirstFrame(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::ApproveFirstFrame(remap_first_frame(i)?))
+            }
+            Action::SelectMainBgmCandidate(i) => {
+                Some(Action::SelectMainBgmCandidate(remap_bgm(i)?))
+            }
+            Action::TogglePlayBgmCandidate(i) => {
+                Some(Action::TogglePlayBgmCandidate(remap_bgm(i)?))
+            }
+            Action::SeekBgmCandidate(i, r) => Some(Action::SeekBgmCandidate(remap_bgm(i)?, r)),
+
+            Action::SelectBlockingChar(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::SelectBlockingChar(remap_blocking_char(i)?))
+            }
+            Action::SelectStageHandle(0, i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::SelectStageHandle(0, remap_blocking_char(i)?))
+            }
+            Action::MoveBlockingCharTo(i, x, z) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::MoveBlockingCharTo(remap_blocking_char(i)?, x, z))
+            }
+            Action::NudgeBlockingCharYaw(i, d) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::NudgeBlockingCharYaw(remap_blocking_char(i)?, d))
+            }
+            Action::CycleBlockingCharPose(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::CycleBlockingCharPose(remap_blocking_char(i)?))
+            }
+            Action::RemoveBlockingChar(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::RemoveBlockingChar(remap_blocking_char(i)?))
+            }
+            Action::RemoveBlockingKeyframe(i) => {
+                selected_shot_ok().then_some(Action::RemoveBlockingKeyframe(i))
+            }
+
+            Action::AdjustShotDuration(_)
+            | Action::ApproveSelectedTake
+            | Action::GenerateShotVideoMock
+            | Action::PromoteShotVideo
+            | Action::GenerateKeyframeMock
+            | Action::ToggleNoFirstFrame
+            | Action::AdoptCandidate
+            | Action::GenerateRepairCandidateMock
+            | Action::SetBlockingMode(_)
+            | Action::AssignBlockingSet(_)
+            | Action::AddBlockingChar
+            | Action::NudgeBlockingFocal(_)
+            | Action::ToggleBlockingRainbow
+            | Action::ToggleBlockingPanZoom
+            | Action::RenderBlockingAnimatic2D
+            | Action::RenderBlenderPasses
+            | Action::OpenInBlender
+            | Action::ReimportBlenderPasses => selected_shot_ok().then_some(action),
+
+            Action::WatchRemarkRange(i) => Some(Action::WatchRemarkRange(remap_remark(i)?)),
+            Action::ToggleRemarkDetail(i) => Some(Action::ToggleRemarkDetail(remap_remark(i)?)),
+            Action::ResolveRemark(i) => Some(Action::ResolveRemark(remap_remark(i)?)),
+            Action::CarryForwardRemark(i) => Some(Action::CarryForwardRemark(remap_remark(i)?)),
+
+            other => Some(other),
+        }
+    }
+
+    /// Resolve a pointer-click `Action` when a text input may be focused: captures pre-blur IDs,
+    /// commits/merges via `Action::BlurTextInput`, and remaps the action onto post-merge indices.
+    /// Returns `None` (with a localized status message) if the target was deleted externally.
+    pub fn resolve_click_with_blur(&mut self, action: Action) -> Option<Action> {
+        if !matches!(action, Action::FocusTextInput(_)) && self.focused_text_input.is_some() {
+            let snap = self.capture_pre_blur_snapshot();
+            self.apply_action(Action::BlurTextInput);
+            match self.remap_action_after_blur(action, &snap) {
+                Some(remapped) => Some(remapped),
+                None => {
+                    self.status_line = self
+                        .i18n
+                        .t("status.target_removed_external")
+                        .to_string();
+                    None
+                }
+            }
+        } else {
+            Some(action)
+        }
+    }
+
+    /// Shared click-dispatch entrypoint used by both the native window host and integration tests.
+    pub fn dispatch_click_with_blur_remap(&mut self, action: Action) -> bool {
+        let Some(resolved) = self.resolve_click_with_blur(action) else {
+            return false;
+        };
+        self.apply_action(resolved)
     }
 
     /// Persist `vcue_project.json` + `vcue_history.json` under the workspace mutation lock,

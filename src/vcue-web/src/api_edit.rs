@@ -56,22 +56,19 @@ pub(crate) fn req_usize(body: &Value, key: &str) -> Result<usize, String> {
 }
 
 /// Resolve a shot by explicit `shot_id` first (immune to concurrent shot reordering/insert/delete),
-/// falling back to `shot_idx` for backward compatibility. Returns `(shot_idx, shot_id)`.
+/// falling back to `shot_idx` ONLY when `shot_id` is omitted or null. If `shot_id` is provided
+/// and missing from the project, strictly rejects without falling back to `shot_idx`.
 pub(crate) fn resolve_shot_from_body(
     st: &WebStudioState,
     body: &Value,
 ) -> Result<(usize, String), String> {
-    if let Some(sid) = body
-        .get("shot_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(raw) = body.get("shot_id").filter(|v| !v.is_null()) {
+        let sid = raw
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid or empty 'shot_id'".to_string())?;
         if let Some(idx) = st.project.chapter.shot_ids.iter().position(|id| id == sid) {
-            return Ok((idx, sid.to_string()));
-        }
-        if st.project.shot(sid).is_some() {
-            let idx = st.project.shots.iter().position(|s| s.id == sid).unwrap_or(0);
             return Ok((idx, sid.to_string()));
         }
         return Err(format!("unknown shot_id '{sid}'"));
@@ -87,18 +84,18 @@ pub(crate) fn resolve_shot_from_body(
     Ok((idx, sid))
 }
 
-/// Resolve a dialogue line by explicit `line_id` first, falling back to `line_idx`.
-/// Returns `(line_idx, line_id)`.
+/// Resolve a dialogue line by explicit `line_id` first, falling back to `line_idx` ONLY when
+/// `line_id` is omitted or null. Never falls back if a provided `line_id` does not exist.
 pub(crate) fn resolve_line_from_body(
     st: &WebStudioState,
     body: &Value,
 ) -> Result<(usize, String), String> {
-    if let Some(lid) = body
-        .get("line_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(raw) = body.get("line_id").filter(|v| !v.is_null()) {
+        let lid = raw
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid or empty 'line_id'".to_string())?;
         if let Some(idx) = st.project.lines.iter().position(|l| l.id == lid) {
             return Ok((idx, lid.to_string()));
         }
@@ -112,6 +109,33 @@ pub(crate) fn resolve_line_from_body(
         .map(|l| l.id.clone())
         .ok_or_else(|| format!("line_idx {idx} out of bounds"))?;
     Ok((idx, lid))
+}
+
+/// Resolve a character sheet by explicit `sheet_id` first, falling back to `sheet_idx` ONLY when
+/// `sheet_id` is omitted or null. Never falls back if a provided `sheet_id` does not exist.
+pub(crate) fn resolve_sheet_from_body(
+    st: &WebStudioState,
+    body: &Value,
+) -> Result<(usize, String), String> {
+    if let Some(raw) = body.get("sheet_id").filter(|v| !v.is_null()) {
+        let sid = raw
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid or empty 'sheet_id'".to_string())?;
+        if let Some(idx) = st.project.sheets.iter().position(|s| s.id == sid) {
+            return Ok((idx, sid.to_string()));
+        }
+        return Err(format!("unknown sheet_id '{sid}'"));
+    }
+    let idx = req_usize(body, "sheet_idx")?;
+    let sid = st
+        .project
+        .sheets
+        .get(idx)
+        .map(|s| s.id.clone())
+        .ok_or_else(|| format!("sheet_idx {idx} out of bounds"))?;
+    Ok((idx, sid))
 }
 
 pub(crate) fn sanitize_text(s: &str) -> String {
@@ -301,27 +325,36 @@ fn handle_shot_move(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Ht
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let to_idx = match req_usize(&body, "to_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let from_idx = if let Some(sid) = body
+    let from_idx = if let Some(raw) = body
         .get("from_shot_id")
         .or_else(|| body.get("shot_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|v| !v.is_null())
     {
+        let Some(sid) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return HttpResponse::bad_request("invalid or empty 'from_shot_id'");
+        };
         match st.project.chapter.shot_ids.iter().position(|id| id == sid) {
             Some(i) => i,
             None => return HttpResponse::bad_request(format!("unknown shot_id '{sid}'")),
         }
     } else {
         match req_usize(&body, "from_idx") {
+            Ok(i) => i,
+            Err(e) => return HttpResponse::bad_request(e),
+        }
+    };
+    let len = st.project.chapter.shot_ids.len();
+    if from_idx >= len {
+        return HttpResponse::bad_request(format!("from_idx {from_idx} out of bounds"));
+    }
+    let to_idx = if let Some(delta) = body.get("delta").and_then(Value::as_i64) {
+        (from_idx as isize + delta as isize).clamp(0, len.saturating_sub(1) as isize) as usize
+    } else {
+        match req_usize(&body, "to_idx") {
             Ok(i) => i,
             Err(e) => return HttpResponse::bad_request(e),
         }
@@ -401,19 +434,15 @@ fn handle_character_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let sheet_idx = match req_usize(&body, "sheet_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    if sheet_idx >= st.project.sheets.len() {
-        return HttpResponse::bad_request(format!("sheet_idx {sheet_idx} out of bounds"));
-    }
+    let (sheet_idx, sid) = match resolve_sheet_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let prev = st.project.clone();
-    let sid = st.project.sheets[sheet_idx].id.clone();
     let mut changed = false;
 
     if let Some(sh) = st.project.sheets.get_mut(sheet_idx) {
@@ -482,10 +511,6 @@ fn handle_character_import_view(
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let sheet_idx = match req_usize(&body, "sheet_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(angle) = body.get("angle").and_then(Value::as_str).map(str::trim) else {
         return HttpResponse::bad_request("missing required field 'angle'");
     };
@@ -511,6 +536,10 @@ fn handle_character_import_view(
     if st.is_demo {
         return HttpResponse::bad_request("cannot import files in demo mode");
     }
+    let (sheet_idx, _) = match resolve_sheet_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let Some(sheet) = st.project.sheets.get(sheet_idx).cloned() else {
         return HttpResponse::bad_request(format!("sheet_idx {sheet_idx} out of bounds"));
     };
@@ -563,14 +592,14 @@ fn handle_character_mock_sheet(
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let sheet_idx = match req_usize(&body, "sheet_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (sheet_idx, _) = match resolve_sheet_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let Some(sheet) = st.project.sheets.get(sheet_idx).cloned() else {
         return HttpResponse::bad_request(format!("sheet_idx {sheet_idx} out of bounds"));
     };

@@ -551,7 +551,10 @@ fn handle_repair_adopt(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         return HttpResponse::bad_request("no loaded project");
     }
     let expected_shot = if body.get("shot_id").is_some() || body.get("shot_idx").is_some() {
-        resolve_shot_from_body(&st, &body).ok().map(|(_, id)| id)
+        match resolve_shot_from_body(&st, &body) {
+            Ok((_, id)) => Some(id),
+            Err(e) => return HttpResponse::bad_request(e),
+        }
     } else {
         None
     };

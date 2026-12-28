@@ -52,6 +52,7 @@ pub mod window;
 mod workspace;
 
 pub use bg_worker::BgJobKind;
+pub use disk_watch::PreBlurActionSnapshot;
 pub use paint::render_to_buffer;
 pub use paint_welcome::format_recent_project_label;
 pub use state::{
