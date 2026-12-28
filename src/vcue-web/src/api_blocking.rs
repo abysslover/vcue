@@ -1,7 +1,7 @@
 //! REST API endpoints for progressive 2D/3D spatial blocking, shared sets, 2D animatics,
 //! and headless/GUI Blender 4.x/5.x bridge (`/api/blocking/*`).
 
-use crate::api_edit::{lock_state, req_usize};
+use crate::api_edit::{lock_state, req_usize, resolve_shot_from_body};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::state::{resolve_workspace_path, WebStudioState};
 use serde_json::{json, Value};
@@ -120,10 +120,6 @@ fn handle_set_mode(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Htt
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(mode_raw) = body.get("mode").and_then(Value::as_str) else {
         return HttpResponse::bad_request("missing required string field 'mode'");
     };
@@ -136,6 +132,10 @@ fn handle_set_mode(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Htt
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let shot_id = {
         let WebStudioState {
             ref mut project,
@@ -236,10 +236,6 @@ fn handle_shot_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(blk_val) = body.get("blocking") else {
         return HttpResponse::bad_request("missing required object field 'blocking'");
     };
@@ -252,6 +248,10 @@ fn handle_shot_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let shot_id = {
         let WebStudioState {
             ref mut project,
@@ -277,10 +277,6 @@ fn handle_2d_add_keyframe(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(src_str) = body
         .get("src_path")
         .and_then(Value::as_str)
@@ -297,6 +293,10 @@ fn handle_2d_add_keyframe(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
     if st.is_demo {
         return HttpResponse::bad_request("cannot import external keyframes in demo mode");
     }
+    let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     st.record_media_file_dir(src_str);
     let ws = st.workspace_dir.clone();
     let fref = {
@@ -327,10 +327,6 @@ fn handle_2d_remove_keyframe(
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let index = match req_usize(&body, "index") {
         Ok(i) => i,
         Err(e) => return HttpResponse::bad_request(e),
@@ -340,6 +336,10 @@ fn handle_2d_remove_keyframe(
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let removed = {
         let WebStudioState {
             ref mut project,
@@ -365,10 +365,6 @@ fn handle_2d_import_clip(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(src_str) = body
         .get("src_path")
         .and_then(Value::as_str)
@@ -386,6 +382,10 @@ fn handle_2d_import_clip(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
         if st.is_demo {
             return HttpResponse::bad_request("cannot import external 2D clips in demo mode");
         }
+        let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::bad_request(e),
+        };
         st.record_media_file_dir(src_str);
         let ws = st.workspace_dir.clone();
         let WebStudioState {
@@ -440,10 +440,6 @@ fn handle_2d_render(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Ht
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let motion_pan_zoom = body.get("motion_pan_zoom").and_then(Value::as_bool);
 
     let (ws, plan) = {
@@ -454,6 +450,10 @@ fn handle_2d_render(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Ht
         if st.is_demo {
             return HttpResponse::bad_request("cannot render 2D animatic files in demo mode");
         }
+        let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::bad_request(e),
+        };
         let ws = st.workspace_dir.clone();
         let WebStudioState {
             ref project,
@@ -513,10 +513,6 @@ fn handle_blender_render(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
 
     let (ws, cfg_bin, plan) = {
         let mut st = lock_state(state);
@@ -526,6 +522,10 @@ fn handle_blender_render(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
         if st.is_demo {
             return HttpResponse::bad_request("cannot run Blender headless render in demo mode");
         }
+        let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::bad_request(e),
+        };
         let ws = st.workspace_dir.clone();
         let cfg_bin = st.prefs.blender_bin.clone();
         let WebStudioState {
@@ -582,10 +582,6 @@ fn handle_blender_open(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
 
     let (ws, cfg_bin, existing_blend, build_plan) = {
         let mut st = lock_state(state);
@@ -597,16 +593,9 @@ fn handle_blender_open(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         }
         let ws = st.workspace_dir.clone();
         let cfg_bin = st.prefs.blender_bin.clone();
-        let shot_id = match st
-            .project
-            .chapter
-            .shot_ids
-            .get(shot_idx)
-            .or_else(|| st.project.shots.get(shot_idx).map(|s| &s.id))
-            .cloned()
-        {
-            Some(id) => id,
-            None => return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds")),
+        let (shot_idx, shot_id) = match resolve_shot_from_body(&st, &body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::bad_request(e),
         };
         let existing = st
             .project
@@ -690,10 +679,6 @@ fn handle_blender_reimport(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
 
     let (ws, cfg_bin, plan) = {
         let mut st = lock_state(state);
@@ -703,6 +688,10 @@ fn handle_blender_reimport(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
         if st.is_demo {
             return HttpResponse::bad_request("cannot reimport Blender passes in demo mode");
         }
+        let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::bad_request(e),
+        };
         let ws = st.workspace_dir.clone();
         let cfg_bin = st.prefs.blender_bin.clone();
         let WebStudioState {

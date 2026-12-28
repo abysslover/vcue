@@ -705,6 +705,9 @@ impl WorkbenchState {
         self.focused_text_input = None;
         self.ime_preedit = None;
         self.note_non_text_mutation();
+        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
+        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
+        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let label = if self.is_demo {
             let Some((lbl, prev)) = self.history.undo(self.project.clone()) else {
                 self.status_line = self.i18n.t("status.undo_empty").to_string();
@@ -720,14 +723,11 @@ impl WorkbenchState {
         };
         self.refresh_tier_summary();
         self.refresh_change_impact();
-        let max_shot = self.project.chapter.shot_ids.len().saturating_sub(1);
-        self.selected_shot = self.selected_shot.min(max_shot);
-        self.shot_scroll = self.shot_scroll.min(max_shot);
-        let max_line = self.project.lines.len().saturating_sub(1);
-        self.selected_line = self.selected_line.min(max_line);
-        self.line_scroll = self.line_scroll.min(max_line);
-        let max_sheet = self.project.sheets.len().saturating_sub(1);
-        self.selected_sheet = self.selected_sheet.min(max_sheet);
+        self.resync_selection_by_ids(
+            prev_shot_id.as_deref(),
+            prev_line_id.as_deref(),
+            prev_sheet_id.as_deref(),
+        );
         let cur_f = self.playhead_frame;
         self.sync_shot_context(Some(cur_f));
         self.refresh_selected_sheet_views();
@@ -747,6 +747,9 @@ impl WorkbenchState {
         self.focused_text_input = None;
         self.ime_preedit = None;
         self.note_non_text_mutation();
+        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
+        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
+        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let label = if self.is_demo {
             let Some((lbl, next)) = self.history.redo(self.project.clone()) else {
                 self.status_line = self.i18n.t("status.redo_empty").to_string();
@@ -762,14 +765,11 @@ impl WorkbenchState {
         };
         self.refresh_tier_summary();
         self.refresh_change_impact();
-        let max_shot = self.project.chapter.shot_ids.len().saturating_sub(1);
-        self.selected_shot = self.selected_shot.min(max_shot);
-        self.shot_scroll = self.shot_scroll.min(max_shot);
-        let max_line = self.project.lines.len().saturating_sub(1);
-        self.selected_line = self.selected_line.min(max_line);
-        self.line_scroll = self.line_scroll.min(max_line);
-        let max_sheet = self.project.sheets.len().saturating_sub(1);
-        self.selected_sheet = self.selected_sheet.min(max_sheet);
+        self.resync_selection_by_ids(
+            prev_shot_id.as_deref(),
+            prev_line_id.as_deref(),
+            prev_sheet_id.as_deref(),
+        );
         let cur_f = self.playhead_frame;
         self.sync_shot_context(Some(cur_f));
         self.refresh_selected_sheet_views();

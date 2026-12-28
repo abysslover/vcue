@@ -1,7 +1,8 @@
 //! 4-step frame-anchored repair REST handlers (`/api/repair/*`) and strict `FinalMaster` /
 //! `DraftPreview` chapter export handlers (`/api/export/*`).
 
-use crate::api_media_repair::{lock_state, req_str, req_u32, req_usize};
+use crate::api_edit::resolve_shot_from_body;
+use crate::api_media_repair::{lock_state, req_str, req_u32};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::state::{
     copy_into_subdir_if_external, resolve_workspace_path, seed_for_tag, synth_style,
@@ -45,10 +46,6 @@ fn handle_repair_anchors(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let defect_start = match req_u32(&body, "defect_start") {
         Ok(v) => v,
         Err(e) => return HttpResponse::bad_request(e),
@@ -62,8 +59,9 @@ fn handle_repair_anchors(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) 
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
     let Some(shot) = st.project.shot(&shot_id).cloned() else {
         return HttpResponse::bad_request(format!("unknown shot '{shot_id}'"));
@@ -171,10 +169,6 @@ fn handle_repair_splice(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let defect_start = match req_u32(&body, "defect_start") {
         Ok(v) => v,
         Err(e) => return HttpResponse::bad_request(e),
@@ -217,8 +211,9 @@ fn handle_repair_splice(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
     if !st.project_loaded || st.is_demo {
         return HttpResponse::bad_request("repair splice requires a loaded real workspace");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
     let Some(shot) = st.project.shot(&shot_id).cloned() else {
         return HttpResponse::bad_request(format!("unknown shot '{shot_id}'"));
@@ -555,15 +550,18 @@ fn handle_repair_adopt(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    if let Some(shot_idx) = body.get("shot_idx").and_then(Value::as_u64).map(|v| v as usize) {
-        if let Some(expected_shot) = st.project.chapter.shot_ids.get(shot_idx) {
-            if let Some(cand) = st.project.take(&take_id) {
-                if &cand.shot_id != expected_shot {
-                    return HttpResponse::bad_request(format!(
-                        "candidate take '{take_id}' belongs to shot '{}', not '{expected_shot}'",
-                        cand.shot_id
-                    ));
-                }
+    let expected_shot = if body.get("shot_id").is_some() || body.get("shot_idx").is_some() {
+        resolve_shot_from_body(&st, &body).ok().map(|(_, id)| id)
+    } else {
+        None
+    };
+    if let Some(expected_shot) = expected_shot {
+        if let Some(cand) = st.project.take(&take_id) {
+            if cand.shot_id != expected_shot {
+                return HttpResponse::bad_request(format!(
+                    "candidate take '{take_id}' belongs to shot '{}', not '{expected_shot}'",
+                    cand.shot_id
+                ));
             }
         }
     }

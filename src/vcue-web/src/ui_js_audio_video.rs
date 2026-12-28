@@ -3,7 +3,7 @@
 
 pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
   const V = window.VCUE;
-  const { S, esc, t, tf, baseName, fmtTimecode, mediaUrl, orderedShots, tierLabel, tierPillClass, toast, apiPost, openPicker, render } = V;
+  const { S, esc, t, tf, baseName, fmtTimecode, mediaUrl, orderedShots, shotPayload, linePayload, tierLabel, tierPillClass, toast, apiPost, openPicker, render } = V;
 
   function findLineAssignment(shots, lineId) {
     for (let si = 0; si < shots.length; si++) {
@@ -522,11 +522,11 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       return true;
     }
     if (act === "line-delete") {
-      await apiPost("/api/line/delete", { line_idx: parseInt(el.dataset.lineIdx || "0", 10) });
+      await apiPost("/api/line/delete", linePayload(parseInt(el.dataset.lineIdx || "0", 10)));
       return true;
     }
     if (act === "line-mock-voice") {
-      await apiPost("/api/line/mock-voice", { line_idx: parseInt(el.dataset.lineIdx || "0", 10) });
+      await apiPost("/api/line/mock-voice", linePayload(parseInt(el.dataset.lineIdx || "0", 10)));
       return true;
     }
     if (act === "line-import-wav") {
@@ -535,7 +535,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
         kind: "wav",
         mode: "file",
         title: t("picker.title.voice", "Import Voice WAV"),
-        onSelect: async (p) => { await apiPost("/api/line/import-wav", { line_idx: idx, src_path: p }); }
+        onSelect: async (p) => { await apiPost("/api/line/import-wav", linePayload(idx, { src_path: p })); }
       });
       return true;
     }
@@ -580,28 +580,27 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
         kind: "mp4",
         mode: "file",
         title: t("picker.title.video", "Import Shot Video (.mp4)"),
-        onSelect: async (p) => { await apiPost("/api/video/import", { shot_idx: idx, src_path: p }); }
+        onSelect: async (p) => { await apiPost("/api/video/import", shotPayload(idx, { src_path: p })); }
       });
       return true;
     }
     if (act === "video-mock-shot") {
-      await apiPost("/api/video/mock-shot", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10) });
+      await apiPost("/api/video/mock-shot", shotPayload(parseInt(el.dataset.shotIdx || "0", 10)));
       return true;
     }
     if (V.handleLiveGpuAction && (await V.handleLiveGpuAction(act, el))) {
       return true;
     }
     if (act === "video-approve") {
-      await apiPost("/api/video/approve", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10) });
+      await apiPost("/api/video/approve", shotPayload(parseInt(el.dataset.shotIdx || "0", 10)));
       return true;
     }
     if (act === "repair-extract-anchors") {
       const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/repair/anchors", {
-        shot_idx: idx,
+      await apiPost("/api/repair/anchors", shotPayload(idx, {
         defect_start: S.repair.defectStart,
         defect_end: S.repair.defectEnd
-      });
+      }));
       return true;
     }
     if (act === "repair-pick-before") {
@@ -634,8 +633,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       const beforeA = S.repair.beforeAnchor != null ? S.repair.beforeAnchor : (anc && anc.recommended_before != null ? anc.recommended_before : Math.max(0, S.repair.defectStart - 4));
       const afterA = S.repair.afterAnchor != null ? S.repair.afterAnchor : (anc && anc.recommended_after != null ? anc.recommended_after : (S.repair.defectEnd + 4));
       const runSplice = async (candPath) => {
-        const body = {
-          shot_idx: idx,
+        const body = shotPayload(idx, {
           defect_start: S.repair.defectStart,
           defect_end: S.repair.defectEnd,
           before_anchor: beforeA,
@@ -645,7 +643,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
           instruction: S.repair.instruction || "Frame-anchored repair splice",
           mock_bridge: !candPath,
           candidate_path: candPath || undefined
-        };
+        });
         const res = await apiPost("/api/repair/splice", body);
         if (res && res.report) {
           S.repair.selectedRepairId = res.report.repair_id;
@@ -706,7 +704,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
     if (act === "repair-adopt") {
       if (!S.repair.selectedRepairId || !S.repair.selectedCandidateId) return true;
-      const res = await apiPost("/api/repair/adopt", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10), repair_id: S.repair.selectedRepairId, take_id: S.repair.selectedCandidateId });
+      const res = await apiPost("/api/repair/adopt", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { repair_id: S.repair.selectedRepairId, take_id: S.repair.selectedCandidateId }));
       if (res) { S.repair.previewCandidate = false; render(); }
       return true;
     }
@@ -726,11 +724,11 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       const newShot = parseInt(el.value || "-1", 10);
       if (oldShot === newShot) return true;
       if (oldShot >= 0) {
-        const un = await apiPost("/api/line/assign", { line_idx: lineIdx, shot_idx: oldShot, assign: false }, { silent: newShot >= 0 });
+        const un = await apiPost("/api/line/assign", shotPayload(oldShot, linePayload(lineIdx, { assign: false })), { silent: newShot >= 0 });
         if (!un) return true;
       }
       if (newShot >= 0) {
-        await apiPost("/api/line/assign", { line_idx: lineIdx, shot_idx: newShot, assign: true });
+        await apiPost("/api/line/assign", shotPayload(newShot, linePayload(lineIdx, { assign: true })));
       }
       return true;
     }
@@ -738,16 +736,13 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       const shotIdx = parseInt(el.dataset.shotIdx || "0", 10);
       const lineIdx = parseInt(el.dataset.lineIdx || "0", 10);
       const off = Math.max(0, parseInt(el.value || "0", 10) || 0);
-      await apiPost("/api/line/offset", { shot_idx: shotIdx, line_idx: lineIdx, offset_frames: off }, { silent: true });
+      await apiPost("/api/line/offset", shotPayload(shotIdx, linePayload(lineIdx, { offset_frames: off })), { silent: true });
       return true;
     }
     if (act === "video-select-take") {
       S.repair.previewCandidate = false;
       S.repair.loopMode = null;
-      await apiPost("/api/video/select-take", {
-        shot_idx: parseInt(el.dataset.shotIdx || "0", 10),
-        take_id: el.value
-      });
+      await apiPost("/api/video/select-take", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { take_id: el.value }));
       return true;
     }
     return false;
@@ -756,11 +751,11 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
   async function handleAudioVideoBlur(act, el) {
     if (el.value === (el.dataset.orig || "")) return true;
     if (act === "line-speaker") {
-      await apiPost("/api/line/update", { line_idx: parseInt(el.dataset.lineIdx || "0", 10), speaker: el.value }, { silent: true });
+      await apiPost("/api/line/update", linePayload(parseInt(el.dataset.lineIdx || "0", 10), { speaker: el.value }), { silent: true });
       return true;
     }
     if (act === "line-text") {
-      await apiPost("/api/line/update", { line_idx: parseInt(el.dataset.lineIdx || "0", 10), text: el.value }, { silent: true });
+      await apiPost("/api/line/update", linePayload(parseInt(el.dataset.lineIdx || "0", 10), { text: el.value }), { silent: true });
       return true;
     }
     return false;

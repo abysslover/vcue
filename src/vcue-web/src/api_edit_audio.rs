@@ -1,6 +1,8 @@
 //! Dialogue line CRUD, shot assignment/offset, voice WAV import/mock, and BGM mock handlers.
 
-use crate::api_edit::{lock_state, req_usize, sanitize_text};
+use crate::api_edit::{
+    lock_state, resolve_line_from_body, resolve_shot_from_body, sanitize_text,
+};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::state::{
     copy_into_subdir_if_external, seed_for_tag, synthesize_mock_bgm_wav, synthesize_mock_voice_wav,
@@ -50,10 +52,19 @@ fn handle_line_add(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Htt
             .unwrap_or("Narrator"),
     );
     let text = sanitize_text(body.get("text").and_then(Value::as_str).unwrap_or(""));
-    let assign_shot_idx = body
-        .get("assign_shot_idx")
-        .and_then(Value::as_u64)
-        .map(|v| v as usize);
+    let assign_shot_idx = if let Some(sid) = body
+        .get("assign_shot_id")
+        .or_else(|| body.get("shot_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        st.project.chapter.shot_ids.iter().position(|id| id == sid)
+    } else {
+        body.get("assign_shot_idx")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+    };
 
     {
         let WebStudioState {
@@ -77,20 +88,16 @@ fn handle_line_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let line_idx = match req_usize(&body, "line_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    if line_idx >= st.project.lines.len() {
-        return HttpResponse::bad_request(format!("line_idx {line_idx} out of bounds"));
-    }
+    let (line_idx, lid) = match resolve_line_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
 
     let prev = st.project.clone();
-    let lid = st.project.lines[line_idx].id.clone();
     let mut changed = false;
 
     if let Some(line) = st.project.lines.get_mut(line_idx) {
@@ -133,14 +140,14 @@ fn handle_line_delete(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let line_idx = match req_usize(&body, "line_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (line_idx, _) = match resolve_line_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let prev = st.project.clone();
     let lid = match delete_line_from_project(&mut st.project, line_idx) {
         Ok(id) => id,
@@ -162,25 +169,19 @@ fn handle_line_assign(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let line_idx = match req_usize(&body, "line_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let assign = body.get("assign").and_then(Value::as_bool).unwrap_or(true);
 
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(line_id) = st.project.lines.get(line_idx).map(|l| l.id.clone()) else {
-        return HttpResponse::bad_request(format!("line_idx {line_idx} out of bounds"));
+    let (_, line_id) = match resolve_line_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
 
     let prev = st.project.clone();
@@ -233,14 +234,6 @@ fn handle_line_offset(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-    let line_idx = match req_usize(&body, "line_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(offset_frames) = body
         .get("offset_frames")
         .and_then(Value::as_u64)
@@ -253,11 +246,13 @@ fn handle_line_offset(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
-    let Some(line_id) = st.project.lines.get(line_idx).map(|l| l.id.clone()) else {
-        return HttpResponse::bad_request(format!("line_idx {line_idx} out of bounds"));
+    let (_, line_id) = match resolve_line_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
 
     let prev = st.project.clone();
@@ -285,10 +280,6 @@ fn handle_line_import_wav(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let line_idx = match req_usize(&body, "line_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let Some(src_str) = body
         .get("src_path")
         .and_then(Value::as_str)
@@ -305,6 +296,10 @@ fn handle_line_import_wav(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
     if st.is_demo {
         return HttpResponse::bad_request("cannot import files in demo mode");
     }
+    let (line_idx, _) = match resolve_line_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let Some(line) = st.project.lines.get(line_idx).cloned() else {
         return HttpResponse::bad_request(format!("line_idx {line_idx} out of bounds"));
     };
@@ -349,14 +344,14 @@ fn handle_line_mock_voice(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let line_idx = match req_usize(&body, "line_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (line_idx, lid) = match resolve_line_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     if let Err(e) = synthesize_voice_for_line_with_undo(&mut st, line_idx, true) {
         return HttpResponse::bad_request(e);
     }
@@ -364,7 +359,6 @@ fn handle_line_mock_voice(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
         return HttpResponse::bad_request(e);
     }
     st.refresh_derived();
-    let lid = st.project.lines[line_idx].id.clone();
     let msg = format!("(Mock) Generated voice WAV for '{lid}'");
     st.status_message = msg.clone();
     HttpResponse::ok_json(&st.ok_response_json(msg))

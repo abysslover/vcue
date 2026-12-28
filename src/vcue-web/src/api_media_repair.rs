@@ -2,7 +2,7 @@
 //! Range support and strict `403` traversal guard) and video take import/mock/batch/approve
 //! endpoints (delegates 4-step repair and export endpoints to `api_repair`).
 
-use crate::api_edit::synthesize_voice_for_line_with_undo;
+use crate::api_edit::{resolve_shot_from_body, synthesize_voice_for_line_with_undo};
 use crate::api_repair;
 use crate::http::{
     mime_for_path, percent_decode, serve_file_with_range, HttpRequest, HttpResponse,
@@ -47,13 +47,6 @@ pub(crate) fn lock_state(
     state: &Arc<Mutex<WebStudioState>>,
 ) -> std::sync::MutexGuard<'_, WebStudioState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub(crate) fn req_usize(body: &Value, key: &str) -> Result<usize, String> {
-    body.get(key)
-        .and_then(Value::as_u64)
-        .map(|v| v as usize)
-        .ok_or_else(|| format!("missing or invalid integer field '{key}'"))
 }
 
 pub(crate) fn req_u32(body: &Value, key: &str) -> Result<u32, String> {
@@ -136,10 +129,6 @@ fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let src_str = match req_str(&body, "src_path") {
         Ok(s) => s,
         Err(e) => return HttpResponse::bad_request(e),
@@ -152,8 +141,9 @@ fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
     if st.is_demo {
         return HttpResponse::bad_request("cannot import video files in demo mode");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
     let Some(shot) = st.project.shot(&shot_id).cloned() else {
         return HttpResponse::bad_request(format!("unknown shot '{shot_id}'"));
@@ -326,17 +316,14 @@ fn handle_video_mock_shot(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
 
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
     let Some(shot) = st.project.shot(&shot_id).cloned() else {
         return HttpResponse::bad_request(format!("unknown shot '{shot_id}'"));
@@ -542,10 +529,6 @@ fn handle_video_select_take(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let take_id = match req_str(&body, "take_id") {
         Ok(s) => s.to_string(),
         Err(e) => return HttpResponse::bad_request(e),
@@ -555,8 +538,9 @@ fn handle_video_select_take(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
     let Some(take) = st.project.take(&take_id) else {
         return HttpResponse::bad_request(format!("unknown take_id '{take_id}'"));
@@ -604,10 +588,6 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let take_override = body
         .get("take_id")
         .and_then(Value::as_str)
@@ -619,8 +599,9 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
 
     if let Some(ref tid) = take_override {

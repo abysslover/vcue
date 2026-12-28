@@ -7,6 +7,8 @@ pub const JS_CORE: &str = r#####"(function () {
     activeTab: "watch",
     showStart: false,
     selectedShotIdx: 0,
+    selectedShotId: null,
+    selectedLineId: null,
     exportPart: "",
     busy: false,
     modal: null,
@@ -148,18 +150,29 @@ pub const JS_CORE: &str = r#####"(function () {
     document.body.className = light ? "theme-light" : "theme-dark";
   }
 
+  function shotIdAt(idx) { const sh = orderedShots()[idx]; return sh ? sh.id : undefined; }
+  function lineIdAt(idx) { const l = ((S.data && S.data.project && S.data.project.lines) || [])[idx]; return l ? l.id : undefined; }
+  function selectShotByIdx(idx) { const sh = orderedShots(); const c = sh.length ? Math.max(0, Math.min(idx, sh.length - 1)) : 0; S.selectedShotIdx = c; S.selectedShotId = sh[c] ? sh[c].id : null; }
+  function selectShotById(id) { const sh = orderedShots(); const i = id ? sh.findIndex((s) => s.id === id) : -1; if (i >= 0) { S.selectedShotIdx = i; S.selectedShotId = id; } else selectShotByIdx(S.selectedShotIdx); }
+  function shotPayload(idx, extra) { const id = shotIdAt(idx); return Object.assign(id ? { shot_id: id, shot_idx: idx } : { shot_idx: idx }, extra || {}); }
+  function linePayload(idx, extra) { const id = lineIdAt(idx); return Object.assign(id ? { line_id: id, line_idx: idx } : { line_idx: idx }, extra || {}); }
+
   function hydrateState(stateObj) {
+    const prevShotId = S.selectedShotId || shotIdAt(S.selectedShotIdx) || null;
+    const prevLineId = S.selectedLineId || null;
     S.data = stateObj;
     applyTheme(stateObj.theme || "dark");
     const shots = orderedShots();
     if (shots.length === 0) {
-      S.selectedShotIdx = 0;
-    } else if (S.selectedShotIdx >= shots.length) {
-      S.selectedShotIdx = shots.length - 1;
+      S.selectedShotIdx = 0; S.selectedShotId = null;
+    } else {
+      const found = prevShotId ? shots.findIndex((s) => s.id === prevShotId) : -1;
+      S.selectedShotIdx = found >= 0 ? found : Math.max(0, Math.min(S.selectedShotIdx, shots.length - 1));
+      S.selectedShotId = shots[S.selectedShotIdx] ? shots[S.selectedShotIdx].id : null;
     }
-    if (!stateObj.project_loaded && stateObj.missing_project) {
-      S.showStart = true;
-    }
+    const lines = (stateObj.project && stateObj.project.lines) || [];
+    if (prevLineId && !lines.some((l) => l.id === prevLineId)) S.selectedLineId = lines[0] ? lines[0].id : null;
+    if (!stateObj.project_loaded && stateObj.missing_project) S.showStart = true;
   }
 
   async function apiGet(url) {
@@ -770,23 +783,10 @@ pub const JS_CORE: &str = r#####"(function () {
   }
 
   window.VCUE = {
-    S,
-    esc,
-    t,
-    tf,
-    baseName,
-    fmtTimecode,
-    mediaUrl,
-    orderedShots,
-    tierLabel,
-    tierPillClass,
-    toast,
-    apiGet,
-    apiPost,
-    openPicker,
-    hydrateState,
-    renderHeader,
-    render,
+    S, esc, t, tf, baseName, fmtTimecode, mediaUrl, orderedShots,
+    shotIdAt, lineIdAt, selectShotByIdx, selectShotById, shotPayload, linePayload,
+    tierLabel, tierPillClass, toast, apiGet, apiPost, openPicker,
+    hydrateState, renderHeader, render,
     boot: function () {
       bindGlobalEvents();
       refreshState();

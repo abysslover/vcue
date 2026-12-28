@@ -240,6 +240,7 @@ pub const JS_WATCH: &str = r#####"(function () {
     W.shotIdx = clampedIdx;
     W.localFrame = clampedFrame;
     S.selectedShotIdx = clampedIdx;
+    S.selectedShotId = sh[clampedIdx] ? sh[clampedIdx].id : null;
     W.fallbackAcc = 0;
 
     if (shotChanged) {
@@ -627,11 +628,14 @@ pub const JS_WATCH: &str = r#####"(function () {
         W.watch = wData;
         W.stems = null;
         W.stemsPromise = null;
+        const wShots = watchShots();
         if (prevShotId) {
-          const idx = watchShots().findIndex((s) => s.id === prevShotId);
-          if (idx >= 0) {
-            W.shotIdx = idx;
-            W.localFrame = Math.min(Math.max(0, (watchShots()[idx].duration_frames || 1) - 1), prevLocal);
+          const idx = wShots.findIndex((s) => s.id === prevShotId);
+          W.shotIdx = idx >= 0 ? idx : Math.max(0, Math.min(W.shotIdx, Math.max(0, wShots.length - 1)));
+          if (wShots[W.shotIdx]) {
+            W.localFrame = Math.min(Math.max(0, (wShots[W.shotIdx].duration_frames || 1) - 1), prevLocal);
+            S.selectedShotIdx = W.shotIdx;
+            S.selectedShotId = wShots[W.shotIdx].id;
           }
         }
         if (S.activeTab === "watch" && !S.showStart) {

@@ -52,15 +52,52 @@ impl WorkbenchState {
         self.v0.last_saved_project_snapshot = Some(self.project.clone());
     }
 
+    /// Re-resolve `selected_shot`, `selected_line`, and `selected_sheet` by stable entity ID
+    /// after an external merge, hot-reload, or undo/redo (clamping safely if deleted).
+    pub(crate) fn resync_selection_by_ids(
+        &mut self,
+        preferred_shot_id: Option<&str>,
+        preferred_line_id: Option<&str>,
+        preferred_sheet_id: Option<&str>,
+    ) {
+        let max_shot = self.project.chapter.shot_ids.len().saturating_sub(1);
+        self.selected_shot = preferred_shot_id
+            .and_then(|sid| self.project.chapter.shot_ids.iter().position(|id| id == sid))
+            .unwrap_or_else(|| self.selected_shot.min(max_shot));
+        self.shot_scroll = self.shot_scroll.min(max_shot);
+        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
+
+        let max_line = self.project.lines.len().saturating_sub(1);
+        self.selected_line = preferred_line_id
+            .and_then(|lid| self.project.lines.iter().position(|l| l.id == lid))
+            .unwrap_or_else(|| self.selected_line.min(max_line));
+        self.line_scroll = self.line_scroll.min(max_line);
+
+        let max_sheet = self.project.sheets.len().saturating_sub(1);
+        self.selected_sheet = preferred_sheet_id
+            .and_then(|sid| self.project.sheets.iter().position(|s| s.id == sid))
+            .unwrap_or_else(|| self.selected_sheet.min(max_sheet));
+    }
+
     /// Persist `vcue_project.json` + `vcue_history.json` under the workspace mutation lock,
     /// performing a 3-way merge of any externally written takes/selections/first_frames/audio/BGM
-    /// so concurrent CLI/GPU writers are never silently overwritten.
+    /// so concurrent CLI/GPU writers are never silently overwritten, and re-syncing GUI
+    /// selection indices (`selected_shot`, `selected_line`, `selected_sheet`) by stable ID.
     pub(crate) fn persist_workspace_merging_disk(&mut self) -> Result<(), String> {
-        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
-        self.history.playhead_frame = self.playhead_frame;
-
+        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
+        let prev_shot_idx = self.selected_shot;
+        let prev_shot_ids = self.project.chapter.shot_ids.clone();
+        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
+        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let prev_takes = self.project.takes.len();
         let prev_cur_sel = self.current_shot().and_then(|s| s.selected_take_id.clone());
+        let prev_playhead = self.playhead_frame;
+        let was_playing = self.playing;
+        let saved_repair_draft = (self.focused_text_input == Some(TextInputTarget::RepairInstruction))
+            .then(|| self.repair_instruction.clone());
+
+        self.history.selected_shot_id = prev_shot_id.clone();
+        self.history.playhead_frame = self.playhead_frame;
 
         let new_sha = save_v4_workspace_pair_merging_disk(
             &self.workspace_dir,
@@ -74,17 +111,43 @@ impl WorkbenchState {
         self.v0.project_disk_stamp =
             file_disk_stamp(&self.workspace_dir.join(PROJECT_V4_FILENAME));
 
+        let merged_shot_id = self.history.selected_shot_id.clone().or(prev_shot_id.clone());
+        self.resync_selection_by_ids(
+            merged_shot_id.as_deref(),
+            prev_line_id.as_deref(),
+            prev_sheet_id.as_deref(),
+        );
+
+        let shot_order_changed = self.project.chapter.shot_ids != prev_shot_ids;
+        let new_shot_id = self.current_shot().map(|s| s.id.clone());
+        let shot_changed = new_shot_id != prev_shot_id || self.selected_shot != prev_shot_idx;
         let new_cur_sel = self.current_shot().and_then(|s| s.selected_take_id.clone());
-        if self.project.takes.len() != prev_takes || new_cur_sel != prev_cur_sel {
+        let takes_changed = self.project.takes.len() != prev_takes || new_cur_sel != prev_cur_sel;
+
+        if takes_changed || shot_order_changed || shot_changed {
             self.proxy_prefetcher.reset();
             self.proxy_cache.clear();
             self.proxy_window = None;
             self.proxy_take_id = None;
             self.take_hash_cache.clear();
+            self.first_frame_cache.clear();
+            self.review.fallback_first_frame_shot_id = None;
+            self.review.fallback_first_frame = None;
+            self.review.audio_wav_cache_gen.clear();
             self.v0.waveform_cache_gen = None;
             self.bgm_ui.chapter_mix_cache_gen = None;
             self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
             self.candidate_files = scan_candidate_videos(&self.workspace_dir);
+        }
+        if shot_order_changed || shot_changed {
+            let preserved_frame = prev_playhead.min(self.current_shot_frames().saturating_sub(1));
+            self.sync_shot_context_inner(Some(preserved_frame), !self.is_text_input_active());
+            if new_shot_id == prev_shot_id {
+                if let Some(draft) = saved_repair_draft {
+                    self.repair_instruction = draft;
+                }
+                self.playing = was_playing;
+            }
         }
         Ok(())
     }
@@ -201,6 +264,8 @@ impl WorkbenchState {
         };
 
         let saved_shot_id = self.current_shot().map(|s| s.id.clone());
+        let saved_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
+        let saved_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let saved_playhead = self.playhead_frame;
         let saved_tab = self.active_tab;
         let saved_loop_mode = self.review.review_loop_mode;
@@ -230,11 +295,11 @@ impl WorkbenchState {
         self.bgm_ui.chapter_mix_cache_gen = None;
 
         self.active_tab = saved_tab;
-        let max_shot = self.project.chapter.shot_ids.len().saturating_sub(1);
-        self.selected_shot = saved_shot_id
-            .as_deref()
-            .and_then(|sid| self.project.chapter.shot_ids.iter().position(|id| id == sid))
-            .unwrap_or_else(|| self.selected_shot.min(max_shot));
+        self.resync_selection_by_ids(
+            saved_shot_id.as_deref(),
+            saved_line_id.as_deref(),
+            saved_sheet_id.as_deref(),
+        );
 
         let shot_max_frame = self.current_shot_frames().saturating_sub(1);
         let preserved_frame = saved_playhead.min(shot_max_frame);

@@ -2,7 +2,7 @@
 
 pub const JS_PLAN_CHARS: &str = r#####"(function () {
   const V = window.VCUE;
-  const { S, esc, t, tf, fmtTimecode, mediaUrl, orderedShots, tierLabel, tierPillClass, apiPost, openPicker, render } = V;
+  const { S, esc, t, tf, fmtTimecode, mediaUrl, orderedShots, shotIdAt, selectShotByIdx, shotPayload, linePayload, tierLabel, tierPillClass, apiPost, openPicker, render } = V;
 
   function renderPlanTab() {
     const d = S.data;
@@ -304,29 +304,35 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
 
   async function handlePlanCharsAction(act, el) {
     if (act === "shot-select") {
-      S.selectedShotIdx = parseInt(el.dataset.shotIdx || "0", 10) || 0;
+      selectShotByIdx(parseInt(el.dataset.shotIdx || "0", 10) || 0);
       render();
       return true;
     }
     if (act === "shot-add") {
+      const prevIds = new Set(orderedShots().map((s) => s.id));
       const res = await apiPost("/api/shot/add", { title: "" });
       if (res) {
         const shots = orderedShots();
-        S.selectedShotIdx = Math.max(0, shots.length - 1);
+        const addedIdx = shots.findIndex((s) => !prevIds.has(s.id));
+        selectShotByIdx(addedIdx >= 0 ? addedIdx : Math.max(0, shots.length - 1));
         render();
       }
       return true;
     }
     if (act === "shot-delete") {
       const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/shot/delete", { shot_idx: idx });
+      await apiPost("/api/shot/delete", shotPayload(idx));
       return true;
     }
     if (act === "shot-move") {
       const fromIdx = parseInt(el.dataset.from || "0", 10);
       const toIdx = parseInt(el.dataset.to || "0", 10);
-      const res = await apiPost("/api/shot/move", { from_idx: fromIdx, to_idx: toIdx });
-      if (res) { S.selectedShotIdx = toIdx; render(); }
+      const fromId = shotIdAt(fromIdx);
+      const res = await apiPost("/api/shot/move", fromId ? { from_shot_id: fromId, from_idx: fromIdx, to_idx: toIdx } : { from_idx: fromIdx, to_idx: toIdx });
+      if (res) {
+        if (fromId) V.selectShotById(fromId); else selectShotByIdx(toIdx);
+        render();
+      }
       return true;
     }
     if (act === "shot-dur-delta") {
@@ -335,35 +341,35 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
       const sh = orderedShots()[idx];
       if (!sh) return true;
       const next = Math.max(24, (sh.duration_frames || 24) + delta);
-      await apiPost("/api/shot/update", { shot_idx: idx, duration_frames: next }, { silent: true });
+      await apiPost("/api/shot/update", shotPayload(idx, { duration_frames: next }), { silent: true });
       return true;
     }
     if (act === "shot-tier") {
       const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/shot/update", { shot_idx: idx, target_tier: el.dataset.tier });
+      await apiPost("/api/shot/update", shotPayload(idx, { target_tier: el.dataset.tier }));
       return true;
     }
     if (act === "shot-save-fields") {
       const idx = parseInt(el.dataset.shotIdx || "0", 10);
       const tEl = document.getElementById("plan-shot-title");
       const dEl = document.getElementById("plan-shot-direction");
-      await apiPost("/api/shot/update", {
-        shot_idx: idx,
+      await apiPost("/api/shot/update", shotPayload(idx, {
         title: tEl ? tEl.value : undefined,
         notes: dEl ? dEl.value : undefined
-      });
+      }));
       return true;
     }
     if (act === "plan-add-line") {
       const idx = parseInt(el.dataset.shotIdx || "0", 10);
-      await apiPost("/api/line/add", { speaker: "Narrator", text: "New dialogue line...", assign_shot_idx: idx });
+      const sid = shotIdAt(idx);
+      await apiPost("/api/line/add", sid ? { speaker: "Narrator", text: "New dialogue line...", assign_shot_id: sid, assign_shot_idx: idx } : { speaker: "Narrator", text: "New dialogue line...", assign_shot_idx: idx });
       return true;
     }
     if (act === "line-offset-delta") {
       const shotIdx = parseInt(el.dataset.shotIdx || "0", 10);
       const lineIdx = parseInt(el.dataset.lineIdx || "0", 10);
       const offset = parseInt(el.dataset.offset || "0", 10);
-      await apiPost("/api/line/offset", { shot_idx: shotIdx, line_idx: lineIdx, offset_frames: Math.max(0, offset) }, { silent: true });
+      await apiPost("/api/line/offset", shotPayload(shotIdx, linePayload(lineIdx, { offset_frames: Math.max(0, offset) })), { silent: true });
       return true;
     }
     if (act === "batch-tier") {
@@ -406,7 +412,7 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
       const idx = parseInt(el.dataset.shotIdx || "0", 10);
       const fps = (S.data && S.data.project && S.data.project.chapter && S.data.project.chapter.fps) || 24;
       const secs = Math.max(1, parseInt(el.value || "1", 10) || 1);
-      await apiPost("/api/shot/update", { shot_idx: idx, duration_frames: secs * fps }, { silent: true });
+      await apiPost("/api/shot/update", shotPayload(idx, { duration_frames: secs * fps }), { silent: true });
       return true;
     }
     return false;
@@ -415,11 +421,11 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
   async function handlePlanCharsBlur(act, el) {
     if (el.value === (el.dataset.orig || "")) return true;
     if (act === "shot-title") {
-      await apiPost("/api/shot/update", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10), title: el.value }, { silent: true });
+      await apiPost("/api/shot/update", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { title: el.value }), { silent: true });
       return true;
     }
     if (act === "shot-direction") {
-      await apiPost("/api/shot/update", { shot_idx: parseInt(el.dataset.shotIdx || "0", 10), notes: el.value }, { silent: true });
+      await apiPost("/api/shot/update", shotPayload(parseInt(el.dataset.shotIdx || "0", 10), { notes: el.value }), { silent: true });
       return true;
     }
     if (act === "char-name") {

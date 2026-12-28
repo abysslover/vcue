@@ -55,6 +55,65 @@ pub(crate) fn req_usize(body: &Value, key: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("missing or invalid integer field '{key}'"))
 }
 
+/// Resolve a shot by explicit `shot_id` first (immune to concurrent shot reordering/insert/delete),
+/// falling back to `shot_idx` for backward compatibility. Returns `(shot_idx, shot_id)`.
+pub(crate) fn resolve_shot_from_body(
+    st: &WebStudioState,
+    body: &Value,
+) -> Result<(usize, String), String> {
+    if let Some(sid) = body
+        .get("shot_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(idx) = st.project.chapter.shot_ids.iter().position(|id| id == sid) {
+            return Ok((idx, sid.to_string()));
+        }
+        if st.project.shot(sid).is_some() {
+            let idx = st.project.shots.iter().position(|s| s.id == sid).unwrap_or(0);
+            return Ok((idx, sid.to_string()));
+        }
+        return Err(format!("unknown shot_id '{sid}'"));
+    }
+    let idx = req_usize(body, "shot_idx")?;
+    let sid = st
+        .project
+        .chapter
+        .shot_ids
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| format!("shot_idx {idx} out of bounds"))?;
+    Ok((idx, sid))
+}
+
+/// Resolve a dialogue line by explicit `line_id` first, falling back to `line_idx`.
+/// Returns `(line_idx, line_id)`.
+pub(crate) fn resolve_line_from_body(
+    st: &WebStudioState,
+    body: &Value,
+) -> Result<(usize, String), String> {
+    if let Some(lid) = body
+        .get("line_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(idx) = st.project.lines.iter().position(|l| l.id == lid) {
+            return Ok((idx, lid.to_string()));
+        }
+        return Err(format!("unknown line_id '{lid}'"));
+    }
+    let idx = req_usize(body, "line_idx")?;
+    let lid = st
+        .project
+        .lines
+        .get(idx)
+        .map(|l| l.id.clone())
+        .ok_or_else(|| format!("line_idx {idx} out of bounds"))?;
+    Ok((idx, lid))
+}
+
 pub(crate) fn sanitize_text(s: &str) -> String {
     if contains_middle_dot(s) {
         s.replace('\u{00B7}', " - ")
@@ -122,16 +181,13 @@ fn handle_shot_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let Some(shot_id) = st.project.chapter.shot_ids.get(shot_idx).cloned() else {
-        return HttpResponse::bad_request(format!("shot_idx {shot_idx} out of bounds"));
+    let (_shot_idx, shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
     };
 
     let prev = st.project.clone();
@@ -215,14 +271,14 @@ fn handle_shot_delete(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let shot_idx = match req_usize(&body, "shot_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let (shot_idx, _shot_id) = match resolve_shot_from_body(&st, &body) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
     let prev = st.project.clone();
     let removed_id = match delete_shot_from_project(&mut st.project, shot_idx) {
         Ok(id) => id,
@@ -245,10 +301,6 @@ fn handle_shot_move(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Ht
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let from_idx = match req_usize(&body, "from_idx") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
     let to_idx = match req_usize(&body, "to_idx") {
         Ok(i) => i,
         Err(e) => return HttpResponse::bad_request(e),
@@ -257,6 +309,23 @@ fn handle_shot_move(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Ht
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    let from_idx = if let Some(sid) = body
+        .get("from_shot_id")
+        .or_else(|| body.get("shot_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match st.project.chapter.shot_ids.iter().position(|id| id == sid) {
+            Some(i) => i,
+            None => return HttpResponse::bad_request(format!("unknown shot_id '{sid}'")),
+        }
+    } else {
+        match req_usize(&body, "from_idx") {
+            Ok(i) => i,
+            Err(e) => return HttpResponse::bad_request(e),
+        }
+    };
     let prev = st.project.clone();
     let new_pos = match move_shot_in_project(&mut st.project, from_idx, to_idx) {
         Ok(p) => p,

@@ -10,7 +10,7 @@
 
 pub const JS_BLOCKING: &str = r#####"(function () {
   const V = window.VCUE;
-  const { S, esc, t, baseName, mediaUrl, orderedShots, toast, apiPost, openPicker, render } = V;
+  const { S, esc, t, baseName, mediaUrl, orderedShots, shotPayload, toast, apiPost, openPicker, render } = V;
   const {
     MODES, ELEMENT_KINDS, poseLabel, modeLabel, cloneJson, getShotBlocking, evalForShot, routedViewText
   } = V.BlockingStage;
@@ -428,7 +428,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         setObj: setObj,
         aspect: aspect,
         onCommit: async (updatedBlk) => {
-          await apiPost("/api/blocking/shot/update", { shot_idx: selIdx, blocking: updatedBlk }, { silent: true });
+          await apiPost("/api/blocking/shot/update", shotPayload(selIdx, { blocking: updatedBlk }), { silent: true });
         },
         onSelectChar: (idx) => {
           S.blocking.selectedCharIdx = idx;
@@ -448,13 +448,13 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     if (!proj || !shot) return null;
     const blk = getShotBlocking(proj, shot);
     mutator(blk, proj, shot);
-    return apiPost("/api/blocking/shot/update", { shot_idx: shotIdx, blocking: blk }, { silent: Boolean(silent) });
+    return apiPost("/api/blocking/shot/update", shotPayload(shotIdx, { blocking: blk }), { silent: Boolean(silent) });
   }
 
   async function handleBlockingAction(act, el) {
     const selIdx = parseInt(el.dataset.shotIdx || String(S.selectedShotIdx), 10) || 0;
     if (act === "blk-set-mode") {
-      await apiPost("/api/blocking/mode", { shot_idx: selIdx, mode: el.dataset.mode || "none" });
+      await apiPost("/api/blocking/mode", shotPayload(selIdx, { mode: el.dataset.mode || "none" }));
       return true;
     }
     if (act === "blk-toggle-2d-quick") {
@@ -480,21 +480,20 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         kind: "png",
         mode: "file",
         title: t("blocking.animatic.add_kf", "+ Add Keyframe"),
-        onSelect: async (p) => { await apiPost("/api/blocking/2d/add-keyframe", { shot_idx: selIdx, src_path: p }); }
+        onSelect: async (p) => { await apiPost("/api/blocking/2d/add-keyframe", shotPayload(selIdx, { src_path: p })); }
       });
       return true;
     }
     if (act === "blk-2d-rm-kf") {
-      await apiPost("/api/blocking/2d/remove-keyframe", {
-        shot_idx: selIdx,
+      await apiPost("/api/blocking/2d/remove-keyframe", shotPayload(selIdx, {
         index: parseInt(el.dataset.kfIdx || "0", 10)
-      });
+      }));
       return true;
     }
     if (act === "blk-2d-render") {
       const shot = orderedShots()[selIdx];
       const pz = Boolean(shot && shot.blocking && shot.blocking.animatic_2d && shot.blocking.animatic_2d.motion_pan_zoom);
-      await apiPost("/api/blocking/2d/render", { shot_idx: selIdx, motion_pan_zoom: pz });
+      await apiPost("/api/blocking/2d/render", shotPayload(selIdx, { motion_pan_zoom: pz }));
       return true;
     }
     if (act === "blk-2d-import-clip") {
@@ -502,7 +501,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         kind: "mp4",
         mode: "file",
         title: t("blocking.animatic.import_clip", "Import 2D Clip (V2V)"),
-        onSelect: async (p) => { await apiPost("/api/blocking/2d/import-clip", { shot_idx: selIdx, src_path: p }); }
+        onSelect: async (p) => { await apiPost("/api/blocking/2d/import-clip", shotPayload(selIdx, { src_path: p })); }
       });
       return true;
     }
@@ -651,15 +650,15 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       return true;
     }
     if (act === "blk-blender-render") {
-      await apiPost("/api/blocking/blender/render", { shot_idx: selIdx });
+      await apiPost("/api/blocking/blender/render", shotPayload(selIdx));
       return true;
     }
     if (act === "blk-blender-open") {
-      await apiPost("/api/blocking/blender/open", { shot_idx: selIdx });
+      await apiPost("/api/blocking/blender/open", shotPayload(selIdx));
       return true;
     }
     if (act === "blk-blender-reimport") {
-      await apiPost("/api/blocking/blender/reimport", { shot_idx: selIdx });
+      await apiPost("/api/blocking/blender/reimport", shotPayload(selIdx));
       return true;
     }
     if (act === "blk-open-lightbox") {
