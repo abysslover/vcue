@@ -1,20 +1,22 @@
-//! V11 Fast CLI Voice Importer (`vcue import-voice`).
+//! V11/R11 Concurrency-Safe CLI Voice Importer (`vcue import-voice`).
 //!
 //! Imports one line WAV or an entire directory of WAVs non-destructively:
-//! - Validates WAV header via `vcue_audio::read_wav_header`
-//! - Copies into `audio/lines/<slug>_imp_{seq:04}.wav` using `allocate_asset_seq()`
-//! - Updates `line.audio` and `line.audio_text_sha256`
-//! - Skips `subtitle_only` lines and optional `--changed-only` unchanged SHA-256 WAVs
-//! - Pushes ONE Undo snapshot and atomically saves ONCE via `save_v4_workspace_pair`
+//! - Validates WAV header and atomically reserves (`create_new`) & copies files OUTSIDE
+//!   `WorkspaceLockGuard` so GUI/Web Studio never stalls during voice imports.
+//! - Acquires `WorkspaceLockGuard`, reloads the latest on-disk `vcue_project.json` +
+//!   `vcue_history.json`, attaches `line.audio` + `audio_text_sha256`, pushes ONE Undo snapshot,
+//!   and saves via `save_v4_workspace_pair_unlocked`.
 
 use crate::v4_pipeline_backends::slugify_id;
-use crate::v4_workflow::{line_assigned_shot_id, load_v4_workspace, save_v4_workspace_pair};
+use crate::v4_workflow::{line_assigned_shot_id, load_v4_workspace, save_v4_workspace_pair_unlocked};
+use crate::v4_workspace_merge::WorkspaceLockGuard;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use vcue_audio::read_wav_header;
-use vcue_model::{sha256_bytes, sha256_file, FileRef, ProjectHistoryV4, ProjectV4};
+use vcue_model::{sha256_bytes, sha256_file, FileRef, ProjectV4};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceImportItem {
@@ -36,6 +38,14 @@ pub struct VoiceImportSummary {
     pub warnings: Vec<String>,
 }
 
+struct StagedVoiceFile {
+    line_id: String,
+    audio_ref: FileRef,
+    duration_ms: u64,
+    sample_rate: u32,
+    channels: u16,
+}
+
 fn validate_voice_wav(src_audio: &Path) -> Result<(u64, u32, u16), String> {
     if !src_audio.is_file() {
         return Err(format!("source voice WAV not found: {}", src_audio.display()));
@@ -49,15 +59,113 @@ fn validate_voice_wav(src_audio: &Path) -> Result<(u64, u32, u16), String> {
     Ok((dur_ms, hdr.sample_rate, hdr.channels))
 }
 
-fn allocate_unique_voice_rel(root: &Path, history: &mut ProjectHistoryV4, line_id: &str) -> String {
+fn stage_voice_file_unlocked(
+    root: &Path,
+    line_id: &str,
+    src_audio: &Path,
+    seq_hint: &mut u64,
+) -> Result<StagedVoiceFile, String> {
+    let (duration_ms, sample_rate, channels) = validate_voice_wav(src_audio)?;
+    let lines_dir = root.join("audio/lines");
+    fs::create_dir_all(&lines_dir)
+        .map_err(|e| format!("create voice directory {}: {e}", lines_dir.display()))?;
+
     let slug = slugify_id(line_id);
-    loop {
-        let seq = history.allocate_asset_seq();
-        let cand = format!("audio/lines/{slug}_imp_{seq:04}.wav");
-        if !root.join(&cand).exists() {
-            return cand;
+    let (rel_path, dest_abs, mut dest_file) = loop {
+        let seq = *seq_hint;
+        *seq_hint = seq.saturating_add(1);
+        let cand_rel = format!("audio/lines/{slug}_imp_{seq:04}.wav");
+        let cand_abs = root.join(&cand_rel);
+        match OpenOptions::new().write(true).create_new(true).open(&cand_abs) {
+            Ok(f) => break (cand_rel, cand_abs, f),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "reserve destination voice WAV {}: {e}",
+                    cand_abs.display()
+                ));
+            }
         }
+    };
+
+    let copy_res = (|| -> io::Result<()> {
+        let mut src_f = File::open(src_audio)?;
+        io::copy(&mut src_f, &mut dest_file)?;
+        dest_file.sync_data()?;
+        Ok(())
+    })();
+    drop(dest_file);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&dest_abs);
+        return Err(format!(
+            "copy voice WAV {} -> {}: {e}",
+            src_audio.display(),
+            dest_abs.display()
+        ));
     }
+
+    let audio_ref = match FileRef::from_file(&dest_abs, &rel_path) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = fs::remove_file(&dest_abs);
+            return Err(format!("hash imported voice WAV {}: {e}", dest_abs.display()));
+        }
+    };
+
+    Ok(StagedVoiceFile {
+        line_id: line_id.to_string(),
+        audio_ref,
+        duration_ms,
+        sample_rate,
+        channels,
+    })
+}
+
+fn commit_staged_voices_locked(
+    root: &Path,
+    staged: Vec<StagedVoiceFile>,
+    undo_label: String,
+    asset_seq_floor: u64,
+) -> Result<Vec<VoiceImportItem>, String> {
+    let _lock = WorkspaceLockGuard::acquire(root)?;
+    let (mut project, mut history) = load_v4_workspace(root)?;
+    history.next_asset_seq = history.next_asset_seq.max(asset_seq_floor);
+    let pre_snapshot = project.clone();
+
+    let mut items = Vec::with_capacity(staged.len());
+    for st in staged {
+        let line_snapshot = project
+            .line(&st.line_id)
+            .cloned()
+            .ok_or_else(|| format!("line '{}' not found in project", st.line_id))?;
+        if line_snapshot.subtitle_only {
+            return Err(format!(
+                "line '{}' is subtitle_only and does not accept voice audio",
+                line_snapshot.id
+            ));
+        }
+        let text_sha = sha256_bytes(line_snapshot.text.as_bytes());
+        let shot_id = line_assigned_shot_id(&project, &line_snapshot.id);
+        let rel_path = st.audio_ref.path.clone();
+
+        if let Some(line_mut) = project.line_mut(&line_snapshot.id) {
+            line_mut.audio = Some(st.audio_ref);
+            line_mut.audio_text_sha256 = Some(text_sha);
+        }
+
+        items.push(VoiceImportItem {
+            line_id: line_snapshot.id,
+            shot_id,
+            audio_rel_path: rel_path,
+            duration_ms: st.duration_ms,
+            sample_rate: st.sample_rate,
+            channels: st.channels,
+        });
+    }
+
+    history.push_undo(undo_label, pre_snapshot);
+    save_v4_workspace_pair_unlocked(root, &project, &history)?;
+    Ok(items)
 }
 
 fn is_voice_unchanged(project: &ProjectV4, line_id: &str, src_audio: &Path) -> Result<bool, String> {
@@ -70,55 +178,6 @@ fn is_voice_unchanged(project: &ProjectV4, line_id: &str, src_audio: &Path) -> R
     let src_sha = sha256_file(src_audio)
         .map_err(|e| format!("hash source voice WAV '{}': {e}", src_audio.display()))?;
     Ok(existing.sha256 == src_sha)
-}
-
-fn import_one_voice_into_loaded(
-    root: &Path,
-    project: &mut ProjectV4,
-    history: &mut ProjectHistoryV4,
-    line_id: &str,
-    src_audio: &Path,
-) -> Result<VoiceImportItem, String> {
-    let (duration_ms, sample_rate, channels) = validate_voice_wav(src_audio)?;
-    let line_snapshot = project
-        .line(line_id)
-        .cloned()
-        .ok_or_else(|| format!("line '{line_id}' not found in project"))?;
-    if line_snapshot.subtitle_only {
-        return Err(format!(
-            "line '{}' is subtitle_only and does not accept voice audio",
-            line_snapshot.id
-        ));
-    }
-
-    let rel_path = allocate_unique_voice_rel(root, history, &line_snapshot.id);
-    let dest_abs = root.join(&rel_path);
-    if let Some(parent) = dest_abs.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create voice directory {}: {e}", parent.display()))?;
-    }
-    fs::copy(src_audio, &dest_abs).map_err(|e| {
-        format!("copy voice WAV {} -> {}: {e}", src_audio.display(), dest_abs.display())
-    })?;
-
-    let audio_ref = FileRef::from_file(&dest_abs, &rel_path)
-        .map_err(|e| format!("hash imported voice WAV {}: {e}", dest_abs.display()))?;
-    let text_sha = sha256_bytes(line_snapshot.text.as_bytes());
-    let shot_id = line_assigned_shot_id(project, &line_snapshot.id);
-
-    if let Some(line_mut) = project.line_mut(&line_snapshot.id) {
-        line_mut.audio = Some(audio_ref);
-        line_mut.audio_text_sha256 = Some(text_sha);
-    }
-
-    Ok(VoiceImportItem {
-        line_id: line_snapshot.id,
-        shot_id,
-        audio_rel_path: rel_path,
-        duration_ms,
-        sample_rate,
-        channels,
-    })
 }
 
 fn voiced_line_ids_for_shot(project: &ProjectV4, shot_id: &str) -> Vec<String> {
@@ -144,10 +203,7 @@ fn find_shot_by_stem<'a>(project: &'a ProjectV4, stem: &str) -> Option<&'a vcue_
     })
 }
 
-/// Match a `.wav` stem to `(line_id, subtitle_only)`:
-/// 1. Exact stem match to `line.id` (case-insensitive fallback)
-/// 2. Exact stem match to `<shot_id>` when that shot has exactly 1 non-`subtitle_only` line
-/// 3. Stem match `<shot_id>_01` / `<shot_id>_02` (or slugified) for multi-line shots
+/// Match a `.wav` stem to `(line_id, subtitle_only)`.
 fn match_line_id_for_stem(project: &ProjectV4, stem: &str) -> Option<(String, bool)> {
     if let Some(line) = project.line(stem).or_else(|| {
         project.lines.iter().find(|l| l.id.eq_ignore_ascii_case(stem))
@@ -185,7 +241,7 @@ pub fn import_voice_for_line(
     src_audio: &Path,
     changed_only: bool,
 ) -> Result<Option<VoiceImportItem>, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (project, history) = load_v4_workspace(root)?;
     let _ = validate_voice_wav(src_audio)?;
     let line = project
         .line(line_id)
@@ -196,15 +252,20 @@ pub fn import_voice_for_line(
             line.id
         ));
     }
-    if changed_only && is_voice_unchanged(&project, line_id, src_audio)? {
+    let line_canon = line.id.clone();
+    if changed_only && is_voice_unchanged(&project, &line_canon, src_audio)? {
         return Ok(None);
     }
 
-    let pre_snapshot = project.clone();
-    let item = import_one_voice_into_loaded(root, &mut project, &mut history, line_id, src_audio)?;
-    history.push_undo(format!("import-voice: {}", item.line_id), pre_snapshot);
-    save_v4_workspace_pair(root, &project, &history)?;
-    Ok(Some(item))
+    let mut seq_hint = history.next_asset_seq.max(1);
+    let staged = stage_voice_file_unlocked(root, &line_canon, src_audio, &mut seq_hint)?;
+    let mut items = commit_staged_voices_locked(
+        root,
+        vec![staged],
+        format!("import-voice: {line_canon}"),
+        seq_hint,
+    )?;
+    Ok(items.pop())
 }
 
 /// Bulk-import WAV voice files from `audio_dir`, matching `<line_id>.wav`, `<shot_id>.wav`,
@@ -230,9 +291,9 @@ pub fn import_voices_from_dir(
         .collect();
     wav_files.sort();
 
-    let (mut project, mut history) = load_v4_workspace(root)?;
-    let pre_snapshot = project.clone();
-    let (mut imported, mut unchanged_lines, mut skipped_files, mut warnings) =
+    let (project, history) = load_v4_workspace(root)?;
+    let mut seq_hint = history.next_asset_seq.max(1);
+    let (mut staged, mut unchanged_lines, mut skipped_files, mut warnings) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut matched_lines = BTreeSet::new();
 
@@ -261,20 +322,27 @@ pub fn import_voices_from_dir(
             unchanged_lines.push(line_id);
             continue;
         }
-        imported.push(import_one_voice_into_loaded(root, &mut project, &mut history, &line_id, path)?);
+        staged.push(stage_voice_file_unlocked(root, &line_id, path, &mut seq_hint)?);
     }
 
-    if imported.is_empty() && unchanged_lines.is_empty() {
+    if staged.is_empty() && unchanged_lines.is_empty() {
         return Err(format!(
             "no matching voice .wav files found in {} ({} wav scanned)",
             audio_dir.display(),
             wav_files.len()
         ));
     }
-    if !imported.is_empty() {
-        history.push_undo(format!("import-voice batch ({} lines)", imported.len()), pre_snapshot);
-        save_v4_workspace_pair(root, &project, &history)?;
-    }
+    let imported = if !staged.is_empty() {
+        let count = staged.len();
+        commit_staged_voices_locked(
+            root,
+            staged,
+            format!("import-voice batch ({count} lines)"),
+            seq_hint,
+        )?
+    } else {
+        Vec::new()
+    };
 
     Ok(VoiceImportSummary { imported, unchanged_lines, skipped_files, warnings })
 }

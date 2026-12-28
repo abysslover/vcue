@@ -1,17 +1,19 @@
-//! V10/V11 Fast CLI Take Importer (`vcue import-take`).
+//! V10/V11/R11 Concurrency-Safe CLI Take Importer (`vcue import-take`).
 //!
 //! Imports one shot MP4 or an entire directory of `<shot_id>.mp4` clips non-destructively:
-//! - Copies into `media/takes/<shot_slug>_imp_{seq:04}.mp4` using `allocate_asset_seq()`
-//! - Probes frame count via `vcue_splice::probe_video_info`
-//! - Preserves planned `shot.duration_frames` (V3 invariant)
-//! - Optional `--changed-only` skips shots whose currently selected take already matches SHA-256
-//! - Pushes one Undo snapshot and atomically saves `vcue_project.json` + `vcue_history.json`
-//! - Flags matching shot remarks with `fixed_watch_again = Some(true)`
+//! - Runs slow I/O (ffprobe + atomic `create_new` copy + SHA-256) OUTSIDE `WorkspaceLockGuard`
+//!   so open GUI/Web Studio windows never stall during imports.
+//! - Acquires `WorkspaceLockGuard`, reloads the latest on-disk `vcue_project.json` +
+//!   `vcue_history.json`, allocates collision-free `take_id`s against live state, appends takes,
+//!   and saves atomically via `save_v4_workspace_pair_unlocked` so concurrent GUI edits, live GPU
+//!   saves, and parallel `import-take` calls NEVER overwrite each other.
 
 use crate::v4_pipeline_backends::slugify_id;
-use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
+use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
+use crate::v4_workspace_merge::WorkspaceLockGuard;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use vcue_model::{sha256_file, FileRef, ProjectHistoryV4, ProjectV4, Take, TakeOrigin};
 use vcue_splice::{find_ffmpeg_bin, probe_video_info};
@@ -37,28 +39,167 @@ pub struct TakeImportSummary {
     pub total_remarks_marked_fixed: usize,
 }
 
-fn allocate_unique_import_take_and_rel(
+struct StagedTakeFile {
+    shot_id: String,
+    video_ref: FileRef,
+    frame_count: u32,
+    approve: bool,
+}
+
+/// Atomically reserve a collision-free destination `.mp4` path in `media/takes/` using OS
+/// `O_CREAT | O_EXCL` (`create_new`), then copy `src_video` into it and compute its SHA-256.
+/// Runs completely outside `WorkspaceLockGuard` so concurrent imports never collide on filenames.
+fn stage_take_file_unlocked(
     root: &Path,
+    ffmpeg: &Path,
+    shot_id: &str,
+    src_video: &Path,
+    seq_hint: &mut u64,
+    approve: bool,
+) -> Result<StagedTakeFile, String> {
+    if !src_video.is_file() {
+        return Err(format!("source video file not found: {}", src_video.display()));
+    }
+    let info = probe_video_info(ffmpeg, src_video)
+        .map_err(|e| format!("probe video '{}': {e}", src_video.display()))?;
+    let frame_count = info.frame_count.max(1);
+
+    let takes_dir = root.join("media/takes");
+    fs::create_dir_all(&takes_dir)
+        .map_err(|e| format!("create takes directory {}: {e}", takes_dir.display()))?;
+
+    let slug = slugify_id(shot_id);
+    let (rel_path, dest_abs, mut dest_file) = loop {
+        let seq = *seq_hint;
+        *seq_hint = seq.saturating_add(1);
+        let cand_rel = format!("media/takes/{slug}_imp_{seq:04}.mp4");
+        let cand_abs = root.join(&cand_rel);
+        match OpenOptions::new().write(true).create_new(true).open(&cand_abs) {
+            Ok(f) => break (cand_rel, cand_abs, f),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "reserve destination take {}: {e}",
+                    cand_abs.display()
+                ));
+            }
+        }
+    };
+
+    let copy_res = (|| -> io::Result<()> {
+        let mut src_f = File::open(src_video)?;
+        io::copy(&mut src_f, &mut dest_file)?;
+        dest_file.sync_data()?;
+        Ok(())
+    })();
+    drop(dest_file);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&dest_abs);
+        return Err(format!(
+            "copy take {} -> {}: {e}",
+            src_video.display(),
+            dest_abs.display()
+        ));
+    }
+
+    let video_ref = match FileRef::from_file(&dest_abs, &rel_path) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = fs::remove_file(&dest_abs);
+            return Err(format!("hash imported take {}: {e}", dest_abs.display()));
+        }
+    };
+
+    Ok(StagedTakeFile {
+        shot_id: shot_id.to_string(),
+        video_ref,
+        frame_count,
+        approve,
+    })
+}
+
+fn allocate_unique_take_id(
     project: &ProjectV4,
     history: &mut ProjectHistoryV4,
     shot_id: &str,
-) -> (String, String) {
+) -> String {
     let slug = slugify_id(shot_id);
-    let take_id = loop {
+    loop {
         let seq = history.allocate_take_seq(project);
         let cand = format!("tk_{slug}_imp_{seq:04}");
         if project.take(&cand).is_none() {
-            break cand;
+            return cand;
         }
-    };
-    let rel_path = loop {
-        let seq = history.allocate_asset_seq();
-        let cand = format!("media/takes/{slug}_imp_{seq:04}.mp4");
-        if !root.join(&cand).exists() {
-            break cand;
+    }
+}
+
+/// Commit staged takes inside `WorkspaceLockGuard` onto the freshly reloaded on-disk workspace,
+/// ensuring zero loss of concurrent GUI edits, live GPU takes, or parallel imports.
+fn commit_staged_takes_locked(
+    root: &Path,
+    staged: Vec<StagedTakeFile>,
+    undo_label: String,
+    asset_seq_floor: u64,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<TakeImportItem>, String> {
+    let _lock = WorkspaceLockGuard::acquire(root)?;
+    let (mut project, mut history) = load_v4_workspace(root)?;
+    history.next_asset_seq = history.next_asset_seq.max(asset_seq_floor);
+    let pre_snapshot = project.clone();
+
+    let mut items = Vec::with_capacity(staged.len());
+    for st in staged {
+        let shot_snapshot = project
+            .shot(&st.shot_id)
+            .cloned()
+            .ok_or_else(|| format!("shot '{}' not found in project", st.shot_id))?;
+        let take_id = allocate_unique_take_id(&project, &mut history, &shot_snapshot.id);
+        let rel_path = st.video_ref.path.clone();
+        let take = Take {
+            id: take_id.clone(),
+            shot_id: shot_snapshot.id.clone(),
+            origin: TakeOrigin::Imported,
+            video: st.video_ref,
+            in_frame: 0,
+            frame_count: st.frame_count,
+            parent_take_id: None,
+            repair_id: None,
+            recipe: None,
+            quality_tier: Some(shot_snapshot.quality_tier),
+            first_frame_sha256: shot_snapshot.current_first_frame_sha256(),
+        };
+        project
+            .append_take(take)
+            .map_err(|e| format!("append imported take '{take_id}': {e}"))?;
+
+        if st.frame_count != shot_snapshot.duration_frames {
+            warnings.push(format!(
+                "shot '{}': imported take '{}' has {}f vs planned {}f (planned duration preserved)",
+                shot_snapshot.id, take_id, st.frame_count, shot_snapshot.duration_frames
+            ));
         }
-    };
-    (take_id, rel_path)
+
+        if let Some(shot_mut) = project.shot_mut(&shot_snapshot.id) {
+            shot_mut.selected_take_id = Some(take_id.clone());
+            if st.approve {
+                shot_mut.approved_take_id = Some(take_id.clone());
+            }
+        }
+
+        items.push(TakeImportItem {
+            shot_id: shot_snapshot.id,
+            take_id,
+            video_rel_path: rel_path,
+            frame_count: st.frame_count,
+            planned_duration_frames: shot_snapshot.duration_frames,
+            approved: st.approve,
+            remarks_marked_fixed: 0,
+        });
+    }
+
+    history.push_undo(undo_label, pre_snapshot);
+    save_v4_workspace_pair_unlocked(root, &project, &history)?;
+    Ok(items)
 }
 
 fn is_take_unchanged_for_shot(
@@ -83,84 +224,6 @@ fn is_take_unchanged_for_shot(
     Ok(sel_take.video.sha256 == src_sha)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn import_one_into_loaded(
-    root: &Path,
-    ffmpeg: &Path,
-    project: &mut ProjectV4,
-    history: &mut ProjectHistoryV4,
-    shot_id: &str,
-    src_video: &Path,
-    approve: bool,
-    warnings: &mut Vec<String>,
-) -> Result<TakeImportItem, String> {
-    if !src_video.is_file() {
-        return Err(format!("source video file not found: {}", src_video.display()));
-    }
-    let shot_snapshot = project
-        .shot(shot_id)
-        .cloned()
-        .ok_or_else(|| format!("shot '{shot_id}' not found in project"))?;
-
-    let info = probe_video_info(ffmpeg, src_video)
-        .map_err(|e| format!("probe video '{}': {e}", src_video.display()))?;
-    let frame_count = info.frame_count.max(1);
-
-    let (take_id, rel_path) =
-        allocate_unique_import_take_and_rel(root, project, history, &shot_snapshot.id);
-    let dest_abs = root.join(&rel_path);
-    if let Some(parent) = dest_abs.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create takes directory {}: {e}", parent.display()))?;
-    }
-    fs::copy(src_video, &dest_abs)
-        .map_err(|e| format!("copy take {} -> {}: {e}", src_video.display(), dest_abs.display()))?;
-
-    let video_ref = FileRef::from_file(&dest_abs, &rel_path)
-        .map_err(|e| format!("hash imported take {}: {e}", dest_abs.display()))?;
-
-    let take = Take {
-        id: take_id.clone(),
-        shot_id: shot_snapshot.id.clone(),
-        origin: TakeOrigin::Imported,
-        video: video_ref,
-        in_frame: 0,
-        frame_count,
-        parent_take_id: None,
-        repair_id: None,
-        recipe: None,
-        quality_tier: Some(shot_snapshot.quality_tier),
-        first_frame_sha256: shot_snapshot.current_first_frame_sha256(),
-    };
-    project
-        .append_take(take)
-        .map_err(|e| format!("append imported take '{take_id}': {e}"))?;
-
-    if frame_count != shot_snapshot.duration_frames {
-        warnings.push(format!(
-            "shot '{}': imported take '{}' has {}f vs planned {}f (planned duration preserved)",
-            shot_snapshot.id, take_id, frame_count, shot_snapshot.duration_frames
-        ));
-    }
-
-    if let Some(shot_mut) = project.shot_mut(&shot_snapshot.id) {
-        shot_mut.selected_take_id = Some(take_id.clone());
-        if approve {
-            shot_mut.approved_take_id = Some(take_id.clone());
-        }
-    }
-
-    Ok(TakeImportItem {
-        shot_id: shot_snapshot.id,
-        take_id,
-        video_rel_path: rel_path,
-        frame_count,
-        planned_duration_frames: shot_snapshot.duration_frames,
-        approved: approve,
-        remarks_marked_fixed: 0,
-    })
-}
-
 /// Import a single MP4 take for `shot_id` with optional `changed_only` SHA-256 skip.
 /// Returns `Ok(None)` when `changed_only == true` and the shot's selected take already matches.
 pub fn import_take_for_shot_with_options(
@@ -170,35 +233,33 @@ pub fn import_take_for_shot_with_options(
     approve: bool,
     changed_only: bool,
 ) -> Result<Option<TakeImportItem>, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
-    if changed_only && is_take_unchanged_for_shot(&project, shot_id, src_video)? {
+    let (project, history) = load_v4_workspace(root)?;
+    let shot_canon = project
+        .shot(shot_id)
+        .map(|s| s.id.clone())
+        .ok_or_else(|| format!("shot '{shot_id}' not found in project"))?;
+    if changed_only && is_take_unchanged_for_shot(&project, &shot_canon, src_video)? {
         return Ok(None);
     }
 
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
-    let pre_snapshot = project.clone();
-    let mut warnings = Vec::new();
+    let mut seq_hint = history.next_asset_seq.max(1);
+    let staged = stage_take_file_unlocked(root, &ffmpeg, &shot_canon, src_video, &mut seq_hint, approve)?;
 
-    let item = import_one_into_loaded(
+    let mut warnings = Vec::new();
+    let mut items = commit_staged_takes_locked(
         root,
-        &ffmpeg,
-        &mut project,
-        &mut history,
-        shot_id,
-        src_video,
-        approve,
+        vec![staged],
+        format!("import-take: {shot_canon}"),
+        seq_hint,
         &mut warnings,
     )?;
-
-    history.push_undo(format!("import-take: {}", item.shot_id), pre_snapshot);
-    save_v4_workspace_pair(root, &project, &history)?;
     // V16: importing a new take moves prior video remarks to "Prior Version" automatically
     // without falsely stamping `fixed_watch_again = true` on unverified remarks.
-    Ok(Some(item))
+    Ok(items.pop())
 }
 
-/// Import a single MP4 take for `shot_id`, preserving `shot.duration_frames` and marking
-/// matching open/replied remarks with `fixed_watch_again = Some(true)`.
+/// Import a single MP4 take for `shot_id`, preserving `shot.duration_frames`.
 pub fn import_take_for_shot(
     root: &Path,
     shot_id: &str,
@@ -246,10 +307,9 @@ pub fn import_takes_from_dir_with_options(
         .collect();
     mp4_files.sort();
 
-    let (mut project, mut history) = load_v4_workspace(root)?;
-    let pre_snapshot = project.clone();
-
-    let mut imported = Vec::new();
+    let (project, history) = load_v4_workspace(root)?;
+    let mut seq_hint = history.next_asset_seq.max(1);
+    let mut staged = Vec::new();
     let mut unchanged_shots = Vec::new();
     let mut skipped_files = Vec::new();
     let mut warnings = Vec::new();
@@ -284,20 +344,17 @@ pub fn import_takes_from_dir_with_options(
             }
         };
 
-        let item = import_one_into_loaded(
+        staged.push(stage_take_file_unlocked(
             root,
             &ffmpeg,
-            &mut project,
-            &mut history,
             &shot_id,
             path,
+            &mut seq_hint,
             approve,
-            &mut warnings,
-        )?;
-        imported.push(item);
+        )?);
     }
 
-    if imported.is_empty() && unchanged_shots.is_empty() {
+    if staged.is_empty() && unchanged_shots.is_empty() {
         return Err(format!(
             "no matching <shot_id>.mp4 files found in {} ({} mp4 scanned)",
             film_dir.display(),
@@ -305,18 +362,25 @@ pub fn import_takes_from_dir_with_options(
         ));
     }
 
-    let total_remarks_marked_fixed = 0usize;
-    if !imported.is_empty() {
-        history.push_undo(format!("import-take batch ({} shots)", imported.len()), pre_snapshot);
-        save_v4_workspace_pair(root, &project, &history)?;
-    }
+    let imported = if !staged.is_empty() {
+        let count = staged.len();
+        commit_staged_takes_locked(
+            root,
+            staged,
+            format!("import-take batch ({count} shots)"),
+            seq_hint,
+            &mut warnings,
+        )?
+    } else {
+        Vec::new()
+    };
 
     Ok(TakeImportSummary {
         imported,
         unchanged_shots,
         skipped_files,
         warnings,
-        total_remarks_marked_fixed,
+        total_remarks_marked_fixed: 0,
     })
 }
 

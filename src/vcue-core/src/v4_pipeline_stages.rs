@@ -12,7 +12,7 @@ use crate::v4_pipeline_backends::{
     load_or_default_dispatcher, resolve_drop_dir, slugify_id, tier_to_prefilter_tier,
     tier_to_synth_style,
 };
-use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
+use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use std::collections::BTreeSet;
 use std::path::Path;
 use vcue_audio::{
@@ -100,7 +100,7 @@ pub(crate) fn run_stage_tts(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
     let shots = target_shot_ids(&project, req.shot_id.as_deref(), None)?;
     let mut line_ids: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -270,7 +270,7 @@ pub(crate) fn run_stage_tts(
 
     if mutated {
         history.push_undo("음성(TTS) 단계 실행", pre_snapshot);
-        save_v4_workspace_pair(root, &project, &history)?;
+        save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
     }
 
     Ok(StageRunReport {
@@ -291,7 +291,7 @@ pub(crate) fn run_stage_bgm(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
     let tier = req.tier_override.unwrap_or(QualityTier::Standard);
     let Some(anchor_shot_id) = pick_default_bgm_shot_id(&project, req.shot_id.as_deref()) else {
         return Err("chapter has no shots for BGM region anchoring".to_string());
@@ -433,7 +433,7 @@ pub(crate) fn run_stage_bgm(
 
     if mutated {
         history.push_undo("배경음악(BGM) 단계 실행", pre_snapshot);
-        save_v4_workspace_pair(root, &project, &history)?;
+        save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
     }
 
     Ok(StageRunReport {
@@ -454,7 +454,7 @@ pub(crate) fn run_stage_sheets(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
     let mut sheet_ids: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
     if let Some(ref sid) = req.shot_id {
@@ -647,7 +647,7 @@ pub(crate) fn run_stage_sheets(
 
     if mutated {
         history.push_undo("4면 캐릭터 시트 단계 실행", pre_snapshot);
-        save_v4_workspace_pair(root, &project, &history)?;
+        save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
     }
 
     Ok(StageRunReport {
@@ -668,7 +668,7 @@ pub(crate) fn run_stage_keyframes(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
     let shot_ids = target_shot_ids(&project, req.shot_id.as_deref(), req.max_items)?;
     let mut mutated = false;
     let mut items = Vec::new();
@@ -783,7 +783,7 @@ pub(crate) fn run_stage_keyframes(
     }
 
     if mutated {
-        save_v4_workspace_pair(root, &project, &history)?;
+        save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
     }
     Ok(StageRunReport {
         stage: ModelStage::ShotKeyframe,

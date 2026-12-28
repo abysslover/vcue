@@ -204,7 +204,7 @@ fn paint_v0_viewport(
 
     // Strict 4-tier visual fallback chain:
     // 1. Final / Selected Video Take -> 2. First-Frame Still PNG -> 3. V5b Blocking PNG -> 4. Slate
-    if let Some(frame) = state.current_proxy_frame() {
+    if let Some(frame) = state.current_proxy_frame().or_else(|| state.playback_hold_proxy_frame()) {
         blit_rgb_scaled(
             buf,
             width,

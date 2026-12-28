@@ -386,6 +386,23 @@ impl WorkbenchState {
             .map(|frame| ((sheet_idx, angle_idx % 5), frame));
     }
 
+    /// Visual-only fallback while playing: hold the nearest prior decoded proxy frame so heavy
+    /// CPU load never flashes a text slate card while the background prefetcher catches up.
+    pub fn playback_hold_proxy_frame(&self) -> Option<&vcue_splice::RgbFrame> {
+        if !self.playing {
+            return None;
+        }
+        let active_id = self.active_preview_take().map(|t| t.id.as_str())?;
+        if self.proxy_take_id.as_deref() != Some(active_id) {
+            return None;
+        }
+        self.proxy_window
+            .as_ref()?
+            .ring
+            .nearest_prior_clean(self.playhead_frame, 0)
+            .map(|(_, f)| f)
+    }
+
     /// Clear any active dragged review range if `shot_idx` does not overlap that range (V17 #3).
     pub(crate) fn clear_stale_review_range_for_shot(&mut self, shot_idx: usize) {
         let Some((rs, re)) = self.active_review_range() else {

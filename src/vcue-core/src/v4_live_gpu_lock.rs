@@ -71,6 +71,8 @@ mod unix_flock {
     use std::fs::File;
     use std::io::{Error, ErrorKind};
     use std::os::unix::io::AsRawFd;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
@@ -95,12 +97,29 @@ mod unix_flock {
             Err(err)
         }
 
-        pub fn acquire_blocking(file: File) -> std::io::Result<Self> {
-            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
-            if rc != 0 {
-                return Err(Error::last_os_error());
+        pub fn acquire_with_timeout(file: File, timeout: Duration) -> std::io::Result<Self> {
+            let deadline = Instant::now() + timeout;
+            let mut backoff = Duration::from_millis(5);
+            loop {
+                let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+                if rc == 0 {
+                    return Ok(Self(file));
+                }
+                let err = Error::last_os_error();
+                if err.kind() != ErrorKind::WouldBlock && err.raw_os_error() != Some(11) {
+                    return Err(err);
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(Error::new(
+                        ErrorKind::TimedOut,
+                        "timed out waiting for OS file lock",
+                    ));
+                }
+                let rem = deadline.saturating_duration_since(now);
+                thread::sleep(backoff.min(rem));
+                backoff = (backoff * 2).min(Duration::from_millis(50));
             }
-            Ok(Self(file))
         }
     }
 
@@ -114,6 +133,7 @@ mod unix_flock {
 #[cfg(not(unix))]
 mod unix_flock {
     use std::fs::File;
+    use std::time::Duration;
 
     pub struct OsFileLock(File);
 
@@ -122,7 +142,7 @@ mod unix_flock {
             Ok(Some(Self(file)))
         }
 
-        pub fn acquire_blocking(file: File) -> std::io::Result<Self> {
+        pub fn acquire_with_timeout(file: File, _timeout: Duration) -> std::io::Result<Self> {
             Ok(Self(file))
         }
     }

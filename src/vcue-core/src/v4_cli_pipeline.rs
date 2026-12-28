@@ -8,7 +8,8 @@ use crate::v4_import::import_director_to_v4;
 use crate::v4_pipeline::{promote_shot_tier, run_production_phase, run_stage, StageRunRequest};
 use crate::v4_pipeline_audio::run_chapter_prefilter;
 use crate::v4_pipeline_backends::load_or_default_catalog;
-use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
+use crate::v4_workflow::load_v4_workspace;
+use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use vcue_job::{
@@ -600,7 +601,7 @@ pub(crate) fn cmd_import_bgm_plan(
         }
     };
 
-    let (mut project, mut history) = match load_v4_workspace(root) {
+    let (mut project, mut history, base_project, base_sha) = match load_v4_workspace_for_merge(root) {
         Ok(loaded) => loaded,
         Err(e) => return CommandOutcome::err("import-bgm-plan", 1, false, e),
     };
@@ -608,7 +609,7 @@ pub(crate) fn cmd_import_bgm_plan(
         Ok(n) => n,
         Err(e) => return CommandOutcome::err("import-bgm-plan", 1, false, e),
     };
-    if let Err(e) = save_v4_workspace_pair(root, &project, &history) {
+    if let Err(e) = save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history) {
         return CommandOutcome::err("import-bgm-plan", 1, false, e);
     }
 

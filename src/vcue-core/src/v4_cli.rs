@@ -8,9 +8,8 @@ use crate::v4_sample::create_gen09_sample_project;
 use crate::v4_subtitles::export_v4_subtitles_srt_for_part;
 use crate::v4_take_import::{import_take_for_shot_with_options, import_takes_from_dir_with_options};
 use crate::v4_voice_import::{import_voice_for_line, import_voices_from_dir};
-use crate::v4_workflow::{
-    export_v4_chapter_for_part, load_v4_workspace, save_v4_workspace_pair, ExportMode,
-};
+use crate::v4_workflow::{export_v4_chapter_for_part, load_v4_workspace, ExportMode};
+use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use vcue_model::PROJECT_V4_FILENAME;
@@ -619,7 +618,7 @@ pub(crate) fn cmd_bgm_label(
         );
     };
 
-    let (mut project, mut history) = match load_v4_workspace(root) {
+    let (mut project, mut history, base_project, base_sha) = match load_v4_workspace_for_merge(root) {
         Ok(loaded) => loaded,
         Err(e) => return CommandOutcome::err("bgm-label", 1, false, e),
     };
@@ -629,7 +628,7 @@ pub(crate) fn cmd_bgm_label(
         Err(e) => return CommandOutcome::err("bgm-label", 1, false, e),
     };
 
-    if let Err(e) = save_v4_workspace_pair(root, &project, &history) {
+    if let Err(e) = save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history) {
         return CommandOutcome::err("bgm-label", 1, false, e);
     }
 

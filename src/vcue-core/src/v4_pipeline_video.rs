@@ -12,9 +12,8 @@ use crate::v4_pipeline_backends::{
     tier_to_repair_engine, tier_to_synth_style,
 };
 use crate::v4_pipeline_stages::target_shot_ids;
-use crate::v4_workflow::{
-    create_repair_and_splice_candidate, load_v4_workspace, save_v4_workspace_pair,
-};
+use crate::v4_workflow::{create_repair_and_splice_candidate, load_v4_workspace};
+use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use std::path::Path;
 use vcue_job::{
     ComfyUiPayloadRequest, LocalFileDropResolver, ModelBackendKind, ModelCatalog, ModelStage,
@@ -31,9 +30,9 @@ pub(crate) fn run_stage_video_shots(
     catalog: &ModelCatalog,
     backend: ModelBackendKind,
 ) -> Result<StageRunReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
     let shot_ids = target_shot_ids(&project, req.shot_id.as_deref(), req.max_items)?;
-    let pre_snapshot = project.clone();
+    let pre_snapshot = base_project.clone();
     let mut mutated = false;
     let mut items = Vec::new();
     let mut tickets_emitted = Vec::new();
@@ -285,7 +284,7 @@ pub(crate) fn run_stage_video_shots(
 
     if mutated {
         history.push_undo("샷 영상 생성 단계 실행", pre_snapshot);
-        save_v4_workspace_pair(root, &project, &history)?;
+        save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
     }
 
     Ok(StageRunReport {

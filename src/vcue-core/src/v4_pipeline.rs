@@ -10,7 +10,8 @@ use crate::v4_pipeline_stages::{
     run_stage_bgm, run_stage_keyframes, run_stage_sheets, run_stage_tts,
 };
 use crate::v4_pipeline_video::{run_stage_repair_bridge, run_stage_video_shots};
-use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
+use crate::v4_workflow::load_v4_workspace;
+use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use vcue_job::{
@@ -341,7 +342,7 @@ fn run_highlight_shot_sequence(
                 )?);
             }
             if backend != ModelBackendKind::ComfyUiWorkflow {
-                let (mut p_lock, h_lock) = load_v4_workspace(root)?;
+                let (mut p_lock, mut h_lock, base_lock, base_sha) = load_v4_workspace_for_merge(root)?;
                 let mut locked_any = false;
                 let sids_to_lock: Vec<String> = p_lock
                     .shot(sid)
@@ -356,7 +357,7 @@ fn run_highlight_shot_sequence(
                     }
                 }
                 if locked_any {
-                    save_v4_workspace_pair(root, &p_lock, &h_lock)?;
+                    save_v4_workspace_pair_merging_disk(root, Some(&base_lock), base_sha.as_deref(), &mut p_lock, &mut h_lock)?;
                 }
             }
         }
@@ -398,13 +399,13 @@ pub fn promote_shot_tier(
     shot_id: &str,
     target_tier: QualityTier,
 ) -> Result<TierPromoteReport, String> {
-    let (mut project, mut history) = load_v4_workspace(root)?;
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
     let previous_tier = project
         .shot(shot_id)
         .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
         .quality_tier;
 
-    let pre_snapshot = project.clone();
+    let pre_snapshot = base_project.clone();
     history.push_undo(
         format!(
             "샷 등급 변경 ({shot_id}: {} -> {})",
@@ -417,7 +418,7 @@ pub fn promote_shot_tier(
     if let Some(shot_mut) = project.shot_mut(shot_id) {
         shot_mut.quality_tier = target_tier;
     }
-    save_v4_workspace_pair(root, &project, &history)?;
+    save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
 
     let impact = project.compute_change_impact();
     let tier_summary = audit_project_tiers_with_history(&project, Some(&history));
