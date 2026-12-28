@@ -414,8 +414,15 @@ impl ApplicationHandler for VcueApp {
                     if self.state.focused_text_input == Some(TextInputTarget::RemarkInput)
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
-                        self.state.apply_action(Action::SubmitRemark);
-                        self.state.apply_action(Action::BlurTextInput);
+                        if self.state.ime_preedit.is_some() {
+                            return;
+                        }
+                        if self.modifiers.shift_key() {
+                            self.state.apply_action(Action::CommitText("\n".to_string()));
+                        } else {
+                            self.state.apply_action(Action::SubmitRemark);
+                            self.state.apply_action(Action::BlurTextInput);
+                        }
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }

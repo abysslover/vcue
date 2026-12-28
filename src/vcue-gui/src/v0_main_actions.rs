@@ -386,11 +386,35 @@ impl WorkbenchState {
             .map(|frame| ((sheet_idx, angle_idx % 5), frame));
     }
 
+    /// Clear any active dragged review range if `shot_idx` does not overlap that range (V17 #3).
+    pub(crate) fn clear_stale_review_range_for_shot(&mut self, shot_idx: usize) {
+        let Some((rs, re)) = self.active_review_range() else {
+            return;
+        };
+        let tl = self.chapter_timeline();
+        let overlaps = tl
+            .span(shot_idx)
+            .map(|sp| rs < sp.global_end_excl && re >= sp.global_start)
+            .unwrap_or(false);
+        if !overlaps {
+            self.review.review_range_start = None;
+            self.review.review_range_end = None;
+            if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
+                self.review.review_loop_mode = ReviewLoopMode::Chapter;
+            }
+        }
+    }
+
     /// Dispatch V0 Main Screen & V13 Character Sheet actions. Returns `true` if handled.
     pub(crate) fn apply_v0_action(&mut self, action: Action) -> bool {
         match action {
             Action::ScrollSheetList(delta) => {
-                let max_sc = self.project.sheets.len().saturating_sub(1);
+                let cap = self.v0.sheet_list_max_scroll.get();
+                let max_sc = if cap > 0 || self.project.sheets.len() <= 1 {
+                    cap
+                } else {
+                    self.project.sheets.len().saturating_sub(1)
+                };
                 self.v0.sheet_list_scroll = (self.v0.sheet_list_scroll as isize + delta as isize)
                     .clamp(0, max_sc as isize) as usize;
                 true
@@ -417,6 +441,7 @@ impl WorkbenchState {
             }
             Action::JumpToScriptShot(shot_idx) => {
                 self.v0.last_manual_scroll = Some(Instant::now());
+                self.clear_stale_review_range_for_shot(shot_idx);
                 let tl = self.chapter_timeline();
                 if let Some(span) = tl.span(shot_idx) {
                     let target_g = span.global_start;
@@ -429,7 +454,8 @@ impl WorkbenchState {
                     if was_playing && self.review.review_speed.is_realtime() && !self.audio_muted {
                         let _ = self.audio_player.play_from_frame(self.playhead_frame);
                     }
-                    self.status_line = format!("Jumped to {shot_id} (global {target_g})");
+                    let loc = format!("{shot_id} (g{target_g})");
+                    self.status_line = self.i18n.tf("video.review.jumped", &[("ref", &loc)]);
                 }
                 true
             }

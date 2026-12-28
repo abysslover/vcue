@@ -2,7 +2,7 @@
 //! Time`, newest first, 10 rows/page, status filter pills with counts, and clickable inline
 //! detail pane with full text, reply, and jump).
 
-use crate::paint_remarks::paint_board_pagination;
+use crate::paint_remarks::{format_short_time, paint_board_pagination};
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
 use cosmic_text::{FontSystem, SwashCache};
@@ -41,15 +41,6 @@ fn format_board_location(ctx: &RemarkContext) -> String {
         }
     } else {
         ctx.tab.clone()
-    }
-}
-
-fn format_short_time(iso: &str) -> String {
-    let trimmed = iso.trim();
-    if trimmed.len() >= 16 && trimmed.as_bytes().get(10) == Some(&b'T') {
-        format!("{} {}", &trimmed[5..10], &trimmed[11..16])
-    } else {
-        trimmed.chars().take(16).collect()
     }
 }
 
@@ -320,6 +311,11 @@ pub(crate) fn paint_remarks_drawer_overlay(
     y += hdr_h + 2.0;
 
     if page_slice.is_empty() {
+        let empty_key = if state.remarks.items.is_empty() {
+            "remarks.empty"
+        } else {
+            "remarks.board.empty_filtered"
+        };
         controls.text_styled(
             fs,
             swash,
@@ -329,7 +325,7 @@ pub(crate) fn paint_remarks_drawer_overlay(
             x + 8.0,
             y + 12.0,
             (x + w) as i32,
-            i18n.t("remarks.empty"),
+            i18n.t(empty_key),
             false,
             84,
             color_from_argb(TEXT_MUTED),

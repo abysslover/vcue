@@ -590,7 +590,9 @@ impl WorkbenchState {
             return None;
         }
         let win = self.proxy_window.as_ref()?;
-        win.ring.get(self.playhead_frame)
+        win.ring.get(self.playhead_frame).or_else(|| {
+            self.playing.then(|| win.ring.nearest_prior_clean(self.playhead_frame, 0).map(|(_, f)| f)).flatten()
+        })
     }
 
     pub fn proxy_ring_bytes(&self) -> usize {

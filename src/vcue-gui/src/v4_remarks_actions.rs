@@ -91,18 +91,17 @@ impl WorkbenchState {
         let (range_start_global, range_end_global, range_start_frame, range_end_frame) =
             if let Some(gf) = global_frame {
                 let tl = self.chapter_timeline();
-                if let Some((rs_g, re_g)) = self.active_review_range() {
+                let valid_range = self.active_review_range().filter(|&(rs_g, re_g)| {
+                    tl.span(self.selected_shot)
+                        .map(|sp| rs_g < sp.global_end_excl && re_g >= sp.global_start)
+                        .unwrap_or(false)
+                });
+                if let Some((rs_g, re_g)) = valid_range {
                     let (rs_f, re_f) = if let Some(span) = tl.span(self.selected_shot) {
                         let max_f = span.duration_frames.saturating_sub(1);
-                        if rs_g < span.global_end_excl && re_g >= span.global_start {
-                            let sf = rs_g.saturating_sub(span.global_start).min(max_f);
-                            let ef = re_g.saturating_sub(span.global_start).min(max_f);
-                            (Some(sf), Some(ef))
-                        } else {
-                            let sf = tl.locate_global_clamped(rs_g).map(|(_, l, _)| l);
-                            let ef = tl.locate_global_clamped(re_g).map(|(_, l, _)| l);
-                            (sf, ef)
-                        }
+                        let sf = rs_g.saturating_sub(span.global_start).min(max_f);
+                        let ef = re_g.saturating_sub(span.global_start).min(max_f);
+                        (Some(sf), Some(ef))
                     } else {
                         (local_frame, local_frame)
                     };

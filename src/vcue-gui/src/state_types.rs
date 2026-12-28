@@ -235,6 +235,7 @@ pub struct V0MainState {
     pub(crate) last_saved_project_sha: Option<String>,
     pub(crate) last_saved_project_snapshot: Option<ProjectV4>,
     pub sheet_list_scroll: usize,
+    pub sheet_list_max_scroll: std::cell::Cell<usize>,
     pub sheet_lightbox: Option<(usize, usize)>,
     pub lightbox_frame: Option<((usize, usize), RgbFrame)>,
     pub show_shot_chars: bool,
@@ -260,6 +261,7 @@ impl V0MainState {
         self.last_saved_project_sha = None;
         self.last_saved_project_snapshot = None;
         self.sheet_list_scroll = 0;
+        self.sheet_list_max_scroll.set(0);
         self.sheet_lightbox = None;
         self.lightbox_frame = None;
         self.show_shot_chars = false;

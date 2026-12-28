@@ -173,12 +173,15 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
             (castSheets.length === 0
               ? '<div class="section-sub">' + esc(t("characters.used_by_none", "No linked characters yet.")) + "</div>"
               : '<div class="cast-chips">' +
-                  castSheets.map((item) =>
-                    '<button class="cast-chip" data-act="tab" data-tab="characters" title="' + esc(item.sheet.outfit || "") + '">' +
-                      '<span>' + esc(item.sheet.character_id) + "</span>" +
-                      (item.sheet.age ? '<span class="section-sub">(' + esc(item.sheet.age) + ")</span>" : "") +
-                    "</button>"
-                  ).join("") +
+                  castSheets.map((item) => {
+                    const sl = ((S.data && S.data.sheet_labels) || {})[item.sheet.id] || {};
+                    const dn = sl.display_name || item.sheet.display_name || item.sheet.character_id || "";
+                    const da = sl.age_label || item.sheet.age_label || item.sheet.age || "";
+                    return '<button class="cast-chip" data-act="tab" data-tab="characters" title="' + esc(item.sheet.outfit || "") + '">' +
+                      '<span>' + esc(dn) + "</span>" +
+                      (da ? '<span class="section-sub">(' + esc(da) + ")</span>" : "") +
+                    "</button>";
+                  }).join("") +
                 "</div>") +
           "</div>" +
           '<div class="card-subtle">' +
@@ -254,11 +257,10 @@ pub const JS_PLAN_CHARS: &str = r#####"(function () {
           '<div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:0">' +
             '<div class="row" style="gap:6px">' +
               '<strong style="font-size:15px">' + esc(dispTitle) + "</strong>" +
-              '<span class="mono section-sub">' + esc(sh.character_id || "") + (sh.age ? " / " + esc(sh.age) : "") + "</span>" +
             "</div>" +
             '<div class="row" style="flex:1;min-width:0">' +
-              '<input type="text" style="flex:1;min-width:120px;font-weight:600" value="' + esc(sh.character_id || "") + '" data-orig="' + esc(sh.character_id || "") + '" data-blur="char-name" data-sheet-idx="' + idx + '" placeholder="' + esc(t("characters.name_placeholder", "Character Name")) + '" />' +
-              '<input type="text" style="width:110px" value="' + esc(sh.age || "") + '" data-orig="' + esc(sh.age || "") + '" data-blur="char-age" data-sheet-idx="' + idx + '" placeholder="Age / Era" />' +
+              '<input type="text" style="flex:1;min-width:120px;font-weight:600" value="' + esc(dispName) + '" data-orig="' + esc(dispName) + '" data-blur="char-name" data-sheet-idx="' + idx + '" placeholder="' + esc(t("characters.name_placeholder", "Character Name")) + '" />' +
+              '<input type="text" style="width:110px" value="' + esc(dispAge) + '" data-orig="' + esc(dispAge) + '" data-blur="char-age" data-sheet-idx="' + idx + '" placeholder="Age / Era" />' +
             "</div>" +
           "</div>" +
           '<div class="row">' +

@@ -103,6 +103,7 @@ pub(crate) fn paint_sheets_tab(
             .floor()
             .max(1.0) as usize;
         let max_scroll = total_sheets.saturating_sub(max_visible);
+        state.v0.sheet_list_max_scroll.set(max_scroll);
         let start_idx = state.v0.sheet_list_scroll.min(max_scroll);
         let mut drawn = 0usize;
 

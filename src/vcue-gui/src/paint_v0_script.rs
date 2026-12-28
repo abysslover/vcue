@@ -45,6 +45,11 @@ fn display_speaker_name(state: &WorkbenchState, entry: &ScriptEntry) -> String {
     if is_narrator_speaker(raw) {
         return state.i18n.t("v0.speaker.narrator").to_string();
     }
+    if let Some(sh) = state.project.sheets.iter().find(|s| {
+        s.character_id.eq_ignore_ascii_case(raw) || s.id.eq_ignore_ascii_case(raw)
+    }) {
+        return vcue_model::sheet_display_name(&state.project, sh, state.i18n.active_code());
+    }
     match raw.to_ascii_lowercase().as_str() {
         "chr_era1_noah" | "noah" => "노아".to_string(),
         "chr_era1_shem" | "shem" => "셈".to_string(),

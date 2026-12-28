@@ -479,51 +479,6 @@ pub(crate) fn paint_v0_waveform_panel(
     }
 
     // --- SHARED OVERLAYS SPANNING BOTH LANES ---
-    // 5. White vertical Act border ticks with short labels (`1막`, `2막`, ...)
-    let has_parts = !wf.part_borders.is_empty();
-    let act_lbl_y = if has_parts { wr[1] + 14.0 } else { wr[1] + 2.0 };
-    for (frac, act_lbl) in &wf.act_borders {
-        let ax = x_for_frac(*frac) as i32;
-        vline(buf, width, height, ax, wy0 + 1, wh - 2, ACT_TICK_WHITE);
-        let short = short_act_label(act_lbl);
-        controls.text_styled(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            (ax + 4) as f32,
-            act_lbl_y,
-            (wr[2] - 4.0) as i32,
-            &short,
-            true,
-            72,
-            color_from_argb(ACT_TICK_WHITE),
-        );
-    }
-
-    // 5.25 Taller crisp violet Part (`부`) border ticks & labels (`1부`, `2부`)
-    for (frac, part_lbl) in &wf.part_borders {
-        let px = x_for_frac(*frac) as i32;
-        rect(buf, width, height, px, wy0, 2, wh, PART_TICK_VIOLET);
-        let tag_w = (controls.width(fs, part_lbl) * 0.78 + 8.0).clamp(24.0, 64.0) as i32;
-        rect(buf, width, height, px + 2, wy0 + 1, tag_w, 13, PART_TAG_BG);
-        controls.text_styled(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            (px + 5) as f32,
-            wr[1] + 1.0,
-            (wr[2] - 4.0) as i32,
-            part_lbl,
-            true,
-            72,
-            color_from_argb(PART_TICK_VIOLET),
-        );
-    }
-
     // 5.5 Translucent cyan/blue highlight for active dragged/selected review range
     let total_f = total_frames as f32;
     if let Some((rs, re)) = state.active_review_range() {
@@ -546,7 +501,7 @@ pub(crate) fn paint_v0_waveform_panel(
         );
     }
 
-    // 6. Red vertical Remark pins (V16: current-version remarks only; clickable to jump)
+    // 6. Red vertical Remark pins (V16: current-version only; drawn BEFORE act/part pills so labels stay legible)
     for rem in &state.remarks.items {
         if !vcue_model::remark_is_current(&state.project, rem) {
             continue;
@@ -577,6 +532,53 @@ pub(crate) fn paint_v0_waveform_panel(
         controls.target(
             [px - 4.0, wr[1], px + 5.0, wr[3]],
             Action::ScrubGlobalFrame(clamped),
+        );
+    }
+
+    // 6.5 White vertical Act border ticks with dark pill labels (`1막`, `2막`, ...) on top of pins
+    let has_parts = !wf.part_borders.is_empty();
+    let act_lbl_y = if has_parts { wr[1] + 15.0 } else { wr[1] + 2.0 };
+    for (frac, act_lbl) in &wf.act_borders {
+        let ax = x_for_frac(*frac) as i32;
+        vline(buf, width, height, ax, wy0 + 1, wh - 2, ACT_TICK_WHITE);
+        let short = short_act_label(act_lbl);
+        let aw = (controls.width(fs, &short) * 0.76 + 8.0).clamp(24.0, 96.0) as i32;
+        rect(buf, width, height, ax + 2, (act_lbl_y as i32).saturating_sub(1), aw, 13, 0xD80A_0E16);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            (ax + 5) as f32,
+            act_lbl_y,
+            (wr[2] - 4.0) as i32,
+            &short,
+            true,
+            72,
+            color_from_argb(ACT_TICK_WHITE),
+        );
+    }
+
+    // 6.75 Taller crisp violet Part (`부`) border ticks & labels (`1부`, `2부`) on top
+    for (frac, part_lbl) in &wf.part_borders {
+        let px = x_for_frac(*frac) as i32;
+        rect(buf, width, height, px, wy0, 2, wh, PART_TICK_VIOLET);
+        let tag_w = (controls.width(fs, part_lbl) * 0.78 + 8.0).clamp(24.0, 64.0) as i32;
+        rect(buf, width, height, px + 2, wy0 + 1, tag_w, 13, PART_TAG_BG);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            (px + 5) as f32,
+            wr[1] + 1.0,
+            (wr[2] - 4.0) as i32,
+            part_lbl,
+            true,
+            72,
+            color_from_argb(PART_TICK_VIOLET),
         );
     }
 

@@ -681,8 +681,14 @@ pub const JS_CORE: &str = r#####"(function () {
 
   function isEditableTarget(target) {
     if (!target) return false;
+    if (target.isContentEditable) return true;
     const tag = (target.tagName || "").toUpperCase();
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      const tp = (target.type || "text").toLowerCase();
+      return !["range", "button", "checkbox", "radio", "submit", "reset", "color"].includes(tp);
+    }
+    return false;
   }
 
   function bindGlobalEvents() {

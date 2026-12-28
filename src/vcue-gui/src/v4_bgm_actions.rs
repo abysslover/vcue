@@ -433,6 +433,7 @@ impl WorkbenchState {
     pub(crate) fn rebuild_live_audio_after_track_change(&mut self) {
         self.bgm_ui.chapter_mix_cache_gen = None;
         self.bgm_ui.chapter_mix_track_key = None;
+        self.v0.chapter_audio_loaded = false;
         if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
             let ratio = if self.bgm_preview_dur_sec > 0.0 {
                 (self.bgm_preview_pos_sec / self.bgm_preview_dur_sec).clamp(0.0, 1.0) as f32

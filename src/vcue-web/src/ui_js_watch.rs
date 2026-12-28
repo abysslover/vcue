@@ -132,14 +132,19 @@ pub const JS_WATCH: &str = r#####"(function () {
       const rs = Math.min(W.rangeStartGlobal, W.rangeEndGlobal);
       const re = Math.max(W.rangeStartGlobal, W.rangeEndGlobal);
       const startPos = shotAndLocalForGlobal(rs);
+      const endPos = shotAndLocalForGlobal(re);
       const startShot = watchShots()[startPos.idx];
+      const endShot = watchShots()[endPos.idx];
       ctx.range_start_global = rs;
       ctx.range_end_global = re;
       if (startShot) {
         ctx.shot_id = startShot.id;
         ctx.video_path = startShot.video_path || ctx.video_path;
         ctx.range_start_frame = startPos.local;
-        ctx.range_end_frame = Math.min(Math.max(1, startShot.duration_frames || 1) - 1, Math.max(startPos.local, re - startShot.start_frame));
+        ctx.range_end_frame = (endShot && endShot.id === startShot.id)
+          ? endPos.local
+          : endPos.local;
+        if (endShot && endShot.id !== startShot.id) ctx.cross_shot_end_id = endShot.id;
         ctx.local_frame = startPos.local;
         ctx.global_frame = rs;
         ctx.chapter_time_sec = Math.round((rs / fps) * 100) / 100;
@@ -209,7 +214,14 @@ pub const JS_WATCH: &str = r#####"(function () {
     const sh = watchShots();
     if (!sh.length) return;
     if (W.loopMode === "range" && hasRange()) {
-      seekToGlobalFrame(Math.min(W.rangeStartGlobal, W.rangeEndGlobal), true);
+      const rs = Math.min(W.rangeStartGlobal, W.rangeEndGlobal);
+      const re = Math.max(W.rangeStartGlobal, W.rangeEndGlobal);
+      const cur = sh[W.shotIdx];
+      if (cur && cur.end_frame <= re && W.shotIdx + 1 < sh.length) {
+        seekToShotAndFrame(W.shotIdx + 1, 0, true);
+      } else {
+        seekToGlobalFrame(rs, true);
+      }
     } else if (W.loopMode === "shot") {
       seekToShotAndFrame(W.shotIdx, 0, true);
     } else {
@@ -455,7 +467,7 @@ pub const JS_WATCH: &str = r#####"(function () {
           '<span id="watch-remark-ctx" class="watch-ctx-pill">' + esc(ctxPill) + "</span>" +
         "</div>" +
         '<div class="watch-remark-bar">' +
-          '<input id="watch-remark-input" class="watch-remark-input" type="text" value="' + esc(W.remarkDraft) + '" placeholder="' + esc(t("remarks.placeholder", "Leave a remark for the agent (context auto-attached)...")) + '" data-input="watch-remark-input" />' +
+          '<textarea id="watch-remark-input" class="watch-remark-input" rows="2" placeholder="' + esc(t("remarks.placeholder", "Leave a remark for the agent (context auto-attached)...")) + '" data-input="watch-remark-input">' + esc(W.remarkDraft) + "</textarea>" +
           '<button class="btn btn-sm btn-primary" data-act="watch-send-remark">' + esc(t("remarks.send", "Send")) + "</button>" +
         "</div>" +
         '<div id="watch-remarks-list">' + P.renderRemarksListHtml(W, sh ? sh.id : "", fps) + "</div>" +
@@ -480,12 +492,15 @@ pub const JS_WATCH: &str = r#####"(function () {
     const remInp = document.getElementById("watch-remark-input");
     if (remInp && !remInp.dataset.bound) {
       remInp.dataset.bound = "1";
-      remInp.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); submitRemark(); } });
+      remInp.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); submitRemark(); }
+      });
     }
     const jumpInp = document.getElementById("watch-jump-input");
     if (jumpInp && !jumpInp.dataset.bound) {
       jumpInp.dataset.bound = "1";
-      jumpInp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); runJumpInput(); } });
+      jumpInp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); runJumpInput(); jumpInp.blur(); } });
     }
     if (W.playing && W.rafId === null) { W.lastTickTs = performance.now(); W.rafId = requestAnimationFrame(onPlaybackTick); }
   }
@@ -566,12 +581,16 @@ pub const JS_WATCH: &str = r#####"(function () {
       seekToGlobalFrame(c.global_frame, true);
     }
     V.render();
+    const vp = document.getElementById("watch-viewport");
+    if (vp && vp.scrollIntoView) vp.scrollIntoView({ behavior: "smooth", block: "start" });
     if (autoplay) startPlayback();
   }
 
   function runJumpInput() {
     const raw = (W.jumpDraft || "").trim();
     if (!raw) return;
+    const jEl = document.getElementById("watch-jump-input");
+    if (jEl && document.activeElement === jEl) jEl.blur();
     const sh = watchShots();
     const byId = sh.findIndex((s) => s.id.toLowerCase() === raw.toLowerCase());
     if (byId >= 0) { seekToShotAndFrame(byId, 0, true); return; }

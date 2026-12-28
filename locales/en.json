@@ -650,5 +650,9 @@
   "remarks.prior.still_here": "Still Here",
   "remarks.prior.resolved_toast": "Marked {id} as resolved",
   "remarks.prior.carried_toast": "Carried forward {old} -> {new} on current version",
-  "remarks.prior.from_parent": "Carried from {parent}"
+  "remarks.prior.from_parent": "Carried from {parent}",
+  "remarks.board.empty_filtered": "No remarks match this filter.",
+  "status.playing_fmt": "Playing ({fps}fps {speed}, speaker: {speaker})",
+  "status.paused_at_fmt": "Paused at frame #{frame}",
+  "status.sheet_selected_fmt": "Character: {title} | {outfit}"
 }

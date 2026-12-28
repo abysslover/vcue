@@ -284,11 +284,11 @@ impl WorkbenchState {
             Action::SelectShot(idx) | Action::SelectSegment(idx) => {
                 if idx < self.project.chapter.shot_ids.len() {
                     self.selected_shot = idx;
+                    self.clear_stale_review_range_for_shot(idx);
                     self.sync_shot_context(Some(0));
                     self.persist_history_only();
                     if let Some(shot) = self.current_shot() {
-                        self.status_line =
-                            format!("Selected shot: {} ({}f)", shot.title, shot.duration_frames);
+                        self.status_line = format!("{} ({}f)", shot.id, shot.duration_frames);
                     }
                 }
             }
@@ -307,8 +307,10 @@ impl WorkbenchState {
                     self.selected_sheet = idx;
                     self.refresh_selected_sheet_views();
                     let s = &self.project.sheets[idx];
-                    self.status_line =
-                        format!("Character sheet: {} / {} / {}", s.character_id, s.age, s.outfit);
+                    let title = vcue_model::sheet_title_display(&self.project, s, self.i18n.active_code());
+                    self.status_line = self
+                        .i18n
+                        .tf("status.sheet_selected_fmt", &[("title", &title), ("outfit", &s.outfit)]);
                 }
             }
             Action::SelectViewAngle(idx) => {
@@ -484,7 +486,9 @@ impl WorkbenchState {
         self.review.review_frame_accum = 0.0;
         self.sync_clock.seek_frame(self.playhead_frame as u64);
         if self.playing {
-            if !self.audio_player.has_loaded_audio() && !self.is_demo {
+            if (!self.audio_player.has_loaded_audio() || !self.v0.chapter_audio_loaded)
+                && !self.is_demo
+            {
                 self.refresh_shot_audio_player();
             }
             match self.seam_loop {
@@ -511,15 +515,16 @@ impl WorkbenchState {
                 }
             }
             self.maybe_request_proxy_prefetch(self.playhead_frame);
-            self.status_line = format!(
-                "Playing ({}fps {}, speaker: {})",
-                self.project.chapter.fps.max(1),
-                self.review.review_speed.label(),
-                self.audio_output_status()
+            let fps_s = self.project.chapter.fps.max(1).to_string();
+            let spk = self.audio_output_status().to_string();
+            self.status_line = self.i18n.tf(
+                "status.playing_fmt",
+                &[("fps", &fps_s), ("speed", self.review.review_speed.label()), ("speaker", &spk)],
             );
         } else {
             self.audio_player.pause();
-            self.status_line = format!("Paused at frame #{}", self.playhead_frame);
+            let f_s = self.playhead_frame.to_string();
+            self.status_line = self.i18n.tf("status.paused_at_fmt", &[("frame", &f_s)]);
         }
     }
 

@@ -671,6 +671,14 @@ pub const WATCH_CSS: &str = r#####"
 }
 .rem-prior-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .rem-prior-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+textarea.watch-remark-input {
+  resize: vertical;
+  min-height: 40px;
+  max-height: 112px;
+  line-height: 1.4;
+  font-family: inherit;
+  padding: 6px 10px;
+}
 
 @media (max-width: 980px) {
   .watch-top { grid-template-columns: 1fr; }

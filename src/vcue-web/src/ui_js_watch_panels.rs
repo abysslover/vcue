@@ -22,6 +22,9 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
   function formatContextPill(ctx) {
     if (!ctx || !ctx.shot_id) return "watch";
     const timeTxt = ctx.chapter_time_sec != null ? " (" + fmtSec(ctx.chapter_time_sec) + ")" : "";
+    if (ctx.cross_shot_end_id && ctx.cross_shot_end_id !== ctx.shot_id && ctx.range_start_frame != null && ctx.range_end_frame != null) {
+      return ctx.shot_id + " f" + ctx.range_start_frame + " ~ " + ctx.cross_shot_end_id + " f" + ctx.range_end_frame + timeTxt;
+    }
     if (ctx.range_start_frame != null && ctx.range_end_frame != null) {
       return ctx.shot_id + " f" + ctx.range_start_frame + "~f" + ctx.range_end_frame + timeTxt;
     }
@@ -211,19 +214,43 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     }
 
     // --- SHARED OVERLAYS SPANNING BOTH LANES ---
+    // Red remark pins drawn BEFORE act/part border pills so act labels stay legible (V17 #10)
+    const total = Math.max(1, totalFrames);
+    for (const r of (W.remarks || [])) {
+      if (r && r.version_state && r.version_state !== "current") continue;
+      const c = r.context || {};
+      const g = c.range_start_global != null ? c.range_start_global : c.global_frame;
+      if (g == null) continue;
+      const rx = Math.max(2, Math.min(cssW - 2, (g / total) * cssW));
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(rx, 8);
+      ctx.lineTo(rx, cssH);
+      ctx.stroke();
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath();
+      ctx.arc(rx, 10, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     const partBorders = wf.part_borders || [];
-    const actLabelY = partBorders.length > 0 ? 24 : 13;
-    ctx.font = "10px monospace";
+    const actLabelY = partBorders.length > 0 ? 24 : 12;
+    ctx.font = "bold 10px monospace";
     for (const ab of (wf.act_borders || [])) {
       const x = Math.round(ab[0] * cssW) + 0.5;
+      const lbl = String(ab[1] || "").slice(0, 14);
       ctx.strokeStyle = "rgba(255,255,255,0.48)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, cssH);
       ctx.stroke();
-      ctx.fillStyle = "rgba(255,255,255,0.82)";
-      ctx.fillText(String(ab[1] || "").slice(0, 14), x + 4, actLabelY);
+      const tw = Math.max(22, ctx.measureText(lbl).width + 8);
+      ctx.fillStyle = "rgba(10, 14, 22, 0.86)";
+      ctx.fillRect(x + 2, actLabelY - 9, tw, 12);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(lbl, x + 5, actLabelY);
     }
 
     if (partBorders.length > 0) {
@@ -243,25 +270,6 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
         ctx.fillStyle = "#c4b5fd";
         ctx.fillText(lbl, x + 5, 11);
       }
-    }
-
-    const total = Math.max(1, totalFrames);
-    for (const r of (W.remarks || [])) {
-      if (r && r.version_state && r.version_state !== "current") continue;
-      const c = r.context || {};
-      const g = c.range_start_global != null ? c.range_start_global : c.global_frame;
-      if (g == null) continue;
-      const rx = Math.max(2, Math.min(cssW - 2, (g / total) * cssW));
-      ctx.strokeStyle = "#ef4444";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(rx, 8);
-      ctx.lineTo(rx, cssH);
-      ctx.stroke();
-      ctx.fillStyle = "#ef4444";
-      ctx.beginPath();
-      ctx.arc(rx, 10, 3.0, 0, Math.PI * 2);
-      ctx.fill();
     }
 
     if (hasRange) {
@@ -325,7 +333,7 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       html +=
         '<div class="watch-script-row ' + spkCls + (isAct ? " active" : "") + '" data-act="watch-jump-shot" data-shot-id="' + esc(e.shot_id || "") + '">' +
           pill +
-          '<span class="watch-spk">' + esc(e.speaker || "") + "</span>" +
+          '<span class="watch-spk">' + esc(e.speaker_display || e.speaker || "") + "</span>" +
           '<span class="watch-script-txt">' + esc(e.text || "") + "</span>" +
         "</div>";
     }
@@ -412,6 +420,11 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
 
   function fmtShortTime(iso) {
     const s = String(iso || "").trim();
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) {
+      const p2 = (n) => String(n).padStart(2, "0");
+      return p2(dt.getMonth() + 1) + "-" + p2(dt.getDate()) + " " + p2(dt.getHours()) + ":" + p2(dt.getMinutes());
+    }
     if (s.length >= 16 && s[10] === "T") return s.slice(5, 10) + " " + s.slice(11, 16);
     return s.slice(0, 16);
   }
@@ -483,7 +496,10 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       return activeFilter === "all" || remarkBoardStatus(r) === activeFilter;
     });
     if (!ordered.length) {
-      return filtersHtml + '<div class="section-sub" style="padding:6px 2px">' + esc(t("remarks.empty", "No remarks yet.")) + "</div>";
+      const emptyMsg = remarks.length > 0
+        ? t("remarks.board.empty_filtered", "No remarks match this filter.")
+        : t("remarks.empty", "No remarks yet.");
+      return filtersHtml + '<div class="section-sub" style="padding:6px 2px">' + esc(emptyMsg) + "</div>";
     }
 
     const pageSize = 10;

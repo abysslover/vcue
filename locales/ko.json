@@ -650,5 +650,9 @@
   "remarks.prior.still_here": "아직 그대로",
   "remarks.prior.resolved_toast": "{id} 해결됨으로 표시했습니다",
   "remarks.prior.carried_toast": "{old} -> 지금 버전 새 의견 {new}로 올렸습니다",
-  "remarks.prior.from_parent": "이전 의견 {parent}에서 이어짐"
+  "remarks.prior.from_parent": "이전 의견 {parent}에서 이어짐",
+  "remarks.board.empty_filtered": "이 조건에 맞는 의견이 없습니다.",
+  "status.playing_fmt": "재생 중 ({fps}fps {speed}, 출력: {speaker})",
+  "status.paused_at_fmt": "일시정지 (프레임 #{frame})",
+  "status.sheet_selected_fmt": "인물: {title} | {outfit}"
 }

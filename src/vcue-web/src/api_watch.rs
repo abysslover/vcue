@@ -348,7 +348,8 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
 
     let waveform = compute_chapter_waveform_summary(&ws, &st.project, WATCH_WAVEFORM_BUCKETS);
     let parts = st.project.chapter_part_labels();
-    let script: Vec<_> = effective_chapter_script(&st.project)
+    let lang_code = st.i18n.active_code();
+    let script: Vec<Value> = effective_chapter_script(&st.project)
         .into_iter()
         .map(|mut e| {
             if e.part_label.is_none() {
@@ -360,7 +361,30 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
                 e.part_label = shot_part
                     .or_else(|| effective_part_label(None, e.act_label.as_deref()));
             }
-            e
+            let raw_spk = e.speaker.trim();
+            let spk_disp = if vcue_core::is_god_speaker(raw_spk) {
+                st.i18n.t("v0.speaker.god").to_string()
+            } else if matches!(
+                raw_spk.to_ascii_lowercase().as_str(),
+                "narrator" | "내레이터" | "낭독" | "자막만" | "subtitle" | "subtitle_only" | ""
+            ) {
+                if e.say == "subtitle_only" {
+                    st.i18n.t("v0.speaker.subtitle_only").to_string()
+                } else {
+                    st.i18n.t("v0.speaker.narrator").to_string()
+                }
+            } else if let Some(sh) = st.project.sheets.iter().find(|s| {
+                s.character_id.eq_ignore_ascii_case(raw_spk) || s.id.eq_ignore_ascii_case(raw_spk)
+            }) {
+                sheet_display_name(&st.project, sh, lang_code)
+            } else {
+                raw_spk.to_string()
+            };
+            let mut val = serde_json::to_value(&e).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("speaker_display".to_string(), json!(spk_disp));
+            }
+            val
         })
         .collect();
     let spans = st.project.computed_shot_spans();

@@ -254,7 +254,7 @@ pub(crate) fn paint_remarks_bar(
         1,
         if focused { ACCENT_AMBER } else { BORDER },
     );
-    let input_disp = if focused {
+    let full_input_disp = if focused {
         let pre = state.ime_preedit.as_deref().unwrap_or("");
         if pre.is_empty() {
             format!("{}|", state.remarks.input_text)
@@ -266,6 +266,26 @@ pub(crate) fn paint_remarks_bar(
     } else {
         state.remarks.input_text.clone()
     };
+    let single_line_disp = full_input_disp.replace('\n', " / ");
+    let avail_text_w = (input_rect[2] - input_rect[0] - 14.0).max(40.0);
+    let shown_inline = if focused && controls.width(fs, &single_line_disp) > avail_text_w {
+        let chars: Vec<char> = single_line_disp.chars().collect();
+        let mut lo = 0usize;
+        while lo + 1 < chars.len() {
+            let cand: String = std::iter::once('…')
+                .chain(chars[lo..].iter().copied())
+                .collect();
+            if controls.width(fs, &cand) <= avail_text_w {
+                break;
+            }
+            lo += 1;
+        }
+        std::iter::once('…')
+            .chain(chars[lo..].iter().copied())
+            .collect::<String>()
+    } else {
+        single_line_disp
+    };
     controls.text_styled(
         fs,
         swash,
@@ -275,7 +295,7 @@ pub(crate) fn paint_remarks_bar(
         input_rect[0] + 8.0,
         input_rect[1] + 5.0,
         (input_rect[2] - 6.0) as i32,
-        &input_disp,
+        &shown_inline,
         focused,
         82,
         color_from_argb(if focused {
@@ -287,6 +307,55 @@ pub(crate) fn paint_remarks_bar(
         }),
     );
     controls.target(input_rect, Action::FocusTextInput(TextInputTarget::RemarkInput));
+    if focused
+        && !state.remarks.show_drawer
+        && (state.remarks.input_text.contains('\n')
+            || controls.width(fs, &full_input_disp) > avail_text_w)
+    {
+        let pop_h = 84.0_f32.min((bounds[1] - 64.0).max(48.0));
+        let pop_rect: Rect = [
+            input_rect[0],
+            (bounds[1] - pop_h - 4.0).max(56.0),
+            input_rect[2],
+            bounds[1] - 4.0,
+        ];
+        rect(
+            buf,
+            width,
+            height,
+            pop_rect[0] as i32,
+            pop_rect[1] as i32,
+            (pop_rect[2] - pop_rect[0]) as i32,
+            (pop_rect[3] - pop_rect[1]) as i32,
+            0xFF13_2034,
+        );
+        rect_border(
+            buf,
+            width,
+            height,
+            pop_rect[0] as i32,
+            pop_rect[1] as i32,
+            (pop_rect[2] - pop_rect[0]) as i32,
+            (pop_rect[3] - pop_rect[1]) as i32,
+            1,
+            ACCENT_AMBER,
+        );
+        controls.text_wrapped(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            pop_rect[0] + 8.0,
+            pop_rect[1] + 6.0,
+            (pop_rect[2] - pop_rect[0] - 16.0).max(60.0),
+            pop_rect[3] - 4.0,
+            &full_input_disp,
+            false,
+            82,
+            color_from_argb(ACCENT_AMBER),
+        );
+    }
 
     controls.button(
         fs,
@@ -464,4 +533,93 @@ pub(crate) fn paint_board_pagination(
         78,
         color_from_argb(TEXT_MUTED),
     );
+}
+
+fn parse_rfc3339_utc_unix(iso: &str) -> Option<i64> {
+    let b = iso.trim().as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let s = iso.trim();
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: i64 = s[5..7].parse().ok()?;
+    let d: i64 = s[8..10].parse().ok()?;
+    let hh: i64 = s[11..13].parse().ok()?;
+    let mm: i64 = s[14..16].parse().ok()?;
+    let ss: i64 = s[17..19].parse().ok()?;
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+#[cfg(unix)]
+fn unix_to_local_mdhm(unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: isize,
+        tm_zone: *const i8,
+    }
+    extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let mut out = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    let ptr = unsafe { localtime_r(&unix_secs, &mut out) };
+    if ptr.is_null() {
+        None
+    } else {
+        Some((
+            (out.tm_mon + 1).max(1) as u32,
+            out.tm_mday.max(1) as u32,
+            out.tm_hour.max(0) as u32,
+            out.tm_min.max(0) as u32,
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn unix_to_local_mdhm(_unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
+    None
+}
+
+/// Format an RFC3339 UTC timestamp in the user's local timezone as `MM-DD HH:MM` (V17 #7).
+pub(crate) fn format_short_time(iso: &str) -> String {
+    let trimmed = iso.trim();
+    if trimmed.ends_with('Z') || trimmed.ends_with('z') {
+        if let Some(secs) = parse_rfc3339_utc_unix(trimmed) {
+            if let Some((mo, da, hh, mm)) = unix_to_local_mdhm(secs) {
+                return format!("{mo:02}-{da:02} {hh:02}:{mm:02}");
+            }
+        }
+    }
+    if trimmed.len() >= 16 && trimmed.as_bytes().get(10) == Some(&b'T') {
+        format!("{} {}", &trimmed[5..10], &trimmed[11..16])
+    } else {
+        trimmed.chars().take(16).collect()
+    }
 }
