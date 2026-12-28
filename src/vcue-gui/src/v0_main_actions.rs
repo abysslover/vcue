@@ -1,0 +1,283 @@
+//! V0 Unified Main Screen (`0. Watch / 보기`) state management, 4-tier visual fallback
+//! (Video Take -> First-Frame PNG -> V5b Blocking Layout PNG -> Dark Slate), lightweight
+//! waveform caching, Bible script auto-scroll (yielding 4s to manual wheel), and A/V sync.
+
+use crate::state::WorkbenchState;
+use crate::workspace::{load_bounded_image_thumbnail, resolve_workspace_path};
+use std::time::{Duration, Instant};
+use vcue_core::{
+    compute_chapter_waveform_summary, effective_chapter_script, is_god_speaker,
+};
+use vcue_gui_primitives::controls::Action;
+use vcue_model::ScriptEntry;
+use vcue_splice::{RgbFrame, PROXY_WIDTH};
+
+const MANUAL_SCROLL_YIELD: Duration = Duration::from_secs(4);
+const V0_WAVEFORM_BUCKETS: usize = 640;
+
+impl WorkbenchState {
+    /// Ensure `self.v0.waveform` is up to date for the current project mutation generation.
+    /// Runs in `< 10 ms` and `< 4 KiB` RAM via stride-sampled WAV peak reads.
+    pub fn ensure_v0_waveform_cached(&mut self) {
+        if !self.project_loaded {
+            return;
+        }
+        if self.v0.waveform_cache_gen == Some(self.project_mutation_gen)
+            && !self.v0.waveform.peaks.is_empty()
+        {
+            return;
+        }
+        self.v0.waveform =
+            compute_chapter_waveform_summary(&self.workspace_dir, &self.project, V0_WAVEFORM_BUCKETS);
+        self.v0.waveform_cache_gen = Some(self.project_mutation_gen);
+    }
+
+    /// Lazy-load ONLY the currently displayed shot's V5b blocking viewport PNG/JPG when
+    /// the shot has neither a playable video take nor a first-frame PNG.
+    pub(crate) fn refresh_v0_blocking_fallback(&mut self) {
+        let Some(shot) = self.current_shot().cloned() else {
+            self.v0.fallback_blocking_shot_id = None;
+            self.v0.fallback_blocking_frame = None;
+            return;
+        };
+        let has_playable_video = self.active_preview_take().is_some_and(|t| {
+            !self.is_demo && resolve_workspace_path(&self.workspace_dir, &t.video.path).is_file()
+        });
+        if has_playable_video || self.current_review_fallback_first_frame().is_some() {
+            self.v0.fallback_blocking_shot_id = None;
+            self.v0.fallback_blocking_frame = None;
+            return;
+        }
+        if self.v0.fallback_blocking_shot_id.as_deref() == Some(shot.id.as_str())
+            && self.v0.fallback_blocking_frame.is_some()
+        {
+            return;
+        }
+        let vp_ref = shot
+            .blocking
+            .as_ref()
+            .and_then(|b| b.passes.viewport_png.as_ref())
+            .cloned();
+        let Some(vp_ref) = vp_ref else {
+            self.v0.fallback_blocking_shot_id = Some(shot.id);
+            self.v0.fallback_blocking_frame = None;
+            return;
+        };
+        let loaded = if !self.is_demo {
+            load_bounded_image_thumbnail(&self.workspace_dir, &vp_ref, PROXY_WIDTH)
+        } else {
+            None
+        };
+        self.v0.fallback_blocking_shot_id = Some(shot.id);
+        self.v0.fallback_blocking_frame = loaded;
+    }
+
+    /// Returns the cached V5b blocking viewport image for the currently displayed shot, if any.
+    pub fn current_v0_fallback_blocking_frame(&self) -> Option<&RgbFrame> {
+        let shot = self.current_shot()?;
+        if self.v0.fallback_blocking_shot_id.as_deref() == Some(shot.id.as_str()) {
+            return self.v0.fallback_blocking_frame.as_ref();
+        }
+        None
+    }
+
+    /// Returns the live subtitle overlay string for the currently displayed shot.
+    pub fn current_shot_subtitle_text(&self) -> String {
+        let Some(shot) = self.current_shot() else {
+            return String::new();
+        };
+        let script = effective_chapter_script(&self.project);
+        let from_script: Vec<&str> = script
+            .iter()
+            .filter(|e| e.shot_id.as_deref() == Some(shot.id.as_str()))
+            .map(|e| e.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !from_script.is_empty() {
+            return from_script.join(" ");
+        }
+        let from_lines: Vec<&str> = shot
+            .lines
+            .iter()
+            .filter_map(|lr| self.project.line(&lr.line_id))
+            .map(|l| l.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        from_lines.join(" ")
+    }
+
+    /// Find the index of the active shot's script entry in `script` (falling back to the
+    /// closest preceding shot's script entry for silent reaction shots).
+    pub fn active_script_entry_index(&self, script: &[ScriptEntry]) -> Option<usize> {
+        if script.is_empty() {
+            return None;
+        }
+        let cur_shot = self.current_shot()?;
+        if let Some(pos) = script
+            .iter()
+            .position(|e| e.shot_id.as_deref() == Some(cur_shot.id.as_str()))
+        {
+            return Some(pos);
+        }
+        // Fallback: walk backwards through chapter.shot_ids from selected_shot to find latest verse
+        for idx in (0..self.selected_shot).rev() {
+            if let Some(prev_id) = self.project.chapter.shot_ids.get(idx) {
+                if let Some(pos) = script
+                    .iter()
+                    .rposition(|e| e.shot_id.as_deref() == Some(prev_id.as_str()))
+                {
+                    return Some(pos);
+                }
+            }
+        }
+        Some(0)
+    }
+
+    /// Auto-scroll the V0 Bible script panel smoothly when playback advances to a new shot,
+    /// yielding for 4 seconds after any manual wheel/button scroll.
+    pub(crate) fn sync_v0_script_autoscroll(&mut self) {
+        let Some(shot_id) = self.current_shot().map(|s| s.id.clone()) else {
+            return;
+        };
+        if self.v0.last_auto_shot_id.as_deref() == Some(shot_id.as_str()) {
+            return;
+        }
+        self.v0.last_auto_shot_id = Some(shot_id);
+        if let Some(ts) = self.v0.last_manual_scroll {
+            if ts.elapsed() < MANUAL_SCROLL_YIELD {
+                return;
+            }
+        }
+        let script = effective_chapter_script(&self.project);
+        if let Some(active_idx) = self.active_script_entry_index(&script) {
+            self.v0.script_scroll = active_idx.saturating_sub(2);
+        }
+    }
+
+    /// Compute active BGM `(candidate_id, label, bgm_pos_sec)` at `current_global_frame()`,
+    /// returning `(None, None, None)` during God-speech silence windows.
+    pub fn active_v0_bgm_context(&self) -> (Option<String>, Option<String>, Option<f64>) {
+        let tl = self.chapter_timeline();
+        if tl.is_empty() {
+            return (None, None, None);
+        }
+        let cur_g = self.current_global_frame();
+        let fps_f = self.project.chapter.fps.max(1) as f64;
+        let total_f = tl.total_frames().max(1) as f32;
+        let frac = (cur_g as f32 / total_f).clamp(0.0, 1.0);
+
+        if self
+            .v0
+            .waveform
+            .god_windows
+            .iter()
+            .any(|&(gs, ge)| frac >= gs && frac < ge)
+        {
+            return (None, None, None);
+        }
+
+        // Also guard against God lines directly if waveform wasn't computed yet
+        if let Some(shot) = self.current_shot() {
+            if shot.lines.iter().any(|lr| {
+                self.project
+                    .line(&lr.line_id)
+                    .is_some_and(|l| is_god_speaker(&l.speaker))
+            }) {
+                return (None, None, None);
+            }
+        }
+
+        for region in &self.project.chapter.bgm_regions {
+            if let Some((sf, ef)) = self.project.resolve_bgm_region_frames(region) {
+                if cur_g >= sf && cur_g < ef {
+                    let pos_sec = (region.source_in_ms as f64) / 1000.0
+                        + ((cur_g.saturating_sub(sf) as f64) / fps_f);
+                    let rounded = (pos_sec * 100.0).round() / 100.0;
+                    let cid = region
+                        .candidate_id
+                        .clone()
+                        .unwrap_or_else(|| region.id.clone());
+                    let label = region
+                        .candidate_id
+                        .as_deref()
+                        .and_then(|id| self.project.chapter.bgm_candidate(id))
+                        .map(|c| c.label.clone())
+                        .unwrap_or_else(|| region.id.clone());
+                    return (Some(cid), Some(label), Some(rounded));
+                }
+            }
+        }
+
+        if let Some(sel) = self.project.chapter.selected_bgm_candidate() {
+            let pos_sec = (cur_g as f64) / fps_f;
+            let rounded = (pos_sec * 100.0).round() / 100.0;
+            return (Some(sel.id.clone()), Some(sel.label.clone()), Some(rounded));
+        }
+
+        (None, None, None)
+    }
+
+    /// Refresh V0 Main Screen state when switching onto `WorkbenchTab::Main`.
+    pub(crate) fn on_select_main_tab(&mut self) {
+        self.ensure_v0_waveform_cached();
+        self.ensure_proxy_frame_sync(self.playhead_frame);
+        self.refresh_review_fallback_first_frame();
+        self.refresh_v0_blocking_fallback();
+        self.sync_v0_script_autoscroll();
+    }
+
+    /// Advance 1x chapter playback using `AudioSyncClock` anchored to global chapter time so
+    /// picture, highlighted Bible verse, and `AudioSyncClock` stay within `<= 1 frame` across
+    /// full 8-minute (483.7s) chapters without cumulative rounding drift.
+    pub(crate) fn step_v0_realtime_sync(&mut self, delta_ms: f64, bounds: (u32, u32)) -> u32 {
+        let (lo, hi) = if bounds.0 <= bounds.1 {
+            bounds
+        } else {
+            (bounds.1, bounds.0)
+        };
+        self.sync_clock.advance_ms(delta_ms);
+        let candidate = self.sync_clock.video_frame as u32;
+        if candidate > hi {
+            self.sync_clock.seek_frame(lo as u64);
+            lo
+        } else if candidate < lo {
+            self.sync_clock.seek_frame(lo as u64);
+            lo
+        } else {
+            candidate
+        }
+    }
+
+    /// Dispatch V0 Main Screen actions. Returns `true` if handled.
+    pub(crate) fn apply_v0_action(&mut self, action: Action) -> bool {
+        match action {
+            Action::JumpToScriptShot(shot_idx) => {
+                self.v0.last_manual_scroll = Some(Instant::now());
+                let tl = self.chapter_timeline();
+                if let Some(span) = tl.span(shot_idx) {
+                    let target_g = span.global_start;
+                    let shot_id = span.shot_id.clone();
+                    let was_playing = self.playing;
+                    self.clear_seam_loop();
+                    self.review.review_frame_accum = 0.0;
+                    self.seek_review_global(target_g, true);
+                    self.v0.last_auto_shot_id = Some(shot_id.clone());
+                    if was_playing && self.review.review_speed.is_realtime() && !self.audio_muted {
+                        let _ = self.audio_player.play_from_frame(self.playhead_frame);
+                    }
+                    self.status_line = format!("Jumped to {shot_id} (global {target_g})");
+                }
+                true
+            }
+            Action::ScrollV0Script(delta) => {
+                let script_len = effective_chapter_script(&self.project).len();
+                let max_sc = script_len.saturating_sub(1);
+                self.v0.script_scroll = (self.v0.script_scroll as isize + delta as isize)
+                    .clamp(0, max_sc as isize) as usize;
+                self.v0.last_manual_scroll = Some(Instant::now());
+                true
+            }
+            _ => false,
+        }
+    }
+}

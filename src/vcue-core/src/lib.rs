@@ -29,6 +29,8 @@ pub mod v4_repair;
 mod v4_repair_detached;
 pub mod v4_review_timeline;
 pub mod v4_sample;
+pub mod v4_script;
+pub mod v4_waveform;
 pub mod v4_workflow;
 
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
@@ -79,6 +81,10 @@ pub use v4_review_timeline::{
     PlaybackSpeed, ReviewClock, ReviewLoopMode,
 };
 pub use v4_sample::{create_gen09_sample_project, SampleProjectReport};
+pub use v4_script::effective_chapter_script;
+pub use v4_waveform::{
+    compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, MAX_WAVEFORM_BUCKETS,
+};
 pub use v4_workflow::{
     acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4,
     add_character_sheet_to_project, add_line_to_project, add_shot_to_project,

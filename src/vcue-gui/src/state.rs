@@ -5,7 +5,7 @@
 use crate::bg_worker::{ActiveBgJob, ProxyPrefetcher};
 pub use crate::state_types::{
     BgmUiState, BlockingUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState,
-    SeamLoopMode, WorkbenchTab,
+    SeamLoopMode, V0MainState, WorkbenchTab,
 };
 use crate::v4_demo::{
     demo_cluster, demo_history, demo_jobs, demo_project, empty_cluster, empty_project,
@@ -124,6 +124,7 @@ pub struct WorkbenchState {
     pub bgm_preview_playing: bool,
     pub bgm_ui: BgmUiState,
     pub remarks: RemarksUiState,
+    pub v0: V0MainState,
 }
 
 impl Drop for WorkbenchState {
@@ -281,7 +282,7 @@ impl WorkbenchState {
             line_timing_violations,
             model_catalog,
             tier_summary,
-            active_tab: WorkbenchTab::Chapter,
+            active_tab: WorkbenchTab::Main,
             show_diagnostics: false,
             show_anchor_picker: false,
             theme_choice: Choice::Dark,
@@ -355,6 +356,7 @@ impl WorkbenchState {
             bgm_preview_playing: false,
             bgm_ui: BgmUiState::default(),
             remarks: RemarksUiState::default(),
+            v0: V0MainState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
@@ -365,6 +367,8 @@ impl WorkbenchState {
             state.refresh_selected_sheet_views();
             state.refresh_blocking_eval();
             state.refresh_remarks_from_disk();
+            state.ensure_v0_waveform_cached();
+            state.sync_v0_script_autoscroll();
         }
         state
     }
@@ -415,7 +419,7 @@ impl WorkbenchState {
             line_timing_violations,
             model_catalog,
             tier_summary,
-            active_tab: WorkbenchTab::Chapter,
+            active_tab: WorkbenchTab::Main,
             show_diagnostics: false,
             show_anchor_picker: false,
             theme_choice: Choice::Dark,
@@ -489,10 +493,13 @@ impl WorkbenchState {
             bgm_preview_playing: false,
             bgm_ui: BgmUiState::default(),
             remarks: RemarksUiState::default(),
+            v0: V0MainState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.sync_shot_context(Some(restored_frame));
         state.refresh_blocking_eval();
+        state.ensure_v0_waveform_cached();
+        state.sync_v0_script_autoscroll();
         state
     }
 
@@ -746,6 +753,8 @@ impl WorkbenchState {
         self.refresh_blocking_eval();
         self.refresh_selected_shot_first_frames();
         self.refresh_review_fallback_first_frame();
+        self.refresh_v0_blocking_fallback();
+        self.sync_v0_script_autoscroll();
         self.record_review_position();
     }
 

@@ -535,6 +535,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
             }],
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![Line {
             id: "line_god_01".to_string(),
@@ -566,6 +567,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: SAMPLE_SHOT2_ID.to_string(),
@@ -582,6 +584,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: vec![take_shot1, take_shot2],

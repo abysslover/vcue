@@ -44,16 +44,25 @@ pub(crate) struct DirNineItems {
 #[derive(Debug, Deserialize)]
 pub(crate) struct DirAct {
     #[serde(default)]
+    #[allow(dead_code)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub label_ko: Option<String>,
+    #[serde(default)]
     pub scenes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct DirReadingItem {
     pub id: String,
+    #[serde(default)]
+    pub verse: Option<String>,
     pub speaker: String,
     pub text: String,
     #[serde(default)]
     pub say: Option<String>,
+    #[serde(default)]
+    pub shot: Option<String>,
     #[serde(default)]
     pub tts_text: Option<String>,
 }
@@ -61,10 +70,15 @@ pub(crate) struct DirReadingItem {
 #[derive(Debug, Deserialize)]
 pub(crate) struct DirAdaptedItem {
     pub id: String,
+    #[serde(default)]
+    pub shot: Option<String>,
     pub speaker: String,
     #[serde(default)]
     pub to: Option<String>,
     pub text: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

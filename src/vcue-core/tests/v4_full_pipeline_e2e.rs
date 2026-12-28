@@ -61,6 +61,7 @@ fn seed_three_tier_workspace(dir: &Path) {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![
             Line {
@@ -98,6 +99,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "sh_std".to_string(),
@@ -117,6 +119,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "sh_hero".to_string(),
@@ -136,6 +139,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: Vec::new(),

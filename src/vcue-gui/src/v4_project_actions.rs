@@ -160,6 +160,7 @@ impl WorkbenchState {
         self.export_summary = None;
         self.last_dry_run_tickets = 0;
         self.review.reset_for_workspace();
+        self.v0.reset_for_workspace();
 
         let was_null_audio = self.audio_player.state().backend == AudioSinkBackend::NullHeadless;
         let dir = new_dir.to_path_buf();
@@ -237,12 +238,14 @@ impl WorkbenchState {
             self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
             let path_s = dir.display().to_string();
             self.status_line = self.i18n.tf("status.project_opened", &[("path", &path_s)]);
-            self.active_tab = WorkbenchTab::Chapter;
+            self.active_tab = WorkbenchTab::Main;
             self.refresh_change_impact();
             let restored = self.history.playhead_frame;
             self.sync_shot_context(Some(restored));
             self.refresh_selected_sheet_views();
             self.reset_bgm_and_remarks_for_workspace();
+            self.ensure_v0_waveform_cached();
+            self.sync_v0_script_autoscroll();
         } else if missing_project {
             self.auto_saved_note = self.i18n.t("status.no_project_note").to_string();
             self.status_line = self.i18n.t("status.welcome_ready").to_string();
@@ -327,13 +330,16 @@ impl WorkbenchState {
         self.selected_sheet = 0;
         self.shot_scroll = 0;
         self.line_scroll = 0;
-        self.active_tab = WorkbenchTab::Chapter;
+        self.active_tab = WorkbenchTab::Main;
         self.review.reset_for_workspace();
+        self.v0.reset_for_workspace();
         self.dirty = false;
         self.auto_saved_note = self.i18n.t("status.demo_save_disabled").to_string();
         self.status_line = self.i18n.t("status.demo_loaded").to_string();
         let restored = self.history.playhead_frame;
         self.sync_shot_context(Some(restored));
+        self.ensure_v0_waveform_cached();
+        self.sync_v0_script_autoscroll();
     }
 
     pub(crate) fn action_open_recent_project(&mut self, idx: usize) {
@@ -378,7 +384,7 @@ impl WorkbenchState {
                 Ok((_proj, _hist, summary)) => {
                     self.reload_workspace_dir(&new_dir);
                     self.record_recent_plan(plan_path);
-                    self.active_tab = WorkbenchTab::Chapter;
+                    self.active_tab = WorkbenchTab::Main;
                     self.selected_shot = 0;
                     self.selected_line = 0;
                     self.shot_scroll = 0;
@@ -734,7 +740,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_next_workflow_step(&mut self) {
-        let next = ((self.active_tab as usize) + 1).min(5);
+        let next = ((self.active_tab as usize) + 1).min(WorkbenchTab::Export as usize);
         self.apply_action(vcue_gui_primitives::controls::Action::SelectTab(next));
     }
 

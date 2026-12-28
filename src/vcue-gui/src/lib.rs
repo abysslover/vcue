@@ -19,6 +19,9 @@ mod paint_remarks;
 mod paint_sheets;
 mod paint_sound;
 mod paint_sound_bgm;
+mod paint_v0_main;
+mod paint_v0_script;
+mod paint_v0_wave;
 mod paint_video;
 mod paint_video_anchors;
 mod paint_video_controls;
@@ -28,6 +31,7 @@ mod paint_video_review;
 mod paint_welcome;
 pub mod state;
 mod state_types;
+mod v0_main_actions;
 mod v4_actions;
 mod v4_bgm_actions;
 mod v4_blocking_actions;
@@ -49,7 +53,7 @@ pub use paint::render_to_buffer;
 pub use paint_welcome::format_recent_project_label;
 pub use state::{
     BgmUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState, SeamLoopMode,
-    WorkbenchState, WorkbenchTab,
+    V0MainState, WorkbenchState, WorkbenchTab,
 };
 pub use v4_review_actions::ReviewPlayerState;
 pub use window::run_native_window;
@@ -101,7 +105,11 @@ pub fn render_frame_to_png(
     let w = width.clamp(640, 2560) as usize;
     let h = height.clamp(420, 1600) as usize;
 
-    if state.active_tab == WorkbenchTab::Blocking {
+    if state.active_tab == WorkbenchTab::Main {
+        state.ensure_v0_waveform_cached();
+        state.refresh_v0_blocking_fallback();
+        state.sync_v0_script_autoscroll();
+    } else if state.active_tab == WorkbenchTab::Blocking {
         state.refresh_blocking_eval();
         state.ensure_blender_probed();
     }

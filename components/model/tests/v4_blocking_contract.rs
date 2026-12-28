@@ -206,6 +206,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
             bgm_regions: vec![],
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![],
         shots: vec![
@@ -224,6 +225,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -240,6 +242,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -258,6 +261,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: vec![],

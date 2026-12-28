@@ -31,6 +31,7 @@ pub(crate) fn empty_project() -> ProjectV4 {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: Vec::new(),
         shots: Vec::new(),
@@ -277,6 +278,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
             ],
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![
             Line {
@@ -345,6 +347,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -393,6 +396,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -424,6 +428,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s4".to_string(),
@@ -450,6 +455,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: vec![

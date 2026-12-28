@@ -47,6 +47,7 @@ fn base_project() -> ProjectV4 {
             bgm_regions: vec![],
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![Line {
             id: "l1".to_string(),
@@ -76,6 +77,7 @@ fn base_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -92,6 +94,7 @@ fn base_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: vec![
@@ -168,6 +171,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
         selected_first_frame_id: None,
         approved_first_frame_id: None,
         no_first_frame: false,
+        act_label: None,
     });
 
     // 1. Mock base -> repaired child -> repaired grandchild (clean IDs/engines on children)

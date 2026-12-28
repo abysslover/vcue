@@ -548,6 +548,7 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: Vec::new(),
         shots: vec![
@@ -566,6 +567,7 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -582,6 +584,7 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: vec![t_158, t_175, t_250, t_s2],

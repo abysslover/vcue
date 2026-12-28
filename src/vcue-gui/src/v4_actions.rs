@@ -251,11 +251,13 @@ impl WorkbenchState {
         }
         match action {
             Action::SelectTab(idx) => {
-                if self.active_tab == WorkbenchTab::Video {
+                if matches!(self.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) {
                     self.record_review_position();
                 }
                 self.active_tab = WorkbenchTab::from_index(idx);
-                if self.active_tab == WorkbenchTab::Characters {
+                if self.active_tab == WorkbenchTab::Main {
+                    self.on_select_main_tab();
+                } else if self.active_tab == WorkbenchTab::Characters {
                     self.refresh_selected_sheet_views();
                 } else if self.active_tab == WorkbenchTab::Blocking {
                     self.refresh_blocking_eval();
@@ -265,6 +267,7 @@ impl WorkbenchState {
                     self.ensure_proxy_frame_sync(self.playhead_frame);
                     self.refresh_selected_shot_first_frames();
                     self.refresh_review_fallback_first_frame();
+                    self.refresh_v0_blocking_fallback();
                 } else if matches!(
                     self.active_tab,
                     WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export
@@ -467,7 +470,8 @@ impl WorkbenchState {
             Action::ForceQuit => return self.action_quit(true),
             Action::QueueRepair(_) | Action::CancelRepair(_, _) | Action::AcceptCue(_) => {}
             other => {
-                if !self.apply_review_action(other.clone())
+                if !self.apply_v0_action(other.clone())
+                    && !self.apply_review_action(other.clone())
                     && !self.apply_bgm_action(other.clone())
                     && !self.apply_remarks_action(other.clone())
                 {
@@ -500,12 +504,14 @@ impl WorkbenchState {
                     if cur_g < lo || cur_g > hi {
                         self.seek_review_global(lo, false);
                     }
+                    let start_g = self.current_global_frame();
+                    self.sync_clock.seek_frame(start_g as u64);
                     if self.review.review_speed.is_realtime() && !self.audio_muted {
                         let _ = self.audio_player.play_from_frame(self.playhead_frame);
                     } else {
                         self.audio_player.pause();
                     }
-                    self.maybe_request_review_prefetch(&tl, self.current_global_frame());
+                    self.maybe_request_review_prefetch(&tl, start_g);
                 }
             }
             self.maybe_request_proxy_prefetch(self.playhead_frame);

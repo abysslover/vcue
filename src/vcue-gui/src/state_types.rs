@@ -2,22 +2,26 @@
 //! to keep every Rust source file well under the 800-line limit).
 
 use std::path::PathBuf;
+use std::time::Instant;
 use vcue_block::SpatialEvalReport;
-use vcue_core::BlenderDiscoveryInfo;
+use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
 use vcue_model::RemarkEntry;
+use vcue_splice::RgbFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkbenchTab {
-    Chapter = 0,
-    Characters = 1,
-    Blocking = 2,
-    Sound = 3,
-    Video = 4,
-    Export = 5,
+    Main = 0,
+    Chapter = 1,
+    Characters = 2,
+    Blocking = 3,
+    Sound = 4,
+    Video = 5,
+    Export = 6,
 }
 
 impl WorkbenchTab {
-    pub const ALL: [WorkbenchTab; 6] = [
+    pub const ALL: [WorkbenchTab; 7] = [
+        WorkbenchTab::Main,
         WorkbenchTab::Chapter,
         WorkbenchTab::Characters,
         WorkbenchTab::Blocking,
@@ -28,17 +32,19 @@ impl WorkbenchTab {
 
     pub fn from_index(idx: usize) -> Self {
         match idx {
-            0 => Self::Chapter,
-            1 => Self::Characters,
-            2 => Self::Blocking,
-            3 => Self::Sound,
-            4 => Self::Video,
+            0 => Self::Main,
+            1 => Self::Chapter,
+            2 => Self::Characters,
+            3 => Self::Blocking,
+            4 => Self::Sound,
+            5 => Self::Video,
             _ => Self::Export,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Main => "0. Watch",
             Self::Chapter => "1. Plan",
             Self::Characters => "2. Characters",
             Self::Blocking => "3. Blocking",
@@ -50,6 +56,7 @@ impl WorkbenchTab {
 
     pub fn label_key(self) -> &'static str {
         match self {
+            Self::Main => "header.tab.watch",
             Self::Chapter => "header.tab.plan",
             Self::Characters => "header.tab.characters",
             Self::Blocking => "header.tab.blocking",
@@ -186,5 +193,31 @@ impl RemarksUiState {
         self.show_drawer = false;
         self.scroll = 0;
         self.items.clear();
+    }
+}
+
+/// UI state and bounded caches for V0 Unified Main Screen (`0. Watch / 보기`).
+#[derive(Clone, Debug, Default)]
+pub struct V0MainState {
+    pub script_scroll: usize,
+    pub last_manual_scroll: Option<Instant>,
+    pub last_auto_shot_id: Option<String>,
+    pub waveform_cache_gen: Option<u64>,
+    pub waveform: ChapterWaveformSummary,
+    pub fallback_blocking_shot_id: Option<String>,
+    pub fallback_blocking_frame: Option<RgbFrame>,
+    pub chapter_audio_loaded: bool,
+}
+
+impl V0MainState {
+    pub fn reset_for_workspace(&mut self) {
+        self.script_scroll = 0;
+        self.last_manual_scroll = None;
+        self.last_auto_shot_id = None;
+        self.waveform_cache_gen = None;
+        self.waveform = ChapterWaveformSummary::default();
+        self.fallback_blocking_shot_id = None;
+        self.fallback_blocking_frame = None;
+        self.chapter_audio_loaded = false;
     }
 }

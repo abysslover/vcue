@@ -527,6 +527,59 @@ pub(crate) fn load_bounded_png_thumbnail(
     RgbFrame::new(tw, th, pixels).ok()
 }
 
+/// Load a PNG (or JPG/JPEG via bounded ffmpeg pipe fallback) image from disk and downscale
+/// to `max_dim` to stay strictly RSS-friendly.
+pub(crate) fn load_bounded_image_thumbnail(
+    workspace_dir: &Path,
+    fref: &FileRef,
+    max_dim: u32,
+) -> Option<RgbFrame> {
+    if let Some(png_frame) = load_bounded_png_thumbnail(workspace_dir, fref, max_dim) {
+        return Some(png_frame);
+    }
+    let path = resolve_workspace_path(workspace_dir, &fref.path);
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "jpg" | "jpeg" | "webp") {
+        return None;
+    }
+    let ffmpeg = vcue_splice::find_ffmpeg_bin().ok()?;
+    let tw = max_dim.clamp(64, 672);
+    let th = ((tw * 9) / 16).max(36);
+    let out = std::process::Command::new(ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-i",
+        ])
+        .arg(&path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black"),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    let expected = (tw as usize) * (th as usize) * 3;
+    if out.status.success() && out.stdout.len() >= expected {
+        RgbFrame::new(tw, th, out.stdout[..expected].to_vec()).ok()
+    } else {
+        None
+    }
+}
+
 /// Load a character sheet PNG view from disk and downscale if needed to stay RSS-friendly.
 pub(crate) fn load_sheet_view_thumbnail(workspace_dir: &Path, fref: &FileRef) -> Option<RgbFrame> {
     load_bounded_png_thumbnail(workspace_dir, fref, MAX_SHEET_THUMB_DIM)

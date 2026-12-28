@@ -33,6 +33,7 @@ fn temp_ws(tag: &str) -> PathBuf {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         sheets: Vec::new(),
         lines: Vec::new(),

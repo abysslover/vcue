@@ -68,6 +68,8 @@ pub enum Action {
     ApplyReviewJump,
     CopyReviewRef,
     ScrollReviewStrip(i32),
+    JumpToScriptShot(usize),
+    ScrollV0Script(i32),
     SelectTake(String),
     MarkHere,
     NudgeDefectStart(i32),

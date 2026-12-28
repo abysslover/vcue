@@ -118,6 +118,7 @@ fn build_four_shot_project(ws: &Path) -> (ProjectV4, ProjectHistoryV4) {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: true,
+            act_label: None,
         });
     }
 
@@ -178,6 +179,7 @@ fn build_four_shot_project(ws: &Path) -> (ProjectV4, ProjectHistoryV4) {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines,
         shots,

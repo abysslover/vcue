@@ -9,6 +9,7 @@ use crate::director_schema::{
 };
 use crate::import_director::validate_episode_id;
 use crate::v4_import_blocking::build_v4_sets_and_blockings;
+use crate::v4_script::{build_act_labels_by_scene, merge_story_script};
 use crate::v4_workflow::save_v4_workspace_pair;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -561,6 +562,8 @@ pub fn import_director_to_v4(
         &char_heights,
     )?;
 
+    let act_labels_by_scene = build_act_labels_by_scene(&story.acts);
+    let mut shot_act_labels: BTreeMap<String, String> = BTreeMap::new();
     let mut lines: Vec<Line> = Vec::new();
     let mut shots: Vec<Shot> = Vec::with_capacity(ordered_shot_ids.len());
 
@@ -633,6 +636,11 @@ pub fn import_director_to_v4(
             dir_shot.must_review,
         );
 
+        let act_label = act_labels_by_scene.get(&dir_shot.scene).cloned();
+        if let Some(ref lbl) = act_label {
+            shot_act_labels.insert(dir_shot.id.clone(), lbl.clone());
+        }
+
         shots.push(Shot {
             id: dir_shot.id.clone(),
             title,
@@ -648,9 +656,11 @@ pub fn import_director_to_v4(
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label,
         });
     }
 
+    let chapter_script = merge_story_script(&story, &ordered_shot_ids, &shot_act_labels);
     let chapter_id = format!("ch_{}", slugify(&story.id));
     let chapter_title = sanitize_text(&story.title_ko);
     let mut project = ProjectV4 {
@@ -667,6 +677,7 @@ pub fn import_director_to_v4(
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: chapter_script,
         },
         lines,
         shots,

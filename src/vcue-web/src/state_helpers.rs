@@ -95,6 +95,7 @@ pub fn empty_project() -> ProjectV4 {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: Vec::new(),
         shots: Vec::new(),
@@ -151,6 +152,7 @@ pub fn demo_project() -> ProjectV4 {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![
             Line {
@@ -192,6 +194,7 @@ pub fn demo_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "shot_02".to_string(),
@@ -211,6 +214,7 @@ pub fn demo_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: Vec::new(),

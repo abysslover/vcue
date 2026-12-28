@@ -1,0 +1,710 @@
+//! V0 Unified Main Screen (`0. Watch / 보기`) — default first screen when a project is open.
+//!
+//! Clean 4-panel studio layout (Panel 4 = always-visible V8 Remarks dock bar below):
+//! 1. TOP-LEFT (~58%): 16:9 letterboxed chapter viewport (4-tier fallback + top-left badge +
+//!    live bottom subtitle overlay + click-to-play), shot visual look text, V7 compact controls.
+//! 2. TOP-RIGHT (~42%): Scrollable whole-chapter Bible script (`paint_v0_script.rs`).
+//! 3. BOTTOM (84px + 18px legend): Full-chapter audio waveform (`paint_v0_wave.rs`).
+
+use crate::paint::paint_panel;
+use crate::paint_v0_script::paint_v0_script_panel;
+use crate::paint_v0_wave::{paint_v0_waveform_panel, V0_WAVE_TOTAL_H};
+use crate::state::WorkbenchState;
+use crate::v4_bgm_actions::format_mm_ss;
+use cosmic_text::{FontSystem, SwashCache};
+use vcue_core::{ChapterTimeline, PlaybackSpeed};
+use vcue_gui_primitives::{
+    controls::{Action, Controls, Rect, TextInputTarget},
+    pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED,
+    TEXT_PRIMARY,
+};
+
+/// Paint the V0 Unified Main Screen inside `bounds` (V8 Remarks bar renders directly below).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_v0_main_tab(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) {
+    let tl = state.chapter_timeline();
+    let total_w = (bounds[2] - bounds[0]).max(320.0);
+    let total_h = (bounds[3] - bounds[1]).max(240.0);
+
+    let wave_h = V0_WAVE_TOTAL_H.min((total_h * 0.24).max(96.0));
+    let wave_y0 = (bounds[3] - wave_h).max(bounds[1] + 180.0);
+    let top_y1 = (wave_y0 - 8.0).max(bounds[1] + 160.0);
+
+    let gap_x = 10.0;
+    let left_w = ((total_w - gap_x) * 0.58).round().clamp(300.0, total_w - 260.0);
+    let left_rect: Rect = [bounds[0], bounds[1], bounds[0] + left_w, top_y1];
+    let right_rect: Rect = [left_rect[2] + gap_x, bounds[1], bounds[2], top_y1];
+    let wave_rect: Rect = [bounds[0], wave_y0, bounds[2], bounds[3]];
+
+    paint_v0_left_player(
+        state, &tl, controls, fs, swash, buf, width, height, left_rect,
+    );
+    paint_v0_script_panel(
+        state, &tl, controls, fs, swash, buf, width, height, right_rect,
+    );
+    paint_v0_waveform_panel(
+        state, &tl, controls, fs, swash, buf, width, height, wave_rect,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_v0_left_player(
+    state: &WorkbenchState,
+    tl: &ChapterTimeline,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) {
+    paint_panel(buf, width, height, bounds);
+
+    let pad = 8.0;
+    let x0 = bounds[0] + pad;
+    let x1 = bounds[2] - pad;
+    let inner_w = (x1 - x0).max(120.0);
+    let look_h = 34.0;
+    let controls_h = 58.0;
+    let vp_y0 = bounds[1] + pad;
+    let vp_y1 = (bounds[3] - pad - look_h - controls_h - 10.0).max(vp_y0 + 120.0);
+    let vp_outer: Rect = [x0, vp_y0, x1, vp_y1];
+
+    paint_v0_viewport(state, tl, controls, fs, swash, buf, width, height, vp_outer);
+
+    let look_y0 = vp_y1 + 4.0;
+    let look_y1 = look_y0 + look_h;
+    let look_txt = state
+        .current_shot()
+        .map(|s| {
+            if !s.direction.trim().is_empty() {
+                s.direction.as_str()
+            } else {
+                s.title.as_str()
+            }
+        })
+        .unwrap_or_else(|| state.i18n.t("video.review.no_direction"));
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        x0 + 2.0,
+        look_y0,
+        inner_w - 4.0,
+        look_y1,
+        look_txt,
+        false,
+        82,
+        color_from_argb(0xFFA9_AFBB),
+    );
+
+    let ctrl_y0 = look_y1 + 4.0;
+    paint_v0_controls_rows(
+        state, tl, controls, fs, swash, buf, width, height, x0, ctrl_y0, x1,
+    );
+}
+
+fn letterbox_16_9(outer: Rect) -> Rect {
+    let ow = (outer[2] - outer[0]).max(16.0);
+    let oh = (outer[3] - outer[1]).max(16.0);
+    let target_aspect = 16.0 / 9.0;
+    let cur_aspect = ow / oh;
+    let (w, h) = if cur_aspect > target_aspect {
+        (oh * target_aspect, oh)
+    } else {
+        (ow, ow / target_aspect)
+    };
+    let dx = (ow - w) * 0.5;
+    let dy = (oh - h) * 0.5;
+    [outer[0] + dx, outer[1] + dy, outer[0] + dx + w, outer[1] + dy + h]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_v0_viewport(
+    state: &WorkbenchState,
+    tl: &ChapterTimeline,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    outer: Rect,
+) {
+    let i18n = &state.i18n;
+    rect(
+        buf,
+        width,
+        height,
+        outer[0] as i32,
+        outer[1] as i32,
+        (outer[2] - outer[0]) as i32,
+        (outer[3] - outer[1]) as i32,
+        0xFF06_080C,
+    );
+
+    let vp = letterbox_16_9(outer);
+    let subtitle = state.current_shot_subtitle_text();
+
+    // Strict 4-tier visual fallback chain:
+    // 1. Final / Selected Video Take -> 2. First-Frame Still PNG -> 3. V5b Blocking PNG -> 4. Slate
+    if let Some(frame) = state.current_proxy_frame() {
+        blit_rgb_scaled(
+            buf,
+            width,
+            height,
+            vp,
+            &frame.pixels,
+            frame.width,
+            frame.height,
+        );
+    } else if let Some(ff) = state.current_review_fallback_first_frame() {
+        blit_rgb_scaled(buf, width, height, vp, &ff.pixels, ff.width, ff.height);
+        let badge = i18n.t("video.review.first_frame_badge");
+        let bw = (controls.width(fs, badge) + 18.0).min(180.0);
+        controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            (vp[2] - bw - 8.0).max(vp[0] + 8.0),
+            vp[1] + 8.0,
+            badge,
+            ACCENT_AMBER,
+            color_from_argb(0xFF0A_0D12),
+        );
+    } else if let Some(blk) = state.current_v0_fallback_blocking_frame() {
+        blit_rgb_scaled(buf, width, height, vp, &blk.pixels, blk.width, blk.height);
+        let badge = i18n.t("v0.viewport.blocking_badge");
+        let bw = (controls.width(fs, badge) + 18.0).min(180.0);
+        controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            (vp[2] - bw - 8.0).max(vp[0] + 8.0),
+            vp[1] + 8.0,
+            badge,
+            0xFF2D_4768,
+            color_from_argb(TEXT_PRIMARY),
+        );
+    } else if let Some(shot) = state.current_shot() {
+        paint_v0_slate_card(state, shot, &subtitle, controls, fs, swash, buf, width, height, vp);
+    }
+
+    // Top-left overlay badge: <act> | <shot_id> | <local>/<dur> (g<G>)
+    if let Some(shot) = state.current_shot() {
+        let cur_g = state.current_global_frame();
+        let dur = shot.duration_frames.max(1);
+        let badge_txt = if let Some(ref act) = shot.act_label {
+            format!(
+                "{act} | {} | {}/{dur} (g{cur_g})",
+                shot.id, state.playhead_frame
+            )
+        } else {
+            format!("{} | {}/{dur} (g{cur_g})", shot.id, state.playhead_frame)
+        };
+        let max_badge_w = (outer[2] - outer[0] - 24.0).max(100.0);
+        let bw = (controls.width(fs, &badge_txt) + 16.0).min(max_badge_w);
+        let br: Rect = [outer[0] + 8.0, outer[1] + 7.0, outer[0] + 8.0 + bw, outer[1] + 29.0];
+        rect(
+            buf,
+            width,
+            height,
+            br[0] as i32,
+            br[1] as i32,
+            (br[2] - br[0]) as i32,
+            22,
+            0xFF10_1620,
+        );
+        rect_border(
+            buf,
+            width,
+            height,
+            br[0] as i32,
+            br[1] as i32,
+            (br[2] - br[0]) as i32,
+            22,
+            1,
+            BORDER,
+        );
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            br[0] + 7.0,
+            br[1] + 3.0,
+            (br[2] - 4.0) as i32,
+            &badge_txt,
+            true,
+            82,
+            color_from_argb(TEXT_PRIMARY),
+        );
+    }
+
+    // Live bottom subtitle overlay inside viewport
+    if !subtitle.is_empty() {
+        let sub_max_w = (outer[2] - outer[0] - 32.0).max(120.0);
+        let (_, sub_h) = controls.measure_wrapped(fs, &subtitle, true, 96, sub_max_w);
+        let box_h = (sub_h + 10.0).min((outer[3] - outer[1]) * 0.34).max(26.0);
+        let sy0 = outer[3] - box_h - 6.0;
+        let sub_box: Rect = [outer[0] + 10.0, sy0, outer[2] - 10.0, outer[3] - 6.0];
+        rect(
+            buf,
+            width,
+            height,
+            sub_box[0] as i32,
+            sub_box[1] as i32,
+            (sub_box[2] - sub_box[0]) as i32,
+            (sub_box[3] - sub_box[1]) as i32,
+            0xFF0A_0D13,
+        );
+        rect_border(
+            buf,
+            width,
+            height,
+            sub_box[0] as i32,
+            sub_box[1] as i32,
+            (sub_box[2] - sub_box[0]) as i32,
+            (sub_box[3] - sub_box[1]) as i32,
+            1,
+            0xFF28_3446,
+        );
+        controls.text_wrapped(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            sub_box[0] + 10.0,
+            sub_box[1] + 4.0,
+            sub_max_w - 8.0,
+            sub_box[3] - 2.0,
+            &subtitle,
+            true,
+            96,
+            color_from_argb(0xFFFF_FFFF),
+        );
+    }
+
+    rect_border(
+        buf,
+        width,
+        height,
+        outer[0] as i32,
+        outer[1] as i32,
+        (outer[2] - outer[0]) as i32,
+        (outer[3] - outer[1]) as i32,
+        1,
+        BORDER,
+    );
+    let _ = tl;
+    controls.target(outer, Action::TogglePlay);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_v0_slate_card(
+    state: &WorkbenchState,
+    shot: &vcue_model::Shot,
+    subtitle: &str,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    vp: Rect,
+) {
+    let card: Rect = [
+        vp[0] + 8.0,
+        vp[1] + 34.0,
+        vp[2] - 8.0,
+        (vp[3] - if subtitle.is_empty() { 10.0 } else { 44.0 }).max(vp[1] + 80.0),
+    ];
+    rect(
+        buf,
+        width,
+        height,
+        card[0] as i32,
+        card[1] as i32,
+        (card[2] - card[0]).max(20.0) as i32,
+        (card[3] - card[1]).max(20.0) as i32,
+        0xFF14_1A24,
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        card[0] as i32,
+        card[1] as i32,
+        (card[2] - card[0]).max(20.0) as i32,
+        (card[3] - card[1]).max(20.0) as i32,
+        1,
+        BORDER,
+    );
+    let sx = card[0] + 12.0;
+    let max_w = (card[2] - sx - 12.0).max(80.0);
+    let mut sy = card[1] + 10.0;
+
+    let mut header_line = shot.id.clone();
+    if let Some(ref act) = shot.act_label {
+        header_line = format!("{act}  |  {}", shot.id);
+    }
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        sx,
+        sy,
+        (card[2] - 10.0) as i32,
+        &header_line,
+        true,
+        92,
+        color_from_argb(ACCENT_AMBER),
+    );
+    sy += 22.0;
+
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        sx,
+        sy,
+        (card[2] - 10.0) as i32,
+        &shot.title,
+        true,
+        104,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    sy += 24.0;
+
+    let dir_txt = if shot.direction.trim().is_empty() {
+        state.i18n.t("video.review.no_direction")
+    } else {
+        shot.direction.as_str()
+    };
+    let used = controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        sx,
+        sy,
+        max_w,
+        (card[3] - 24.0).max(sy + 18.0),
+        dir_txt,
+        false,
+        86,
+        color_from_argb(TEXT_MUTED),
+    );
+    sy += used + 8.0;
+    if !subtitle.is_empty() && sy + 18.0 < card[3] {
+        controls.text_wrapped(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            sx,
+            sy,
+            max_w,
+            card[3] - 6.0,
+            subtitle,
+            false,
+            88,
+            color_from_argb(0xFFFF_E2A3),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_v0_controls_rows(
+    state: &WorkbenchState,
+    tl: &ChapterTimeline,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    lx: f32,
+    y0: f32,
+    right_edge: f32,
+) {
+    let i18n = &state.i18n;
+    let row_h = 26.0;
+    let mut bx = lx;
+
+    // Row 1: Play/Pause, -1f, +1f, Full/Shot/Range, [, ], 1x/1/2/1/4/1/8
+    let play_lbl = if state.playing {
+        i18n.t("video.pause")
+    } else {
+        i18n.t("video.play")
+    };
+    let play_w = (controls.width(fs, play_lbl) + 14.0).clamp(76.0, 108.0);
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [bx, y0, bx + play_w, y0 + row_h],
+        play_lbl,
+        ACCENT_BLUE,
+        color_from_argb(TEXT_PRIMARY),
+        Action::TogglePlay,
+    );
+    bx += play_w + 3.0;
+
+    for (lbl, bw, act) in [
+        (i18n.t("video.step_back"), 32.0, Action::StepFrame(-1)),
+        (i18n.t("video.step_fwd"), 32.0, Action::StepFrame(1)),
+    ] {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, y0, bx + bw, y0 + row_h],
+            lbl,
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            act,
+        );
+        bx += bw + 3.0;
+    }
+    bx += 3.0;
+
+    let loop_code = state.review.review_loop_mode.code();
+    for (lbl, code) in [
+        (i18n.t("video.review.badge_full"), 0u8),
+        (i18n.t("video.review.badge_shot"), 1u8),
+        (i18n.t("video.review.badge_range"), 2u8),
+    ] {
+        let bw = (controls.width(fs, lbl) + 12.0).clamp(40.0, 62.0);
+        if bx + bw > right_edge {
+            break;
+        }
+        let active = loop_code == code;
+        let bg = if active {
+            if code == 2 { ACCENT_AMBER } else { ACCENT_BLUE }
+        } else {
+            SURFACE_ALT
+        };
+        let ink = if active && code == 2 { 0xFF0A_0D12 } else { TEXT_PRIMARY };
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, y0, bx + bw, y0 + row_h],
+            lbl,
+            bg,
+            color_from_argb(ink),
+            Action::SetReviewLoopMode(code),
+        );
+        bx += bw + 2.0;
+    }
+    bx += 3.0;
+
+    for (lbl, act) in [("[", Action::SetReviewRangeIn), ("]", Action::SetReviewRangeOut)] {
+        let bw = 24.0;
+        if bx + bw > right_edge {
+            break;
+        }
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, y0, bx + bw, y0 + row_h],
+            lbl,
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            act,
+        );
+        bx += bw + 2.0;
+    }
+    bx += 4.0;
+
+    let spd_code = state.review.review_speed.code();
+    for spd in PlaybackSpeed::ALL {
+        let bw = (controls.width(fs, spd.label()) + 10.0).clamp(28.0, 44.0);
+        if bx + bw > right_edge {
+            break;
+        }
+        let bg = if spd.code() == spd_code {
+            ACCENT_PURPLE
+        } else {
+            SURFACE_ALT
+        };
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, y0, bx + bw, y0 + row_h],
+            spd.label(),
+            bg,
+            color_from_argb(TEXT_PRIMARY),
+            Action::SetReviewSpeed(spd.code()),
+        );
+        bx += bw + 2.0;
+    }
+
+    // Row 2: Copy Ref, Jump input + Go, clock mm:ss / mm:ss, active BGM track label
+    let y1 = y0 + row_h + 5.0;
+    bx = lx;
+    let copy_lbl = i18n.t("video.review.copy_ref");
+    let copy_w = (controls.width(fs, copy_lbl) + 12.0).clamp(64.0, 92.0);
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [bx, y1, bx + copy_w, y1 + row_h],
+        copy_lbl,
+        STATUS_PASS,
+        color_from_argb(0xFF0A_0D12),
+        Action::CopyReviewRef,
+    );
+    bx += copy_w + 4.0;
+
+    let jump_w = 152.0;
+    let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
+    let jump_rect: Rect = [bx, y1, bx + jump_w, y1 + row_h];
+    rect(
+        buf,
+        width,
+        height,
+        jump_rect[0] as i32,
+        jump_rect[1] as i32,
+        jump_w as i32,
+        row_h as i32,
+        if focused { 0xFF18_2234 } else { 0xFF0F_141E },
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        jump_rect[0] as i32,
+        jump_rect[1] as i32,
+        jump_w as i32,
+        row_h as i32,
+        if focused { 2 } else { 1 },
+        if focused { ACCENT_BLUE } else { BORDER },
+    );
+    let disp_jump = if state.review.review_jump_input.is_empty() && !focused {
+        i18n.t("video.review.jump_placeholder").to_string()
+    } else if focused {
+        let pre = state.ime_preedit.as_deref().unwrap_or("");
+        format!("{}{pre}|", state.review.review_jump_input)
+    } else {
+        state.review.review_jump_input.clone()
+    };
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        jump_rect[0] + 6.0,
+        jump_rect[1] + 5.0,
+        (jump_rect[2] - 4.0) as i32,
+        &disp_jump,
+        false,
+        78,
+        color_from_argb(if state.review.review_jump_input.is_empty() && !focused {
+            TEXT_MUTED
+        } else {
+            TEXT_PRIMARY
+        }),
+    );
+    controls.target(jump_rect, Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
+    bx += jump_w + 3.0;
+
+    let go_lbl = i18n.t("video.review.jump_btn");
+    let go_w = (controls.width(fs, go_lbl) + 12.0).clamp(38.0, 54.0);
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [bx, y1, bx + go_w, y1 + row_h],
+        go_lbl,
+        ACCENT_BLUE,
+        color_from_argb(TEXT_PRIMARY),
+        Action::ApplyReviewJump,
+    );
+    bx += go_w + 8.0;
+
+    let fps_f = state.project.chapter.fps.max(1) as f64;
+    let cur_sec = (state.current_global_frame() as f64) / fps_f;
+    let tot_sec = (tl.total_frames() as f64) / fps_f;
+    let clock_txt = format!("{} / {}", format_mm_ss(cur_sec), format_mm_ss(tot_sec));
+    let clock_w = controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        bx,
+        y1 + 5.0,
+        (right_edge - 4.0) as i32,
+        &clock_txt,
+        true,
+        82,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    bx += clock_w + 10.0;
+
+    if bx + 48.0 < right_edge {
+        let (_, bgm_lbl_opt, _) = state.active_v0_bgm_context();
+        let bgm_txt = match bgm_lbl_opt {
+            Some(lbl) => i18n.tf("v0.wave.music_prefix", &[("label", &lbl)]),
+            None => i18n.t("v0.wave.no_music").to_string(),
+        };
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            bx,
+            y1 + 5.0,
+            (right_edge - 4.0) as i32,
+            &bgm_txt,
+            false,
+            80,
+            color_from_argb(0xFFA9_AFBB),
+        );
+    }
+}

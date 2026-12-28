@@ -69,6 +69,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
             }],
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![Line {
             id: "l1".to_string(),
@@ -98,6 +99,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -114,6 +116,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                act_label: None,
             },
         ],
         takes: vec![
@@ -353,6 +356,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label: None,
         },
         Shot {
             id: "s4".to_string(),
@@ -369,6 +373,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label: None,
         },
         Shot {
             id: "s5".to_string(),
@@ -385,6 +390,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label: None,
         },
     ]);
 

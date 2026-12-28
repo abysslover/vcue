@@ -88,6 +88,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         sheets: Vec::new(),
         lines: vec![
@@ -129,6 +130,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
+                act_label: None,
             },
             Shot {
                 id: "sh_02".to_string(),
@@ -148,6 +150,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
+                act_label: None,
             },
             Shot {
                 id: "sh_03".to_string(),
@@ -164,6 +167,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
+                act_label: None,
             },
         ],
         takes: Vec::new(),
@@ -279,6 +283,7 @@ fn start_screen_recent_projects_shows_distinct_titles_and_trailing_folders() {
                 bgm_regions: Vec::new(),
                 bgm_candidates: Vec::new(),
                 selected_bgm_candidate_id: None,
+                script: Vec::new(),
             },
             sheets: Vec::new(),
             lines: Vec::new(),

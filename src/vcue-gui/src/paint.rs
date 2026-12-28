@@ -9,6 +9,7 @@ use crate::paint_export::paint_export_tab;
 use crate::paint_remarks::{paint_remarks_bar, paint_remarks_drawer_overlay, REMARKS_BAR_HEIGHT};
 use crate::paint_sheets::paint_sheets_tab;
 use crate::paint_sound::paint_sound_tab;
+use crate::paint_v0_main::paint_v0_main_tab;
 use crate::paint_video::paint_video_tab;
 use crate::paint_video_anchors::{paint_anchor_picker_overlay, paint_file_picker_overlay};
 use crate::paint_welcome::paint_welcome_screen;
@@ -75,6 +76,9 @@ pub fn render_to_buffer(
         paint_welcome_screen(state, controls, fs, swash, buf, width, height, content_rect);
     } else {
         match state.active_tab {
+            WorkbenchTab::Main => {
+                paint_v0_main_tab(state, controls, fs, swash, buf, width, height, content_rect)
+            }
             WorkbenchTab::Chapter => {
                 paint_chapter_tab(state, controls, fs, swash, buf, width, height, content_rect)
             }
@@ -274,13 +278,43 @@ fn paint_header(
         color_from_argb(title_color),
     );
 
-    let mut tx = if state.is_demo { 166.0 } else { 118.0 };
+    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme (fits cleanly at 1280px+)
     let compact = width < 1340;
-    for tab in WorkbenchTab::ALL {
+    let theme_w = if compact { 56.0 } else { 60.0 };
+    let diag_w = if compact { 72.0 } else { 78.0 };
+    let lang_w = if compact { 48.0 } else { 58.0 };
+    let open_w = if compact { 52.0 } else { 58.0 };
+    let imp_w = 86.0;
+
+    let theme_x = width as f32 - theme_w - 10.0;
+    let diag_x = theme_x - diag_w - 5.0;
+    let lang_x = diag_x - lang_w - 5.0;
+    let open_x = lang_x - open_w - 5.0;
+    let imp_x = open_x - imp_w - 5.0;
+
+    let mut tx = if state.is_demo { 156.0 } else { 112.0 };
+    let tab_gap = 3.0;
+    let max_tabs_right = (imp_x - 8.0).max(tx + 360.0);
+    let avail_tabs_w = (max_tabs_right - tx - tab_gap * ((WorkbenchTab::ALL.len() - 1) as f32)).max(280.0);
+    let mut raw_widths: Vec<f32> = WorkbenchTab::ALL
+        .iter()
+        .map(|tab| {
+            let lbl = i18n.t(tab.label_key());
+            let min_w = if compact { 60.0 } else { 72.0 };
+            let max_w = if compact { 96.0 } else { 112.0 };
+            (controls.width(fs, lbl) + 14.0).clamp(min_w, max_w)
+        })
+        .collect();
+    let total_raw: f32 = raw_widths.iter().sum();
+    if total_raw > avail_tabs_w && total_raw > 1.0 {
+        let scale = avail_tabs_w / total_raw;
+        for w in &mut raw_widths {
+            *w = (*w * scale).floor().max(48.0);
+        }
+    }
+
+    for (tab, tab_w) in WorkbenchTab::ALL.into_iter().zip(raw_widths) {
         let lbl = i18n.t(tab.label_key());
-        let min_w = if compact { 76.0 } else { 86.0 };
-        let max_w = if compact { 104.0 } else { 116.0 };
-        let tab_w = (controls.width(fs, lbl) + 18.0).clamp(min_w, max_w);
         controls.tab_button(
             fs,
             swash,
@@ -300,21 +334,8 @@ fn paint_header(
             }),
             Action::SelectTab(tab as usize),
         );
-        tx += tab_w + 4.0;
+        tx += tab_w + tab_gap;
     }
-
-    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme (fits cleanly at 1280px+)
-    let theme_w = 60.0;
-    let diag_w = 78.0;
-    let lang_w = 58.0;
-    let open_w = 58.0;
-    let imp_w = 84.0;
-
-    let theme_x = (width as f32 - theme_w - 10.0).max(tx + 220.0);
-    let diag_x = theme_x - diag_w - 5.0;
-    let lang_x = diag_x - lang_w - 5.0;
-    let open_x = lang_x - open_w - 5.0;
-    let imp_x = open_x - imp_w - 5.0;
 
     if let Some(_bg_lbl) = state.active_bg_job_label() {
         let cancel_w = 100.0;

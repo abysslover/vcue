@@ -306,7 +306,7 @@ impl WorkbenchState {
         } else {
             self.playhead_frame = local_frame;
             self.history.playhead_frame = local_frame;
-            self.sync_clock.seek_frame(local_frame as u64);
+            self.sync_clock.seek_frame(tl.clamp_global(global_frame) as u64);
             self.audio_player.seek_frame(local_frame);
             if sync_decode {
                 self.ensure_proxy_frame_sync(local_frame);
@@ -314,6 +314,7 @@ impl WorkbenchState {
                 self.request_proxy_frame_async(local_frame);
             }
             self.refresh_review_fallback_first_frame();
+            self.refresh_v0_blocking_fallback();
         }
         self.record_review_position();
     }
@@ -325,6 +326,7 @@ impl WorkbenchState {
         sync_decode: bool,
         refresh_audio_and_ui: bool,
     ) {
+        self.proxy_cache.clear();
         self.save_current_proxy_to_cache();
         self.selected_shot = next_shot_idx;
         let Some(shot) = self.current_shot().cloned() else {
@@ -337,7 +339,8 @@ impl WorkbenchState {
         self.playhead_frame = clamped_local;
         self.history.selected_shot_id = Some(shot.id.clone());
         self.history.playhead_frame = clamped_local;
-        self.sync_clock.seek_frame(clamped_local as u64);
+        let g = self.chapter_timeline().global_of(next_shot_idx, clamped_local);
+        self.sync_clock.seek_frame(g as u64);
 
         self.compare_take_id = shot.selected_take_id.clone().or_else(|| {
             self.project
@@ -362,6 +365,8 @@ impl WorkbenchState {
         }
 
         self.refresh_review_fallback_first_frame();
+        self.refresh_v0_blocking_fallback();
+        self.sync_v0_script_autoscroll();
 
         if refresh_audio_and_ui {
             self.sync_repair_bounds_for_current_shot();
@@ -477,25 +482,20 @@ impl WorkbenchState {
 
         let next_global = if audio_master {
             if let Some(af) = self.audio_player.audio_clock_frame() {
-                let shot_start = tl
-                    .span(self.selected_shot)
-                    .map(|s| s.global_start)
-                    .unwrap_or(0);
-                let candidate = shot_start.saturating_add(af);
-                if candidate > bounds.1 {
-                    bounds.0
+                let candidate = if self.v0.chapter_audio_loaded {
+                    af
                 } else {
-                    candidate.max(bounds.0)
-                }
-            } else {
-                let mut clk = ReviewClock {
-                    speed: self.review.review_speed,
-                    accum_sec: self.review.review_frame_accum,
+                    let shot_start = tl.span(self.selected_shot).map(|s| s.global_start).unwrap_or(0);
+                    shot_start.saturating_add(af)
                 };
-                let n = clk.step_dt(delta_ms / 1000.0, fps, cur_global, bounds);
-                self.review.review_frame_accum = clk.accum_sec;
-                n
+                let clamped = if candidate > bounds.1 { bounds.0 } else { candidate.max(bounds.0) };
+                self.sync_clock.seek_frame(clamped as u64);
+                clamped
+            } else {
+                self.step_v0_realtime_sync(delta_ms, bounds)
             }
+        } else if self.review.review_speed.is_realtime() {
+            self.step_v0_realtime_sync(delta_ms, bounds)
         } else {
             let mut clk = ReviewClock {
                 speed: self.review.review_speed,
@@ -503,6 +503,7 @@ impl WorkbenchState {
             };
             let n = clk.step_dt(delta_ms / 1000.0, fps, cur_global, bounds);
             self.review.review_frame_accum = clk.accum_sec;
+            self.sync_clock.seek_frame(n as u64);
             n
         };
 
@@ -510,12 +511,15 @@ impl WorkbenchState {
         if frame_changed {
             if let Some((next_shot_idx, next_local, _)) = tl.locate_global_clamped(next_global) {
                 if next_shot_idx != self.selected_shot {
+                    let saved_sync = self.sync_clock;
                     self.switch_review_shot_inner(next_shot_idx, next_local, false, false);
+                    if self.review.review_speed.is_realtime() && !audio_master {
+                        self.sync_clock = saved_sync;
+                    }
                 } else {
                     let prev_local = self.playhead_frame;
                     self.playhead_frame = next_local;
                     self.history.playhead_frame = next_local;
-                    self.sync_clock.seek_frame(next_local as u64);
                     if next_local < prev_local
                         && self.review.review_speed.is_realtime()
                         && !self.audio_muted

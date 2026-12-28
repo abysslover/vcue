@@ -298,6 +298,7 @@ fn build_project_entities(
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label: None,
         });
     }
 
@@ -544,6 +545,7 @@ pub fn create_project_from_markdown_plan(
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines,
         shots,

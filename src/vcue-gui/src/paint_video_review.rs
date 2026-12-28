@@ -422,6 +422,28 @@ pub(crate) fn paint_review_viewport(
             ACCENT_AMBER,
             color_from_argb(0xFF0A_0D12),
         );
+    } else if let Some(blk_frame) = state.current_v0_fallback_blocking_frame() {
+        blit_rgb_scaled(
+            buf,
+            width,
+            height,
+            preview_rect,
+            &blk_frame.pixels,
+            blk_frame.width,
+            blk_frame.height,
+        );
+        controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            preview_rect[0] + 10.0,
+            preview_rect[1] + 8.0,
+            i18n.t("v0.viewport.blocking_badge"),
+            0xFF2D_4768,
+            color_from_argb(TEXT_PRIMARY),
+        );
     } else if let Some(shot) = state.current_shot() {
         // Crisp dark slate fallback card for shots with neither video take nor first-frame PNG
         let pad = 16.0;

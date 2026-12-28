@@ -41,13 +41,14 @@ fn six_tab_switching_and_blocking_offscreen_render_en_and_ko_under_100_mib() {
     let _g = TEST_LOCK.lock().unwrap();
     let dir = temp_dir("six_tabs");
 
-    assert_eq!(WorkbenchTab::ALL.len(), 6);
-    assert_eq!(WorkbenchTab::from_index(0), WorkbenchTab::Chapter);
-    assert_eq!(WorkbenchTab::from_index(1), WorkbenchTab::Characters);
-    assert_eq!(WorkbenchTab::from_index(2), WorkbenchTab::Blocking);
-    assert_eq!(WorkbenchTab::from_index(3), WorkbenchTab::Sound);
-    assert_eq!(WorkbenchTab::from_index(4), WorkbenchTab::Video);
-    assert_eq!(WorkbenchTab::from_index(5), WorkbenchTab::Export);
+    assert_eq!(WorkbenchTab::ALL.len(), 7);
+    assert_eq!(WorkbenchTab::from_index(0), WorkbenchTab::Main);
+    assert_eq!(WorkbenchTab::from_index(1), WorkbenchTab::Chapter);
+    assert_eq!(WorkbenchTab::from_index(2), WorkbenchTab::Characters);
+    assert_eq!(WorkbenchTab::from_index(3), WorkbenchTab::Blocking);
+    assert_eq!(WorkbenchTab::from_index(4), WorkbenchTab::Sound);
+    assert_eq!(WorkbenchTab::from_index(5), WorkbenchTab::Video);
+    assert_eq!(WorkbenchTab::from_index(6), WorkbenchTab::Export);
 
     // EN demo render of Tab 3 Blocking (select shot 3 with red-hatched HIDDEN ZONE)
     let mut en_state = S::demo_with_lang(None, Some("en"));

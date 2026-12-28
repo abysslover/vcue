@@ -89,6 +89,24 @@ pub struct BgmCandidate {
     pub recipe: Option<Recipe>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptEntry {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verse: Option<String>,
+    pub speaker: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub say: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_id: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_label: Option<String>,
+    #[serde(default)]
+    pub adapted: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chapter {
@@ -106,6 +124,8 @@ pub struct Chapter {
     pub bgm_candidates: Vec<BgmCandidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_bgm_candidate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script: Vec<ScriptEntry>,
 }
 
 impl Chapter {
@@ -206,6 +226,8 @@ pub struct Shot {
     pub approved_first_frame_id: Option<String>,
     #[serde(default)]
     pub no_first_frame: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_label: Option<String>,
 }
 
 impl Shot {

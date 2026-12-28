@@ -269,6 +269,8 @@ impl ApplicationHandler for VcueApp {
                         Some(Action::ScrollRemarks(step))
                     } else if self.state.file_picker.is_some() {
                         Some(Action::ScrollPicker(step * 3))
+                    } else if self.state.active_tab == WorkbenchTab::Main {
+                        Some(Action::ScrollV0Script(step * 2))
                     } else if self.state.active_tab == WorkbenchTab::Chapter {
                         Some(Action::ScrollShotList(step))
                     } else if self.state.active_tab == WorkbenchTab::Blocking {
@@ -404,6 +406,7 @@ impl ApplicationHandler for VcueApp {
                     Key::Character("4") => Some(Action::SelectTab(3)),
                     Key::Character("5") => Some(Action::SelectTab(4)),
                     Key::Character("6") => Some(Action::SelectTab(5)),
+                    Key::Character("7") => Some(Action::SelectTab(6)),
                     Key::Character("d") | Key::Character("D") => Some(Action::ToggleDiagnostics),
                     Key::Character("m") | Key::Character("M") => Some(Action::MarkHere),
                     Key::Character("z") | Key::Character("Z") | Key::Character("\u{1a}") => {
@@ -412,19 +415,23 @@ impl ApplicationHandler for VcueApp {
                     Key::Character("y") | Key::Character("Y") => Some(Action::Redo),
                     Key::Character("s") | Key::Character("S") => Some(Action::SaveTimeline),
                     Key::Character("t") | Key::Character("T") => Some(Action::ToggleTheme),
-                    Key::Character("[") if self.state.active_tab == WorkbenchTab::Video => {
+                    Key::Character("[")
+                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
+                    {
                         Some(Action::SetReviewRangeIn)
                     }
-                    Key::Character("]") if self.state.active_tab == WorkbenchTab::Video => {
+                    Key::Character("]")
+                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
+                    {
                         Some(Action::SetReviewRangeOut)
                     }
                     Key::Character("g") | Key::Character("G")
-                        if self.state.active_tab == WorkbenchTab::Video =>
+                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
                     {
                         Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
                     }
                     Key::Character("c") | Key::Character("C")
-                        if self.state.active_tab == WorkbenchTab::Video =>
+                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
                     {
                         Some(Action::CopyReviewRef)
                     }

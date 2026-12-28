@@ -71,6 +71,7 @@ fn build_workspace(dir: &Path) -> (ProjectV4, ProjectHistoryV4) {
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![Line {
             id: "line_01".to_string(),
@@ -99,6 +100,7 @@ fn build_workspace(dir: &Path) -> (ProjectV4, ProjectHistoryV4) {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label: None,
         }],
         takes: Vec::new(),
         repairs: Vec::new(),

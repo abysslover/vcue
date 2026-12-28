@@ -13,6 +13,7 @@ impl WorkbenchState {
     /// Stable lowercase tab identifier stored in `RemarkContext::tab`.
     pub fn active_tab_context_name(&self) -> &'static str {
         match self.active_tab {
+            WorkbenchTab::Main => "watch",
             WorkbenchTab::Chapter => "plan",
             WorkbenchTab::Characters => "characters",
             WorkbenchTab::Blocking => "blocking",
@@ -28,13 +29,15 @@ impl WorkbenchState {
         let shot_id = self.current_shot().map(|s| s.id.clone());
 
         let (local_frame, global_frame) = match self.active_tab {
-            WorkbenchTab::Video | WorkbenchTab::Blocking => {
+            WorkbenchTab::Main | WorkbenchTab::Video | WorkbenchTab::Blocking => {
                 (Some(self.playhead_frame), Some(self.current_global_frame()))
             }
             _ => (None, None),
         };
 
-        let (bgm_candidate_id, bgm_label, bgm_pos_sec) = if self.active_tab == WorkbenchTab::Sound {
+        let (bgm_candidate_id, bgm_label, bgm_pos_sec) = if self.active_tab == WorkbenchTab::Main {
+            self.active_v0_bgm_context()
+        } else if self.active_tab == WorkbenchTab::Sound {
             if let Some(ref cid) = self.bgm_preview_candidate_id {
                 let lbl = self
                     .project
@@ -74,6 +77,7 @@ impl WorkbenchState {
     pub fn format_current_remark_context_tag(&self) -> String {
         let ctx = self.build_current_remark_context();
         let tab_short = match self.active_tab {
+            WorkbenchTab::Main => "Watch",
             WorkbenchTab::Chapter => "Plan",
             WorkbenchTab::Characters => "Chars",
             WorkbenchTab::Blocking => "Block",

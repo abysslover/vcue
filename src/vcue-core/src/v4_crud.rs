@@ -79,6 +79,7 @@ pub fn create_blank_v4_project(
             bgm_regions: Vec::new(),
             bgm_candidates: Vec::new(),
             selected_bgm_candidate_id: None,
+            script: Vec::new(),
         },
         lines: vec![Line {
             id: "line_01".to_string(),
@@ -107,6 +108,7 @@ pub fn create_blank_v4_project(
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            act_label: None,
         }],
         takes: Vec::new(),
         repairs: Vec::new(),
@@ -179,6 +181,7 @@ pub fn add_shot_to_project(
         selected_first_frame_id: None,
         approved_first_frame_id: None,
         no_first_frame: false,
+        act_label: None,
     });
     project.chapter.shot_ids.push(shot_id.clone());
     history.selected_shot_id = Some(shot_id);
