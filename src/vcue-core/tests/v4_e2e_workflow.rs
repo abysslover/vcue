@@ -526,6 +526,7 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         }
     };
 
@@ -559,6 +560,10 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
             Shot {
                 id: "s2".to_string(),
@@ -571,6 +576,10 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
                 blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: false,
             },
         ],
         takes: vec![t_158, t_175, t_250, t_s2],

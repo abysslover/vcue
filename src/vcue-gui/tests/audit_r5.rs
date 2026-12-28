@@ -290,6 +290,7 @@ fn a4_mock_never_overwrites_originals_and_highlight_no_wrap_down() {
     let mut s = open_ws(&d);
     s.apply_action(A::SelectShot(1));
     assert_eq!(s.project.shots[1].quality_tier, QualityTier::Highlight);
+    s.apply_action(A::ToggleNoFirstFrame);
 
     for act in [
         A::GenerateVoiceMock(0),
@@ -536,6 +537,7 @@ fn b2_mock_voice_bgm_bridge_and_mock_base_repaired_all_blocked_in_final_export()
     let d3 = temp_ws("b2_base");
     let mut s3 = open_ws(&d3);
     s3.apply_action(A::SelectShot(1));
+    s3.apply_action(A::ToggleNoFirstFrame);
     s3.apply_action(A::GenerateShotVideoMock);
     s3.wait_for_background_jobs();
     setup_shot2(&mut s3);
@@ -722,6 +724,7 @@ fn t_mock_video_dispatch_nonblocking() {
     let d = temp_ws("t_mock_nb");
     let mut s = open_ws(&d);
     s.apply_action(A::SelectShot(1));
+    s.apply_action(A::ToggleNoFirstFrame);
 
     let t0 = Instant::now();
     s.apply_action(A::GenerateShotVideoMock);

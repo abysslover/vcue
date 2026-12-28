@@ -606,6 +606,7 @@ pub(crate) fn spawn_mock_shot_video_job(
     frames: u32,
     seed: u64,
     inputs: Vec<FileRef>,
+    first_frame_sha256: Option<String>,
 ) -> ActiveBgJob {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_w = cancel.clone();
@@ -685,6 +686,7 @@ pub(crate) fn spawn_mock_shot_video_job(
                     seed,
                     inputs,
                 }),
+                first_frame_sha256,
             };
             let _ = tx.send(BgJobResult::MockShotVideoBuilt {
                 result: DetachedMockShotVideo {

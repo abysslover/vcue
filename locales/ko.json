@@ -493,5 +493,19 @@
   "blocking.status.blender_saved": "블렌더 경로 저장 완료 ({status})",
   "blocking.camera.rainbow_short": "42° 무지개",
   "picker.title.blocking_kf": "2D 애니매틱 키프레임 추가 (.png / .jpg)",
-  "picker.title.blocking_clip": "2D 가이드 클립 불러오기 (.mp4)"
+  "picker.title.blocking_clip": "2D 가이드 클립 불러오기 (.mp4)",
+  "picker.title.shot_first_frame": "샷 첫 프레임 불러오기 (.png / .jpg / .webp)",
+  "video.first_frame.title": "첫 프레임 (키프레임)",
+  "video.first_frame.import": "+ 첫 프레임 불러오기",
+  "video.first_frame.text_only": "첫 프레임 없음 (글만으로)",
+  "video.first_frame.text_only_on": "글만으로 모드 ON",
+  "video.first_frame.badge_approved": "승인됨",
+  "video.first_frame.badge_selected": "선택됨",
+  "video.first_frame.badge_unapproved": "미승인",
+  "video.first_frame.status_ready": "승인된 첫 프레임 준비됨",
+  "video.first_frame.status_text_only": "글만으로 모드",
+  "video.first_frame.status_blocked": "표준/하이라이트 영상 생성 전 승인 필요",
+  "video.first_frame.select": "선택",
+  "video.first_frame.approve": "승인",
+  "video.first_frame.empty": "등록된 첫 프레임 후보가 없습니다. 이미지를 불러오거나 글만으로 모드를 켜세요."
 }

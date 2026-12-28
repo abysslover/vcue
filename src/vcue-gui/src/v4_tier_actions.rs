@@ -13,7 +13,7 @@ use vcue_audio::{
 };
 use vcue_core::{
     assign_line_to_shot, line_assigned_shot_id, next_free_line_offset_frames, set_shot_line_offset,
-    unassign_line_from_shot,
+    unassign_line_from_shot, validate_shot_ready_for_video_tier,
 };
 use vcue_job::{plan_production_phase, ModelStage, ProductionPhase};
 use vcue_model::{sha256_bytes, FileRef, QualityTier, ShotTierStatus};
@@ -236,6 +236,27 @@ impl WorkbenchState {
                     phase.label_ko()
                 );
             }
+            return;
+        }
+
+        let mut blocked_reasons = Vec::new();
+        for job in &plan.jobs {
+            if job.stage == ModelStage::VideoShot {
+                if let Some(ref sid) = job.shot_id {
+                    if let Some(shot) = self.project.shot(sid) {
+                        if let Err(e) = validate_shot_ready_for_video_tier(shot, job.tier) {
+                            blocked_reasons.push(e);
+                        }
+                    }
+                }
+            }
+        }
+        if !blocked_reasons.is_empty() {
+            self.status_line = format!(
+                "Batch {} blocked: {}",
+                phase.label_ko(),
+                blocked_reasons.join("; ")
+            );
             return;
         }
 

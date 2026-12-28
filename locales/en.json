@@ -493,5 +493,19 @@
   "blocking.status.blender_saved": "Blender path saved ({status})",
   "blocking.camera.rainbow_short": "42° Rainbow",
   "picker.title.blocking_kf": "Add 2D Animatic Keyframe (.png / .jpg)",
-  "picker.title.blocking_clip": "Import 2D Guidance Clip (.mp4)"
+  "picker.title.blocking_clip": "Import 2D Guidance Clip (.mp4)",
+  "picker.title.shot_first_frame": "Import Shot First Frame (.png / .jpg / .webp)",
+  "video.first_frame.title": "First Frame (Keyframe)",
+  "video.first_frame.import": "+ Import First Frame",
+  "video.first_frame.text_only": "No first frame (text-only)",
+  "video.first_frame.text_only_on": "Text-only ON",
+  "video.first_frame.badge_approved": "Approved",
+  "video.first_frame.badge_selected": "Selected",
+  "video.first_frame.badge_unapproved": "Unapproved",
+  "video.first_frame.status_ready": "Approved first frame ready",
+  "video.first_frame.status_text_only": "Text-only mode",
+  "video.first_frame.status_blocked": "Approval required for Standard/Highlight video",
+  "video.first_frame.select": "Select",
+  "video.first_frame.approve": "Approve",
+  "video.first_frame.empty": "No first-frame candidates yet. Import an image or enable text-only mode."
 }

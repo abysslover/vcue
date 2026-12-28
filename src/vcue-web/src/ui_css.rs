@@ -569,6 +569,24 @@ audio { height: 34px; max-width: 340px; width: 100%; }
 .anchor-thumb.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .anchor-thumb img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; }
 .anchor-thumb-cap { font-size: 11px; padding: 3px 4px; color: var(--text-2); }
+.ff-section { display: flex; flex-direction: column; gap: 8px; }
+.ff-strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px; }
+.ff-card {
+  flex: 0 0 156px;
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.ff-card.selected { border-color: var(--accent); }
+.ff-card.approved { border-color: var(--ok); box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2); }
+.ff-thumb { position: relative; aspect-ratio: 16 / 9; background: var(--surface-2); cursor: pointer; overflow: hidden; }
+.ff-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ff-badges { position: absolute; top: 4px; left: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
+.ff-meta { padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+.ff-id { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repair-step {
   background: var(--surface-2);
   border: 1px solid var(--border);

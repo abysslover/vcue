@@ -94,6 +94,8 @@ pub(crate) struct DirScenePerson {
     pub stage_id: Option<String>,
     #[serde(default)]
     pub costume_state: Option<String>,
+    #[serde(default)]
+    pub face_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +222,8 @@ pub(crate) struct DirBlockingPerson {
     pub pose: Option<String>,
     #[serde(default)]
     pub mannequin: Option<String>,
+    #[serde(default)]
+    pub face_path: Option<String>,
     #[serde(default)]
     pub shots: Vec<String>,
 }

@@ -606,6 +606,11 @@ fn full_pre_gpu_3tier_workflow_audio_prefilter_sheets_mock_repair_and_dry_run_qu
     assert_eq!(state.tier_summary.missing_take_shots, 0);
     assert!(state.tier_summary.below_target_shots >= 2);
 
+    // Enable text-only mode on shots so Standard/Highlight batch passes satisfy V2 first-frame gate
+    for si in 0..state.project.chapter.shot_ids.len() {
+        state.apply_action(Action::SelectShot(si));
+        state.apply_action(Action::ToggleNoFirstFrame);
+    }
     state.apply_action(Action::RunBatchPhase(1)); // StandardFillPass
     state.apply_action(Action::RunBatchPhase(2)); // HighlightHeroPass
     assert_eq!(

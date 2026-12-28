@@ -2,7 +2,7 @@
 //! used by `v4_impact`.
 
 use crate::io::sha256_file;
-use crate::v4::{FileRef, Recipe, Shot};
+use crate::v4::{FileRef, Recipe, Shot, FIRST_FRAME_NONE_SENTINEL};
 use crate::v4_tiers::QualityTier;
 use crate::ModelError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -235,4 +235,56 @@ pub(crate) fn check_shot_first_frame_stale<'a>(
             ));
         }
     }
+}
+
+/// Checks a take's explicitly recorded `first_frame_sha256` marker (including imported
+/// takes with `recipe: None`) against the shot's current approved first frame / text-only
+/// mode and verifies the approved first-frame file on disk when `disk` is provided.
+pub(crate) fn check_recorded_first_frame_sha_stale(
+    shot: &Shot,
+    recorded_sha: &str,
+    reasons: &mut Vec<String>,
+    disk: Option<&mut DiskVerifyContext<'_>>,
+) {
+    if shot.no_first_frame {
+        if recorded_sha != FIRST_FRAME_NONE_SENTINEL {
+            reasons.push(format!(
+                "first frame changed: shot '{}' switched to text-only (no_first_frame)",
+                shot.id
+            ));
+        }
+        return;
+    }
+
+    if let Some(approved) = shot.approved_first_frame() {
+        if recorded_sha != approved.image.sha256 {
+            reasons.push(format!(
+                "first frame changed: {} ({})",
+                approved.id, approved.image.path
+            ));
+        }
+        if let Some(disk_ctx) = disk {
+            match disk_ctx.check(&approved.image) {
+                DiskCheck::Missing => reasons.push(format!(
+                    "파일 누락: 첫 프레임 {} ({})",
+                    approved.id, approved.image.path
+                )),
+                DiskCheck::Changed => reasons.push(format!(
+                    "디스크 파일 변경됨: 첫 프레임 {} ({})",
+                    approved.id, approved.image.path
+                )),
+                DiskCheck::ReadError(err) => reasons.push(format!(
+                    "파일 읽기 오류: 첫 프레임 {} ({}: {err})",
+                    approved.id, approved.image.path
+                )),
+                DiskCheck::Ok => {}
+            }
+        }
+        return;
+    }
+
+    reasons.push(format!(
+        "first frame changed: shot '{}' has no approved first frame",
+        shot.id
+    ));
 }

@@ -405,6 +405,7 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         }],
         repairs: Vec::new(),
         sheets: Vec::new(),

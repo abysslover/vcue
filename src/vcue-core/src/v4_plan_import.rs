@@ -86,7 +86,6 @@ pub fn parse_markdown_chapter_plan(md_text: &str, fps: u32) -> Result<ParsedChap
     }
     let eff_fps = fps.max(1);
     let (h1_title, sections) = split_sections(md_text);
-    let has_h1_title = h1_title.is_some();
     let title = h1_title.unwrap_or_else(|| "Untitled Chapter".to_string());
 
     // 1. Collect per-ACT visual prompts from Prompts sections & prompt subheadings.
@@ -186,22 +185,17 @@ pub fn parse_markdown_chapter_plan(md_text: &str, fps: u32) -> Result<ParsedChap
         }
     }
 
-    // Reject unrecognized Markdown documents that yielded 0 structured ACT/shot sections
-    // AND 0 parsed characters instead of silently dumping bogus lines into a fallback shot.
-    let has_md_structure = has_h1_title
-        || sections.iter().any(|s| s.heading.is_some())
-        || md_text.lines().any(|l| {
-            let t = l.trim();
-            t.starts_with("### ") || t.starts_with("|---") || t.starts_with("```")
-        });
-    if shots.is_empty() && characters.is_empty() && has_md_structure {
+    // Reject any Markdown plan document with 0 parsed characters so unrecognized
+    // production breakdowns (e.g. 71-shot docs without character tables) fail honestly
+    // instead of silently producing bogus shots/lines.
+    if characters.is_empty() {
         return Err(
-            "unrecognized plan document format: found 0 characters and no structured ACT/shot sections; use import-v4 for episode directories"
+            "unrecognized plan document format: found 0 characters; use import-v4 for episode directories"
                 .to_string(),
         );
     }
 
-    // 5. Plain-text fallback: create a default shot if lines exist without explicit shots.
+    // 5. Fallback: create a default shot if lines exist without explicit shots.
     if shots.is_empty() && !lines.is_empty() {
         let dur_secs = ((lines.len() as u32).saturating_mul(4)).max(DEFAULT_SHOT_SECS);
         shots.push(ParsedShot {

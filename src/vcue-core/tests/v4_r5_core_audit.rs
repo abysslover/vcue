@@ -196,6 +196,7 @@ fn p0_2_final_master_blocks_mock_voice_bgm_mock_bridge_and_mock_parent() {
                 inputs: Vec::new(),
             }),
             quality_tier: Some(QualityTier::Draft),
+            first_frame_sha256: None,
         };
         proj.append_take(mock_base_take).expect("append mock base");
         proj.shot_mut(SAMPLE_SHOT2_ID).unwrap().selected_take_id =

@@ -253,6 +253,7 @@ fn c7_real_video_import_after_mock_is_not_mock_and_passes_final() {
     let (parent, d) = temp_ws_with_parent("c7");
     let mut s = open_ws(&d);
     s.apply_action(A::SelectShot(1));
+    s.apply_action(A::ToggleNoFirstFrame);
 
     // Generate mock shot video -> must be MockOnly with parent_take_id == None
     s.apply_action(A::GenerateShotVideoMock);

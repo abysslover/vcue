@@ -323,6 +323,7 @@ fn p5_mock_take_excluded_from_ready_and_final_export() {
     let d = temp_ws("p5");
     let mut s = open_ws(&d);
     s.apply_action(A::SelectShot(1));
+    s.apply_action(A::ToggleNoFirstFrame);
     s.apply_action(A::PromoteShotVideo);
     s.wait_for_background_jobs();
 
@@ -734,6 +735,7 @@ fn p2_interrupted_job_recovery_notice_on_restart() {
 
         // Promote shot 2 with mock take so Tab 4 & Tab 5 show honest `목업(미충족)` & `(목업)` buttons
         st.apply_action(A::SelectShot(1));
+        st.apply_action(A::ToggleNoFirstFrame);
         st.apply_action(A::PromoteShotVideo);
         st.wait_for_background_jobs();
         st.active_tab = WorkbenchTab::Video;

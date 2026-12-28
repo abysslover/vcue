@@ -48,6 +48,7 @@ pub use v4_import::{import_director_to_v4, ImportV4Report};
 pub use v4_keyframe_ops::{
     approve_shot_first_frame, attach_shot_first_frame, select_shot_first_frame,
     set_shot_no_first_frame, validate_shot_ready_for_final_video,
+    validate_shot_ready_for_video_tier,
 };
 pub use v4_pipeline::{
     prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,

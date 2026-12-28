@@ -155,6 +155,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                     inputs: vec![line1_wav, noah_front.clone()],
                 }),
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t2".to_string(),
@@ -173,6 +174,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                     inputs: vec![line2_wav, noah_front.clone()],
                 }),
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t3".to_string(),
@@ -191,6 +193,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                     inputs: vec![],
                 }),
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
         ],
         repairs: vec![],
@@ -385,6 +388,7 @@ fn p0_3_unapproved_shots_detects_selected_mismatch_against_approved() {
             repair_id: None,
             recipe: project.take("t1").unwrap().recipe.clone(),
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append candidate");
     project.shot_mut("s1").unwrap().selected_take_id = Some("t1_cand".to_string());
@@ -454,6 +458,7 @@ fn p1_10_repaired_candidate_fresh_after_splice_and_flips_on_disk_wav_or_bgm_edit
                 ],
             }),
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append repaired candidate");
 
@@ -567,6 +572,7 @@ fn p1_10_repaired_candidate_fresh_after_splice_and_flips_on_disk_wav_or_bgm_edit
             repair_id: None,
             recipe: None,
             quality_tier: None,
+            first_frame_sha256: None,
         })
         .expect("append imported take");
     assert_eq!(

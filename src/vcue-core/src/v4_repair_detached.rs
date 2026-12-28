@@ -234,6 +234,9 @@ pub fn run_repair_splice_detached(
             inputs: recipe_inputs,
         }),
         quality_tier: Some(shot.quality_tier),
+        first_frame_sha256: shot
+            .current_first_frame_sha256()
+            .or_else(|| base_take.first_frame_sha256.clone()),
     };
 
     Ok(DetachedSpliceResult {

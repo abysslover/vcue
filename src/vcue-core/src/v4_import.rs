@@ -48,6 +48,8 @@ pub struct ImportV4Report {
     pub total_frames: u32,
     pub allow_live_gpu: bool,
     pub reserved_gpu_forbidden: bool,
+    #[serde(default)]
+    pub missing_face_sheets: Vec<String>,
 }
 
 fn sanitize_text(raw: &str) -> String {
@@ -160,16 +162,23 @@ fn resolve_line_content(
 #[derive(Default)]
 struct SheetAccum {
     forbid: BTreeSet<String>,
+    face_path: Option<String>,
 }
 
 type SheetKey = (String, String, String);
+type CollectedSheets = (
+    Vec<Sheet>,
+    BTreeMap<SheetKey, String>,
+    BTreeMap<(String, String), String>,
+    BTreeMap<String, String>,
+);
 
 fn collect_sheets(
     story: &DirStory,
     scenes: &[DirScene],
     shots: &[DirShot],
     blockings: &[(String, DirBlocking)],
-) -> (Vec<Sheet>, BTreeMap<SheetKey, String>, BTreeMap<(String, String), String>) {
+) -> CollectedSheets {
     let scene_map: BTreeMap<&str, &DirScene> =
         scenes.iter().map(|s| (s.id.as_str(), s)).collect();
 
@@ -201,6 +210,16 @@ fn collect_sheets(
             let acc = entries
                 .entry((p.character_id.clone(), age, outfit))
                 .or_default();
+            if acc.face_path.is_none() {
+                if let Some(fp) = p
+                    .face_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc.face_path = Some(fp.to_string());
+                }
+            }
             for f in &sc.forbid {
                 acc.forbid.insert(sanitize_text(f));
             }
@@ -253,13 +272,24 @@ fn collect_sheets(
                 .get(&(p.id.clone(), age.clone()))
                 .cloned()
                 .unwrap_or_else(|| DEFAULT_OUTFIT_KO.to_string());
-            entries.entry((p.id.clone(), age, outfit)).or_default();
+            let acc = entries.entry((p.id.clone(), age, outfit)).or_default();
+            if acc.face_path.is_none() {
+                if let Some(fp) = p
+                    .face_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc.face_path = Some(fp.to_string());
+                }
+            }
         }
     }
 
     let mut sheets = Vec::with_capacity(entries.len());
     let mut key_to_id: BTreeMap<SheetKey, String> = BTreeMap::new();
     let mut char_age_to_id: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut explicit_face_paths: BTreeMap<String, String> = BTreeMap::new();
     let mut used_ids: BTreeSet<String> = BTreeSet::new();
 
     for ((character_id, age, outfit), mut acc) in entries {
@@ -280,6 +310,9 @@ fn collect_sheets(
         char_age_to_id
             .entry((character_id.clone(), age.clone()))
             .or_insert_with(|| sheet_id.clone());
+        if let Some(fp) = acc.face_path {
+            explicit_face_paths.insert(sheet_id.clone(), fp);
+        }
 
         sheets.push(Sheet {
             id: sheet_id,
@@ -292,7 +325,7 @@ fn collect_sheets(
         });
     }
 
-    (sheets, key_to_id, char_age_to_id)
+    (sheets, key_to_id, char_age_to_id, explicit_face_paths)
 }
 
 fn build_shot_title(shot: &DirShot, scene: Option<&DirScene>) -> String {
@@ -353,86 +386,73 @@ fn build_shot_direction(shot: &DirShot) -> String {
     }
 }
 
-fn find_character_face_master(
+fn resolve_explicit_face_path(
     director_root: &Path,
     ep_dir: &Path,
-    character_id: &str,
-    age: &str,
+    raw: &str,
 ) -> Option<PathBuf> {
-    let base_dirs = [
-        director_root.join("library").join("characters"),
-        director_root.join("characters"),
-        ep_dir.join("characters"),
-        director_root.join("library").join("people"),
-    ];
-    let short_key = short_char_key(character_id);
-    let mut char_names = vec![character_id.to_string()];
-    if short_key != character_id {
-        char_names.push(short_key);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    let slug_age = slugify(age);
-    let mut age_names = vec![age.to_string()];
-    if slug_age != age {
-        age_names.push(slug_age);
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return p.is_file().then(|| p.to_path_buf());
     }
-
-    for base in &base_dirs {
-        if !base.is_dir() {
-            continue;
-        }
-        for cname in &char_names {
-            let char_dir = base.join(cname);
-            if !char_dir.is_dir() {
-                continue;
-            }
-            for aname in &age_names {
-                let cand1 = char_dir.join("visual").join("ages").join(aname).join("master.png");
-                if cand1.is_file() {
-                    return Some(cand1);
-                }
-                let cand2 = char_dir.join("ages").join(aname).join("master.png");
-                if cand2.is_file() {
-                    return Some(cand2);
-                }
-            }
-        }
+    let from_ep = ep_dir.join(p);
+    if from_ep.is_file() {
+        return Some(from_ep);
+    }
+    let from_root = director_root.join(p);
+    if from_root.is_file() {
+        return Some(from_root);
     }
     None
 }
 
-fn populate_sheet_face_masters(
+fn populate_explicit_sheet_faces(
     director_root: &Path,
     ep_dir: &Path,
     out_dir: &Path,
     sheets: &mut [Sheet],
-) -> Result<(), String> {
+    explicit_face_paths: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let mut missing = BTreeSet::new();
     for sheet in sheets {
         if sheet.views.face.is_some() {
             continue;
         }
-        let Some(src_master) =
-            find_character_face_master(director_root, ep_dir, &sheet.character_id, &sheet.age)
-        else {
+        let resolved = explicit_face_paths
+            .get(&sheet.id)
+            .and_then(|raw| resolve_explicit_face_path(director_root, ep_dir, raw));
+        let Some(src_face) = resolved else {
+            missing.insert(sheet.id.clone());
             continue;
         };
-        let rel = format!("sheets/{}_face.png", slugify(&sheet.id));
+        let ext = src_face
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or_else(|| "png".to_string());
+        let rel = format!("sheets/{}_face.{ext}", slugify(&sheet.id));
         let dest_abs = out_dir.join(&rel);
         if let Some(parent) = dest_abs.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
         }
-        fs::copy(&src_master, &dest_abs).map_err(|e| {
+        fs::copy(&src_face, &dest_abs).map_err(|e| {
             format!(
-                "failed to copy face master '{}' -> '{}': {e}",
-                src_master.display(),
+                "failed to copy explicit face '{}' -> '{}': {e}",
+                src_face.display(),
                 dest_abs.display()
             )
         })?;
         let fref = FileRef::from_file(&dest_abs, rel)
-            .map_err(|e| format!("failed to hash face master '{}': {e}", dest_abs.display()))?;
+            .map_err(|e| format!("failed to hash explicit face '{}': {e}", dest_abs.display()))?;
         sheet.views.face = Some(fref);
     }
-    Ok(())
+    Ok(missing.into_iter().collect())
 }
 
 /// Import a read-only `03_director` episode directly into a `vcue.project/v4` workspace:
@@ -506,7 +526,7 @@ pub fn import_director_to_v4(
         .find_map(|c| Some((c.width?, c.height?)))
         .unwrap_or((1280, 720));
 
-    let (sheets, sheet_key_map, char_age_sheet_map) =
+    let (sheets, sheet_key_map, char_age_sheet_map, explicit_face_paths) =
         collect_sheets(&story, &scenes, &dir_shots, &blockings);
 
     let mut scene_outfit: BTreeMap<(String, String, String), String> = BTreeMap::new();
@@ -664,7 +684,13 @@ pub fn import_director_to_v4(
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create out_dir '{}': {e}", out_dir.display()))?;
 
-    populate_sheet_face_masters(director_root, &ep_dir, out_dir, &mut project.sheets)?;
+    let missing_face_sheets = populate_explicit_sheet_faces(
+        director_root,
+        &ep_dir,
+        out_dir,
+        &mut project.sheets,
+        &explicit_face_paths,
+    )?;
 
     let project_path = out_dir.join(PROJECT_V4_FILENAME);
     let history_path = out_dir.join(HISTORY_V4_FILENAME);
@@ -713,5 +739,6 @@ pub fn import_director_to_v4(
         total_frames: verified_project.total_frames(),
         allow_live_gpu: verified_models.allow_live_gpu,
         reserved_gpu_forbidden: verified_cluster.is_forbidden_gpu("reserved-llm", 7),
+        missing_face_sheets,
     })
 }

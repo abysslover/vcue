@@ -264,3 +264,99 @@ fn last_plan_dir_preserves_symlink_fuse_path_without_canonicalize() {
     let _ = fs::remove_dir_all(&real_parent);
     let _ = fs::remove_dir_all(&cfg);
 }
+
+#[test]
+fn native_gui_first_frame_picker_gate_and_video_render_under_100mib() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let ws = temp_dir("ff_gui_ws");
+    let cfg = temp_dir("ff_gui_cfg");
+    std::env::set_var(CONFIG_DIR_ENV, &cfg);
+
+    vcue_core::create_blank_v4_project(&ws, "First Frame Native GUI Test")
+        .expect("create blank project");
+    let kf_dir = ws.join("keyframes");
+    fs::create_dir_all(&kf_dir).unwrap();
+    let kf1 = kf_dir.join("kf_alpha.png");
+    let kf2 = kf_dir.join("kf_beta.png");
+    vcue_splice::synthesize_keyframe_png(&kf1, 160, 90, 10, vcue_splice::SynthTierStyle::Standard)
+        .unwrap();
+    vcue_splice::synthesize_keyframe_png(&kf2, 160, 90, 20, vcue_splice::SynthTierStyle::Highlight)
+        .unwrap();
+
+    let mut s = S::load_workspace_with_lang(Some(&ws), Some("en"));
+    s.use_null_audio_backend();
+    s.apply_action(A::SelectTab(WorkbenchTab::Video as usize));
+
+    // 1. Standard shot MUST block GenerateShotVideoMock before first-frame approval
+    let takes_before = s.project.takes.len();
+    s.apply_action(A::GenerateShotVideoMock);
+    s.wait_for_background_jobs();
+    assert_eq!(
+        s.project.takes.len(),
+        takes_before,
+        "Standard GenerateShotVideoMock must be blocked without approved first frame"
+    );
+    assert!(
+        s.status_line.contains("first frame"),
+        "expected first-frame block error in status_line, got: {}",
+        s.status_line
+    );
+
+    // 2. Import two first-frame candidates via ShotFirstFrame picker -> cached as real thumbnails
+    for name in ["kf_alpha.png", "kf_beta.png"] {
+        s.apply_action(A::OpenFilePicker(K::ShotFirstFrame));
+        let idx = s
+            .file_picker
+            .as_ref()
+            .expect("ShotFirstFrame picker")
+            .entries
+            .iter()
+            .position(|p| p.file_name().and_then(|n| n.to_str()) == Some(name))
+            .expect("kf entry found");
+        s.apply_action(A::PickBrowserFile(idx));
+    }
+    assert_eq!(s.current_shot().unwrap().first_frames.len(), 2);
+    assert!(s.current_shot().unwrap().approved_first_frame_id.is_none());
+    assert_eq!(
+        s.first_frame_cache.len(),
+        2,
+        "expected 2 decoded first-frame thumbnails in bounded cache"
+    );
+
+    // 3. Select & Approve candidate 0 -> unlocks GenerateShotVideoMock
+    s.apply_action(A::SelectFirstFrame(0));
+    let c0_id = s.current_shot().unwrap().first_frames[0].id.clone();
+    assert_eq!(
+        s.current_shot().unwrap().selected_first_frame_id.as_deref(),
+        Some(c0_id.as_str())
+    );
+    s.apply_action(A::ApproveFirstFrame(0));
+    assert_eq!(
+        s.current_shot().unwrap().approved_first_frame_id.as_deref(),
+        Some(c0_id.as_str())
+    );
+
+    s.apply_action(A::GenerateShotVideoMock);
+    s.wait_for_background_jobs();
+    assert_eq!(s.project.takes.len(), takes_before + 1);
+
+    // 4. Toggle text-only mode and verify Undo restores it
+    s.apply_action(A::ToggleNoFirstFrame);
+    assert!(s.current_shot().unwrap().no_first_frame);
+    s.apply_action(A::Undo);
+    assert!(!s.current_shot().unwrap().no_first_frame);
+
+    // 5. Render Video tab offscreen with real first-frame thumbnails <= 100 MiB RSS
+    let out_png = ws.join("video_first_frame_tab.png");
+    let rep = render_frame_to_png(&mut s, 1280, 800, &out_png).expect("render video tab");
+    assert!(out_png.is_file());
+    assert!(
+        rep.rss_mib <= 100.0,
+        "Video tab with first-frame thumbnails exceeded 100 MiB RSS: {:.1} MiB",
+        rep.rss_mib
+    );
+
+    std::env::remove_var(CONFIG_DIR_ENV);
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&cfg);
+}

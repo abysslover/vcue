@@ -343,8 +343,16 @@ fn web_api_media_range_guard_repair_and_export_gates() {
     let (st, r_bgm) = post_json(port, "/api/bgm/mock", &json!({}));
     assert_eq!(st, 200, "bgm mock failed: {r_bgm}");
 
+    // V2 gate: Standard tier is blocked without first frame, while Draft tier proceeds cleanly
+    let (st_blocked, _) = post_json(
+        port,
+        "/api/video/mock-shot",
+        &json!({ "shot_idx": 0, "tier": "Standard" }),
+    );
+    assert_eq!(st_blocked, 400, "Standard mock-shot must block without first frame or text-only");
+
     let (st, r_vid) = post_json(port, "/api/video/mock-shot", &json!({ "shot_idx": 0 }));
-    assert_eq!(st, 200, "mock-shot failed: {r_vid}");
+    assert_eq!(st, 200, "Draft mock-shot failed: {r_vid}");
     let take_rel = r_vid["state"]["project"]["takes"][0]["video"]["path"]
         .as_str()
         .unwrap()

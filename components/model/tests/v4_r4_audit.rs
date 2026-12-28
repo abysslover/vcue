@@ -124,6 +124,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 repair_id: None,
                 recipe: None,
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t2".to_string(),
@@ -136,6 +137,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 repair_id: None,
                 recipe: None,
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
         ],
         repairs: vec![],
@@ -182,6 +184,7 @@ fn p0_4_and_p2_monotonic_counters_survive_undo_redo_and_legacy_deser() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append t3_cand_10");
 
@@ -269,6 +272,7 @@ fn p0_4_hash_bound_seam_reviews_never_inherit_across_video_hashes() {
         repair_id: Some("rep_1".to_string()),
         recipe: None,
         quality_tier: Some(QualityTier::Standard),
+        first_frame_sha256: None,
     };
     let mut cand_v2_same_id = cand_v1.clone();
     cand_v2_same_id.video.sha256 = "sha_video_v2".to_string();
@@ -393,6 +397,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append unadopted hi");
 
@@ -417,6 +422,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
         repair_id: None,
         recipe: None,
         quality_tier: Some(QualityTier::Highlight),
+        first_frame_sha256: None,
     };
     assert!(mock_take.is_mock_or_synthetic());
     project.append_take(mock_take).expect("append mock take");
@@ -450,6 +456,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append t4_base");
     project.repairs.push(Repair {
@@ -480,6 +487,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
                 inputs: vec![],
             }),
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append t4_rep_c1");
 
@@ -496,6 +504,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append t5_unadopted");
 

@@ -252,6 +252,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
             '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
           "</div>" +
         "</div>" +
+        (V.renderFirstFrameSection ? V.renderFirstFrameSection(shot) : "") +
         '<div class="card-subtle">' +
           '<div class="row-between"><strong>Defect Range</strong><span id="defect-range-label" class="mono">In #' + r.defectStart + " .. Out #" + r.defectEnd + "</span></div>" +
           '<div class="defect-bar"><div id="defect-bar-fill" class="defect-bar-fill" style="left:' + dStartPct + "%;width:" + dWidthPct + '%"></div></div>' +

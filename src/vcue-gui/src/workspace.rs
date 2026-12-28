@@ -492,18 +492,22 @@ pub(crate) fn prepare_shot_audio_preview_wav(
     Some(mix_path)
 }
 
-/// Load a character sheet PNG view from disk and downscale if needed to stay RSS-friendly.
-pub(crate) fn load_sheet_view_thumbnail(workspace_dir: &Path, fref: &FileRef) -> Option<RgbFrame> {
+/// Load a PNG image from disk and downscale to `max_dim` to stay strictly RSS-friendly.
+pub(crate) fn load_bounded_png_thumbnail(
+    workspace_dir: &Path,
+    fref: &FileRef,
+    max_dim: u32,
+) -> Option<RgbFrame> {
     let path = resolve_workspace_path(workspace_dir, &fref.path);
     if !path.is_file() {
         return None;
     }
     let full = read_rgb_png(&path).ok()?;
-    if full.width <= MAX_SHEET_THUMB_DIM && full.height <= MAX_SHEET_THUMB_DIM {
+    if full.width <= max_dim && full.height <= max_dim {
         return Some(full);
     }
-    let scale_w = (MAX_SHEET_THUMB_DIM as f64) / (full.width as f64);
-    let scale_h = (MAX_SHEET_THUMB_DIM as f64) / (full.height as f64);
+    let scale_w = (max_dim as f64) / (full.width as f64);
+    let scale_h = (max_dim as f64) / (full.height as f64);
     let scale = scale_w.min(scale_h);
     let tw = ((full.width as f64 * scale).round() as u32).max(2);
     let th = ((full.height as f64 * scale).round() as u32).max(2);
@@ -518,4 +522,9 @@ pub(crate) fn load_sheet_view_thumbnail(workspace_dir: &Path, fref: &FileRef) ->
         }
     }
     RgbFrame::new(tw, th, pixels).ok()
+}
+
+/// Load a character sheet PNG view from disk and downscale if needed to stay RSS-friendly.
+pub(crate) fn load_sheet_view_thumbnail(workspace_dir: &Path, fref: &FileRef) -> Option<RgbFrame> {
+    load_bounded_png_thumbnail(workspace_dir, fref, MAX_SHEET_THUMB_DIM)
 }

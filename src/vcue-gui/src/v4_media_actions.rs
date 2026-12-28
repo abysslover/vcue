@@ -11,7 +11,8 @@ use crate::workspace::{load_real_jobs, resolve_workspace_path};
 use serde_json::json;
 use std::fs;
 use vcue_core::{
-    allocate_next_candidate_take_id, collect_shot_recipe_inputs_for_tier, plan_repair_id_for_upsert,
+    allocate_next_candidate_take_id, attach_shot_first_frame, collect_shot_recipe_inputs_for_tier,
+    plan_repair_id_for_upsert, validate_shot_ready_for_video_tier,
 };
 use vcue_job::{prepare_gpu_job_ticket, ClusterDispatcher, ComfyUiPayloadRequest, ModelStage};
 use vcue_model::{
@@ -31,8 +32,26 @@ impl WorkbenchState {
         };
         match self.synthesize_keyframe_inner(&shot.id, shot.quality_tier) {
             Ok(rel_path) => {
-                self.selected_keyframe_path = Some(self.workspace_dir.join(&rel_path));
-                self.persist_history_only();
+                let abs = self.workspace_dir.join(&rel_path);
+                self.selected_keyframe_path = Some(abs.clone());
+                if !self.is_demo && abs.is_file() {
+                    let ws = self.workspace_dir.clone();
+                    let WorkbenchState {
+                        ref mut project,
+                        ref mut history,
+                        ..
+                    } = *self;
+                    if attach_shot_first_frame(&ws, project, history, &shot.id, &abs, None).is_ok()
+                    {
+                        self.note_non_text_mutation();
+                        self.refresh_selected_shot_first_frames();
+                        self.dirty = true;
+                        let _ = self.persist_workspace();
+                        self.refresh_change_impact();
+                    }
+                } else {
+                    self.persist_history_only();
+                }
                 self.status_line = format!(
                     "(Mock) Generated keyframe: {} ({}, {})",
                     shot.title,
@@ -58,6 +77,10 @@ impl WorkbenchState {
         tier: QualityTier,
         is_promote: bool,
     ) {
+        if let Err(e) = validate_shot_ready_for_video_tier(&shot, tier) {
+            self.status_line = e;
+            return;
+        }
         if self.is_demo {
             let undo_label = if is_promote {
                 format!("(목업) 샷 등급 승격: {} -> {}", shot.title, tier.label_ko())
@@ -119,6 +142,7 @@ impl WorkbenchState {
         let frames = shot.duration_frames.max(12);
         let seed = seed_for_tag(&format!("shot:{}:{}:{take_seq}", shot.id, tier.as_str()));
         let inputs = self.collect_shot_recipe_inputs(&shot, tier);
+        let first_frame_sha256 = shot.current_first_frame_sha256();
         let title_for_status = shot.title.clone();
 
         self.start_bg_job(spawn_mock_shot_video_job(
@@ -134,6 +158,7 @@ impl WorkbenchState {
             frames,
             seed,
             inputs,
+            first_frame_sha256,
         ));
         self.status_line = if is_promote {
             format!(
@@ -480,6 +505,7 @@ impl WorkbenchState {
             .shot(shot_id)
             .cloned()
             .ok_or_else(|| format!("샷 '{shot_id}' 없음"))?;
+        validate_shot_ready_for_video_tier(&shot, tier)?;
         let (take_seq, take_id, rel) = loop {
             let seq = self.history.allocate_take_seq(&self.project);
             let tid = format!("take_{}_{}_mock_{seq:04}", shot.id, tier.as_str());
@@ -538,6 +564,7 @@ impl WorkbenchState {
                 seed,
                 inputs,
             }),
+            first_frame_sha256: shot.current_first_frame_sha256(),
         };
 
         self.project
@@ -604,6 +631,9 @@ impl WorkbenchState {
                 seed: seed_for_tag(new_take_id),
                 inputs: base_take.recipe.clone().map(|r| r.inputs).unwrap_or_default(),
             }),
+            first_frame_sha256: shot
+                .current_first_frame_sha256()
+                .or_else(|| base_take.first_frame_sha256.clone()),
         };
 
         if self.project.append_take(new_take).is_ok() {

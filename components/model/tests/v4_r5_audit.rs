@@ -110,6 +110,7 @@ fn base_project() -> ProjectV4 {
                     inputs: vec![l1_audio],
                 }),
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t2_real".to_string(),
@@ -128,6 +129,7 @@ fn base_project() -> ProjectV4 {
                     inputs: vec![],
                 }),
                 quality_tier: Some(QualityTier::Standard),
+                first_frame_sha256: None,
             },
         ],
         repairs: vec![],
@@ -185,6 +187,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
                 inputs: vec![],
             }),
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append mock base");
     project
@@ -205,6 +208,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
                 inputs: vec![fref("repairs/r1/real_bridge.mp4", "sha_real_bridge")],
             }),
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append repaired child");
     project
@@ -225,6 +229,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
                 inputs: vec![fref("repairs/r2/real_bridge_2.mp4", "sha_real_bridge_2")],
             }),
             quality_tier: Some(QualityTier::Highlight),
+            first_frame_sha256: None,
         })
         .expect("append repaired grandchild");
 
@@ -257,6 +262,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
                 ],
             }),
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append mock-bridge repaired take");
     assert!(project.is_take_mock_or_derived("t2_rep_mock_bridge"));
@@ -284,6 +290,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
                 ],
             }),
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append real repaired take");
     assert!(!project.is_take_mock_or_derived("t1_real"));
@@ -303,6 +310,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append cyc_a");
     project
@@ -317,6 +325,7 @@ fn p0_2_recursive_mock_provenance_and_tier_audit() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append cyc_b");
     assert!(!project.is_take_mock_or_derived("cyc_a"));

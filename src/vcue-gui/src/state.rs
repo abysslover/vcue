@@ -105,6 +105,7 @@ pub struct WorkbenchState {
     pub prefilter_cache: BTreeMap<String, AudioPrefilterReport>,
     pub bgm_prefilter_cache: BTreeMap<String, AudioPrefilterReport>,
     pub sheet_view_cache: BTreeMap<(String, usize), RgbFrame>,
+    pub first_frame_cache: BTreeMap<String, RgbFrame>,
     pub jobs: Vec<ClusterJobView>,
     pub cluster: ComputeClusterConfig,
     pub export_summary: Option<ExportSummary>,
@@ -328,6 +329,7 @@ impl WorkbenchState {
             prefilter_cache,
             bgm_prefilter_cache,
             sheet_view_cache: BTreeMap::new(),
+            first_frame_cache: BTreeMap::new(),
             jobs,
             cluster,
             export_summary: None,
@@ -453,6 +455,7 @@ impl WorkbenchState {
             prefilter_cache: BTreeMap::new(),
             bgm_prefilter_cache: BTreeMap::new(),
             sheet_view_cache: BTreeMap::new(),
+            first_frame_cache: BTreeMap::new(),
             jobs: demo_jobs(),
             cluster: demo_cluster(),
             export_summary: None,
@@ -742,6 +745,7 @@ impl WorkbenchState {
         self.ensure_proxy_frame_sync(self.playhead_frame);
         self.refresh_shot_audio_player();
         self.refresh_blocking_eval();
+        self.refresh_selected_shot_first_frames();
     }
 
     /// Load bounded thumbnails ONLY for the currently selected character sheet.

@@ -14,6 +14,9 @@ use std::path::Path;
 
 pub const SCHEMA_PROJECT_V4: &str = "vcue.project/v4";
 pub const PROJECT_V4_FILENAME: &str = "vcue_project.json";
+/// Sentinel stored in `Take.first_frame_sha256` when a take was created/imported while
+/// `shot.no_first_frame == true` (text-only mode).
+pub const FIRST_FRAME_NONE_SENTINEL: &str = "none";
 
 /// Returns true when `path` references a mock or synthetic placeholder asset.
 pub fn is_mock_asset_path(path: &str) -> bool {
@@ -194,6 +197,18 @@ impl Shot {
                 && self.selected_first_frame_id == self.approved_first_frame_id
                 && self.approved_first_frame().is_some())
     }
+
+    /// Returns the recorded first-frame marker for a newly created/imported `Take`:
+    /// `Some("none")` when `no_first_frame == true`, `Some(kf.image.sha256)` when an
+    /// approved first frame is set, or `None` if neither is configured.
+    pub fn current_first_frame_sha256(&self) -> Option<String> {
+        if self.no_first_frame {
+            Some(FIRST_FRAME_NONE_SENTINEL.to_string())
+        } else {
+            self.approved_first_frame()
+                .map(|kf| kf.image.sha256.clone())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +248,8 @@ pub struct Take {
     pub recipe: Option<Recipe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality_tier: Option<QualityTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_sha256: Option<String>,
 }
 
 impl Take {

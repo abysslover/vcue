@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use vcue_core::{approve_selected_take, collect_shot_recipe_inputs_for_tier};
+use vcue_core::{
+    approve_selected_take, collect_shot_recipe_inputs_for_tier, validate_shot_ready_for_video_tier,
+};
 use vcue_job::{plan_production_phase, ModelStage, ProductionPhase};
 use vcue_model::{sha256_bytes, FileRef, FourViews, QualityTier, Recipe, Take, TakeOrigin};
 use vcue_splice::{
@@ -204,6 +206,7 @@ fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         repair_id: None,
         recipe: None,
         quality_tier: Some(shot.quality_tier),
+        first_frame_sha256: shot.current_first_frame_sha256(),
     };
     if let Err(e) = st.project.append_take(take) {
         return HttpResponse::bad_request(format!("failed to register take: {e}"));
@@ -247,6 +250,7 @@ fn synthesize_shot_take_inner(
         .shot(shot_id)
         .cloned()
         .ok_or_else(|| format!("unknown shot '{shot_id}'"))?;
+    validate_shot_ready_for_video_tier(&shot, tier)?;
     let (take_seq, take_id, rel) = loop {
         let seq = st.history.allocate_take_seq(&st.project);
         let tid = format!("take_{}_{}_mock_{seq:04}", shot.id, tier.as_str());
@@ -304,6 +308,7 @@ fn synthesize_shot_take_inner(
             seed,
             inputs,
         }),
+        first_frame_sha256: shot.current_first_frame_sha256(),
     };
 
     st.project
@@ -391,6 +396,26 @@ fn handle_video_batch_tier(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
         let msg = format!("(Mock) {} batch: no additional targets needed", tier.as_str());
         st.status_message = msg.clone();
         return HttpResponse::ok_json(&st.ok_response_json(msg));
+    }
+
+    let mut blocked_reasons = Vec::new();
+    for job in &plan.jobs {
+        if job.stage == ModelStage::VideoShot {
+            if let Some(ref sid) = job.shot_id {
+                if let Some(shot) = st.project.shot(sid) {
+                    if let Err(e) = validate_shot_ready_for_video_tier(shot, job.tier) {
+                        blocked_reasons.push(e);
+                    }
+                }
+            }
+        }
+    }
+    if !blocked_reasons.is_empty() {
+        return HttpResponse::bad_request(format!(
+            "cannot run {} video batch: {}",
+            tier.as_str(),
+            blocked_reasons.join("; ")
+        ));
     }
 
     let prev = st.project.clone();

@@ -20,6 +20,7 @@ mod ui_js_audio_video;
 mod ui_js_blocking;
 mod ui_js_blocking_stage;
 mod ui_js_core;
+mod ui_js_first_frame;
 mod ui_js_plan_chars;
 
 pub use server::{start_web_server, WebServerConfig, WebServerHandle};

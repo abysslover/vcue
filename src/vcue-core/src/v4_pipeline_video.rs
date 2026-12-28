@@ -1,7 +1,7 @@
 //! Video shot and repair bridge stage executors (`VideoShot`, `VideoRepairBridge`)
 //! for `v4_pipeline`.
 
-use crate::v4_keyframe_ops::validate_shot_ready_for_final_video;
+use crate::v4_keyframe_ops::validate_shot_ready_for_video_tier;
 use crate::v4_pipeline::{StageItemOutcome, StageRunReport, StageRunRequest};
 use crate::v4_pipeline_backends::{
     allocate_unique_drop_video_take, allocate_unique_mock_bridge_rel,
@@ -46,9 +46,8 @@ pub(crate) fn run_stage_video_shots(
             continue;
         };
         let tier = req.tier_override.unwrap_or(shot.quality_tier);
-        if tier != QualityTier::Draft {
-            validate_shot_ready_for_final_video(&shot)?;
-        } else if !shot.is_first_frame_ready_for_final_video() {
+        validate_shot_ready_for_video_tier(&shot, tier)?;
+        if tier == QualityTier::Draft && !shot.is_first_frame_ready_for_final_video() {
             warnings.push(format!(
                 "초안 영상: 샷 '{}'에 승인된 첫 프레임이 없습니다 (표준/하이라이트 생성 전 승인 필요)",
                 shot.id
@@ -127,6 +126,7 @@ pub(crate) fn run_stage_video_shots(
                             inputs: recipe_inputs.clone(),
                         }),
                         quality_tier: Some(tier),
+                        first_frame_sha256: shot.current_first_frame_sha256(),
                     };
                     project
                         .append_take(take)
@@ -202,6 +202,7 @@ pub(crate) fn run_stage_video_shots(
                         repair_id: None,
                         recipe: None,
                         quality_tier: Some(tier),
+                        first_frame_sha256: shot.current_first_frame_sha256(),
                     };
                     project
                         .append_take(take)

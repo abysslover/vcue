@@ -194,6 +194,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 repair_id: None,
                 recipe: None,
                 quality_tier: Some(QualityTier::Draft),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t3_draft".to_string(),
@@ -206,6 +207,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 repair_id: None,
                 recipe: None,
                 quality_tier: Some(QualityTier::Draft),
+                first_frame_sha256: None,
             },
         ],
         repairs: vec![Repair {

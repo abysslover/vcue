@@ -42,6 +42,7 @@ impl FilePickerState {
             FilePickerKind::VideoMp4 => "picker.title.video",
             FilePickerKind::CandidateMp4 => "picker.title.candidate",
             FilePickerKind::KeyframePng => "picker.title.keyframe",
+            FilePickerKind::ShotFirstFrame => "picker.title.shot_first_frame",
             FilePickerKind::BlockingKeyframe => "picker.title.blocking_kf",
             FilePickerKind::BlockingClipMp4 => "picker.title.blocking_clip",
         }
@@ -64,6 +65,7 @@ fn extensions_for(kind: FilePickerKind) -> &'static [&'static str] {
         | FilePickerKind::CandidateMp4
         | FilePickerKind::BlockingClipMp4 => &["mp4"],
         FilePickerKind::KeyframePng => &["png"],
+        FilePickerKind::ShotFirstFrame => &["png", "jpg", "jpeg", "webp"],
         FilePickerKind::BlockingKeyframe => &["png", "jpg", "jpeg"],
         FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => &[],
     }
@@ -131,7 +133,7 @@ pub(crate) fn scan_picker_files(workspace_dir: &Path, kind: FilePickerKind) -> V
         FilePickerKind::VoiceWav => &["audio", "media/audio", "inbox", ""],
         FilePickerKind::VideoMp4 => &["media", "media/takes", "takes", "inbox", ""],
         FilePickerKind::CandidateMp4 => &["media/candidates", "candidates", "inbox", "media"],
-        FilePickerKind::KeyframePng => {
+        FilePickerKind::KeyframePng | FilePickerKind::ShotFirstFrame => {
             &["keyframes", "keyframes/mock", "media/candidates", "media/keyframes", "inbox"]
         }
         FilePickerKind::BlockingKeyframe => {
@@ -340,6 +342,7 @@ impl WorkbenchState {
             | FilePickerKind::VideoMp4
             | FilePickerKind::CandidateMp4
             | FilePickerKind::KeyframePng
+            | FilePickerKind::ShotFirstFrame
             | FilePickerKind::BlockingKeyframe
             | FilePickerKind::BlockingClipMp4 => {
                 remembered_dir_if_exists(self.prefs.last_media_dir.as_deref())
@@ -479,6 +482,7 @@ impl WorkbenchState {
                 | FilePickerKind::CandidateMp4
                 | FilePickerKind::BlockingClipMp4 => "*.mp4",
                 FilePickerKind::KeyframePng => "*.png",
+                FilePickerKind::ShotFirstFrame => "*.png *.jpg *.jpeg *.webp",
                 FilePickerKind::BlockingKeyframe => "*.png *.jpg *.jpeg",
                 FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => "*",
             };
@@ -530,6 +534,7 @@ impl WorkbenchState {
             FilePickerKind::VideoMp4 => self.import_video_mp4_file(src),
             FilePickerKind::CandidateMp4 => self.import_candidate_mp4_file(src),
             FilePickerKind::KeyframePng => self.import_keyframe_png_file(src),
+            FilePickerKind::ShotFirstFrame => self.import_shot_first_frame_file(src),
             FilePickerKind::BlockingKeyframe => self.import_blocking_keyframe_file(src),
             FilePickerKind::BlockingClipMp4 => self.import_blocking_clip_file(src),
             FilePickerKind::PlanMarkdown => self.import_markdown_plan_file(src),
@@ -727,6 +732,7 @@ impl WorkbenchState {
             repair_id: None,
             recipe: None,
             quality_tier: Some(shot.quality_tier),
+            first_frame_sha256: shot.current_first_frame_sha256(),
         };
         if let Err(e) = self.project.append_take(take) {
             self.status_line = format!("Failed to register take: {e}");

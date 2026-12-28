@@ -74,6 +74,12 @@ const GEN09_WITH_SETS_MD: &str = r#"# EP. Genesis Chapter 9 — Rainbow Covenant
 
 const GENERIC_SETS_MD: &str = r#"# Short Film Plan
 
+## Characters
+
+| Character | ID | Key | Age | Outfit | Voice |
+|---|---|---|---|---|---|
+| **Noah** | `chr_noah` | `noah` | 33 | Raw hemp tunic | M1 |
+
 ## Sets
 
 - `Courtyard Well`: Ancient stone courtyard with a central water well.

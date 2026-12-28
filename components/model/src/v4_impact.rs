@@ -3,7 +3,8 @@
 
 use crate::v4::{FileRef, ProjectV4, RepairAfter, Shot, Take, TakeOrigin, SCHEMA_PROJECT_V4};
 use crate::v4_impact_check::{
-    check_shot_first_frame_stale, validate_shot_first_frames, DiskCheck, DiskVerifyContext,
+    check_recorded_first_frame_sha_stale, check_shot_first_frame_stale, validate_shot_first_frames,
+    DiskCheck, DiskVerifyContext,
 };
 use crate::ModelError;
 use serde::{Deserialize, Serialize};
@@ -284,6 +285,21 @@ impl ProjectV4 {
         });
 
         let Some(recipe) = &take.recipe else {
+            if let (Some(shot), Some(recorded_sha)) = (shot, take.first_frame_sha256.as_deref()) {
+                check_recorded_first_frame_sha_stale(
+                    shot,
+                    recorded_sha,
+                    &mut reasons,
+                    disk.as_deref_mut(),
+                );
+                return if !reasons.is_empty() {
+                    StaleStatus::NeedsRefresh { reasons }
+                } else if has_indeterminate_line {
+                    StaleStatus::Indeterminate
+                } else {
+                    StaleStatus::Fresh
+                };
+            }
             return if reasons.is_empty() {
                 StaleStatus::Indeterminate
             } else {

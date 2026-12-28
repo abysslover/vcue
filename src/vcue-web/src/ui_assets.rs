@@ -6,7 +6,7 @@
 
 use crate::{
     ui_css, ui_css_blocking, ui_js_audio_video, ui_js_blocking, ui_js_blocking_stage, ui_js_core,
-    ui_js_plan_chars,
+    ui_js_first_frame, ui_js_plan_chars,
 };
 use std::sync::OnceLock;
 
@@ -66,8 +66,9 @@ pub fn render_app_js() -> &'static str {
                 + ui_js_plan_chars::JS_PLAN_CHARS.len()
                 + ui_js_blocking_stage::JS_BLOCKING_STAGE.len()
                 + ui_js_blocking::JS_BLOCKING.len()
+                + ui_js_first_frame::JS_FIRST_FRAME.len()
                 + ui_js_audio_video::JS_AUDIO_VIDEO.len()
-                + 96;
+                + 112;
             let mut out = String::with_capacity(cap);
             out.push_str("\"use strict\";\n");
             out.push_str(ui_js_core::JS_CORE);
@@ -77,6 +78,8 @@ pub fn render_app_js() -> &'static str {
             out.push_str(ui_js_blocking_stage::JS_BLOCKING_STAGE);
             out.push('\n');
             out.push_str(ui_js_blocking::JS_BLOCKING);
+            out.push('\n');
+            out.push_str(ui_js_first_frame::JS_FIRST_FRAME);
             out.push('\n');
             out.push_str(ui_js_audio_video::JS_AUDIO_VIDEO);
             out.push_str("\nwindow.VCUE && window.VCUE.boot && window.VCUE.boot();\n");
@@ -96,9 +99,16 @@ mod tests {
         assert!(css.contains(".stage-canvas-wrap"));
         assert!(css.contains(".blender-gallery"));
         assert!(css.contains(".gate-chip"));
+        assert!(css.contains(".ff-strip"));
 
         let js = render_app_js();
         for needle in [
+            "renderFirstFrameSection",
+            "handleFirstFrameAction",
+            "/api/shots/first-frame/import",
+            "/api/shots/first-frame/select",
+            "/api/shots/first-frame/approve",
+            "/api/shots/first-frame/mode",
             "header.tab.blocking",
             "stepper.next_blocking",
             "renderBlockingTab",

@@ -486,6 +486,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
             inputs: shot1_recipe_inputs,
         }),
         quality_tier: Some(QualityTier::Standard),
+        first_frame_sha256: None,
     };
 
     // Shot 2 base take is Imported with recipe: None -> verifies StaleStatus::Indeterminate ("판단 불가")
@@ -500,6 +501,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
         repair_id: None,
         recipe: None,
         quality_tier: Some(QualityTier::Standard),
+        first_frame_sha256: None,
     };
 
     let project = ProjectV4 {

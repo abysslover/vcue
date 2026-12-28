@@ -60,7 +60,7 @@ fn extensions_for_kind(kind: &str) -> Option<&'static [&'static str]> {
         "plan" => Some(&["md", "txt"]),
         "wav" => Some(&["wav"]),
         "mp4" => Some(&["mp4"]),
-        "png" => Some(&["png", "jpg", "jpeg"]),
+        "png" => Some(&["png", "jpg", "jpeg", "webp"]),
         "project" | "episode" => Some(&[]),
         _ => None,
     }

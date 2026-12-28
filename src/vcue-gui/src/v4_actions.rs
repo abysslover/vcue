@@ -256,6 +256,7 @@ impl WorkbenchState {
                 } else if self.active_tab == WorkbenchTab::Video {
                     self.candidate_files = scan_candidate_videos(&self.workspace_dir);
                     self.ensure_proxy_frame_sync(self.playhead_frame);
+                    self.refresh_selected_shot_first_frames();
                 } else if matches!(
                     self.active_tab,
                     WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export
@@ -399,6 +400,9 @@ impl WorkbenchState {
             Action::RunAudioPrefilter => self.action_run_audio_prefilter(),
             Action::ToggleAudioOutput => self.action_toggle_audio_output(),
             Action::GenerateKeyframeMock => self.action_generate_keyframe_mock(),
+            Action::SelectFirstFrame(idx) => self.action_select_first_frame(idx),
+            Action::ApproveFirstFrame(idx) => self.action_approve_first_frame(idx),
+            Action::ToggleNoFirstFrame => self.action_toggle_no_first_frame(),
             Action::GenerateShotVideoMock => self.action_generate_shot_video_mock(),
             Action::PromoteShotVideo => self.action_promote_shot_video(),
             Action::GenerateRepairCandidateMock => self.action_generate_repair_candidate_mock(),

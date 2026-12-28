@@ -130,7 +130,7 @@ pub(crate) fn cmd_import_v4(
 
     match import_director_to_v4(Path::new(src_str), ep_id, &out_dir) {
         Ok(report) => {
-            let human = format!(
+            let mut human = format!(
                 "import-v4 ({}): {} shots (draft={} std={} hi={}) | {} lines | {} sheets | {}f | allow_live_gpu={} gpu7_forbidden={}",
                 report.episode_id,
                 report.shots_count,
@@ -143,10 +143,21 @@ pub(crate) fn cmd_import_v4(
                 report.allow_live_gpu,
                 report.reserved_gpu_forbidden
             );
+            if !report.missing_face_sheets.is_empty() {
+                human.push_str(&format!(
+                    "\nSheets missing face (얼굴 없는 시트): {}",
+                    report.missing_face_sheets.join(", ")
+                ));
+            }
+            let missing_faces = report.missing_face_sheets.clone();
             CommandOutcome::ok(
                 "import-v4",
                 false,
-                json!({"status": "ok", "report": report}),
+                json!({
+                    "status": "ok",
+                    "report": report,
+                    "missing_face_sheets": missing_faces,
+                }),
                 human,
             )
         }

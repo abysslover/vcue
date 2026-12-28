@@ -7,6 +7,7 @@
 
 use crate::paint::paint_panel;
 use crate::paint_video_drawer::paint_repair_drawer;
+use crate::paint_video_first_frame::{paint_first_frame_strip, FIRST_FRAME_STRIP_H};
 use crate::state::{SeamLoopMode, WorkbenchState};
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
@@ -383,9 +384,14 @@ fn paint_preview_and_timeline(
     }
     y += 32.0;
 
+    // V2 Shot First-Frame visual picker & approval strip
+    let ff_rect: Rect = [lx, y, lx + lw, y + FIRST_FRAME_STRIP_H];
+    paint_first_frame_strip(state, controls, fs, swash, buf, width, height, ff_rect);
+    y += FIRST_FRAME_STRIP_H + 6.0;
+
     // Preview canvas area
     let bottom_controls_h = 186.0;
-    let preview_bottom = (bounds[3] - bottom_controls_h).max(y + 180.0);
+    let preview_bottom = (bounds[3] - bottom_controls_h).max(y + 140.0);
     let preview_rect: Rect = [lx, y, lx + lw, preview_bottom];
     rect(
         buf,

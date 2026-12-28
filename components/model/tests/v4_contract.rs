@@ -153,6 +153,7 @@ fn sample_project() -> ProjectV4 {
                     inputs: vec![line_audio.clone(), noah_front.clone(), noah_left.clone()],
                 }),
                 quality_tier: None,
+                first_frame_sha256: None,
             },
             Take {
                 id: "t2".to_string(),
@@ -175,6 +176,7 @@ fn sample_project() -> ProjectV4 {
                     ],
                 }),
                 quality_tier: None,
+                first_frame_sha256: None,
             },
             Take {
                 id: "t3".to_string(),
@@ -193,6 +195,7 @@ fn sample_project() -> ProjectV4 {
                     inputs: vec![],
                 }),
                 quality_tier: None,
+                first_frame_sha256: None,
             },
         ],
         repairs: vec![],
@@ -455,6 +458,7 @@ fn take_immutability_and_locked_sheet_lineage_and_stale_detection() {
             repair_id: None,
             recipe: None,
             quality_tier: None,
+            first_frame_sha256: None,
         })
         .expect("append imported take");
     assert_eq!(
@@ -731,6 +735,7 @@ fn classify_audit_and_shots_needing_tier_pass_contract() {
             repair_id: None,
             recipe: None,
             quality_tier: Some(QualityTier::Standard),
+            first_frame_sha256: None,
         })
         .expect("append std take");
     assert!(shots_needing_tier_pass(&project, QualityTier::Standard).is_empty());

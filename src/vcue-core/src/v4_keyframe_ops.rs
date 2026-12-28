@@ -5,7 +5,7 @@ use crate::v4_pipeline_backends::slugify_id;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
-use vcue_model::{FileRef, KeyframeCandidate, ProjectHistoryV4, ProjectV4, Recipe, Shot};
+use vcue_model::{FileRef, KeyframeCandidate, ProjectHistoryV4, ProjectV4, QualityTier, Recipe, Shot};
 
 fn validate_image_file(path: &Path) -> Result<&'static str, String> {
     if !path.is_file() {
@@ -194,5 +194,18 @@ pub fn validate_shot_ready_for_final_video(shot: &Shot) -> Result<(), String> {
             "shot '{}' selected first frame does not match approved first frame (approve selected candidate or re-select approved candidate)",
             shot.id
         ))
+    }
+}
+
+/// Single shared first-frame approval gate enforced across ALL video generation entry points
+/// (CLI `run-stage` / `batch-phase`, Web API `/api/video/mock-shot` & `/api/video/batch-tier`,
+/// and Native GUI video/tier generation):
+/// - `QualityTier::Draft` is allowed without an approved first frame.
+/// - `QualityTier::Standard` and `QualityTier::Highlight` require an approved first frame
+///   (currently selected) OR explicit `shot.no_first_frame == true`.
+pub fn validate_shot_ready_for_video_tier(shot: &Shot, tier: QualityTier) -> Result<(), String> {
+    match tier {
+        QualityTier::Draft => Ok(()),
+        QualityTier::Standard | QualityTier::Highlight => validate_shot_ready_for_final_video(shot),
     }
 }

@@ -467,6 +467,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         noah_back.clone(),
                     ],
                 }),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t2_base".to_string(),
@@ -491,6 +492,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         noah_back.clone(),
                     ],
                 }),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t2_cand_a".to_string(),
@@ -515,6 +517,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         noah_back.clone(),
                     ],
                 }),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t3_base".to_string(),
@@ -533,6 +536,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     seed: 3011,
                     inputs: vec![shem_front.clone(), shem_back.clone()],
                 }),
+                first_frame_sha256: None,
             },
             Take {
                 id: "t4_base".to_string(),
@@ -559,6 +563,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         shem_back.clone(),
                     ],
                 }),
+                first_frame_sha256: None,
             },
         ],
         repairs: vec![Repair {

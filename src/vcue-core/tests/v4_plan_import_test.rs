@@ -318,16 +318,20 @@ fn parses_real_gen09_v31_file_if_available() {
 }
 
 #[test]
-fn parses_plain_script_and_scene_markdown_plans() {
+fn parses_scene_markdown_plans_and_rejects_zero_character_docs() {
     let plain = "Noah: Look at the sky.\nShem: The rain has stopped.\nJapheth: Let us give thanks.";
-    let parsed_plain = parse_markdown_chapter_plan(plain, 24).expect("parse plain script");
-    assert_eq!(parsed_plain.shots.len(), 1);
-    assert_eq!(parsed_plain.lines.len(), 3);
-    assert_eq!(parsed_plain.lines[0].speaker, "Noah");
-    assert_eq!(parsed_plain.lines[1].speaker, "Shem");
-    assert_eq!(parsed_plain.lines[2].speaker, "Japheth");
+    let err_plain = parse_markdown_chapter_plan(plain, 24)
+        .expect_err("0-character plain script must be rejected by import-plan");
+    assert!(err_plain.contains("found 0 characters"));
 
     let scenes_md = r#"# Short Story
+
+## Characters
+
+| Character | ID | Key | Age | Outfit | Voice |
+|---|---|---|---|---|---|
+| **Noah** | `chr_noah` | `noah` | 33 | Raw hemp tunic | M1 |
+| **Shem** | `chr_shem` | `shem` | 28 | Cream hemp tunic | M2 |
 
 ## Scene 1: Dawn (20s)
 Noah: "The clouds are parting."
@@ -337,6 +341,7 @@ Shem: "Behold the sign in the sky."
 "#;
     let parsed_scenes = parse_markdown_chapter_plan(scenes_md, 24).expect("parse scene plan");
     assert_eq!(parsed_scenes.title, "Short Story");
+    assert_eq!(parsed_scenes.characters.len(), 2);
     assert_eq!(parsed_scenes.shots.len(), 2);
     assert_eq!(parsed_scenes.shots[0].duration_frames, 480);
     assert_eq!(parsed_scenes.shots[1].duration_frames, 720);
