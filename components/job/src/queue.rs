@@ -1,6 +1,9 @@
 //! Crash-safe idempotent job queue & collector bound to a validated GPU endpoint.
 
 use crate::cluster::ResolvedEndpoint;
+use crate::comfyui_guards::{
+    validate_live_gpu_opt_in_ticket, validate_no_forbidden_episode, LiveGpuOptInTicket,
+};
 use crate::crypto::{
     attempt_prompt_id, canonical_json, deterministic_take_id, sha256_file, sha256_hex, uuid_v5,
     VCUE_JOB_NAMESPACE,
@@ -263,6 +266,7 @@ pub struct JobManager {
     endpoint: ResolvedEndpoint,
     client: ComfyClient,
     allow_live_gpu: bool,
+    live_gpu_ticket: Option<LiveGpuOptInTicket>,
 }
 
 impl JobManager {
@@ -273,13 +277,21 @@ impl JobManager {
             endpoint,
             client,
             allow_live_gpu: false,
+            live_gpu_ticket: None,
         })
     }
 
-    /// Opt-in toggle for live GPU submission. Never overrides `127.0.0.1:18191`, `reserved-llm:gpu7`,
-    /// `VCUE_RESERVED_GPUS`, `GpuRole::ReservedLlm`, or a `<store_root>/vcue_models.json` file with `allow_live_gpu=false`.
+    /// Opt-in toggle for live GPU submission. Never overrides `127.0.0.1:18191` (without a
+    /// validated single-use [`LiveGpuOptInTicket`]), `reserved-llm:gpu7`, `VCUE_RESERVED_GPUS`,
+    /// `GpuRole::ReservedLlm`, or a `<store_root>/vcue_models.json` file with `allow_live_gpu=false`.
     pub fn with_allow_live_gpu(mut self, allow: bool) -> Self {
         self.allow_live_gpu = allow;
+        self
+    }
+
+    /// Attach a single-use opt-in ticket bound to `(shot_id, stage, tier)`.
+    pub fn with_single_live_gpu_ticket(mut self, ticket: LiveGpuOptInTicket) -> Self {
+        self.live_gpu_ticket = Some(ticket);
         self
     }
 
@@ -295,10 +307,10 @@ impl JobManager {
         &self.endpoint
     }
 
-    fn guard_live_submission(&self) -> JobResult<()> {
-        if is_forbidden_local_comfyui_url(&self.endpoint.url) {
+    fn guard_live_submission(&self, requests: &[JobRequest]) -> JobResult<()> {
+        if self.live_gpu_ticket.is_none() && is_forbidden_local_comfyui_url(&self.endpoint.url) {
             return Err(JobError::ServerRefused(format!(
-                "forbidden local ComfyUI endpoint '{}' (all loopback/local addresses on :18191 are unconditionally blocked)",
+                "forbidden local ComfyUI endpoint '{}' (all loopback/local addresses on :18191 are unconditionally blocked without a validated single-use ticket)",
                 self.endpoint.url
             )));
         }
@@ -343,6 +355,12 @@ impl JobManager {
             self.endpoint.role,
         )
         .map_err(JobError::ServerRefused)?;
+        if let Some(ref ticket) = self.live_gpu_ticket {
+            validate_live_gpu_opt_in_ticket(ticket, &self.endpoint, requests, self.store.root())?;
+            return Ok(());
+        }
+        let seg_tags: Vec<&str> = requests.iter().map(|r| r.want.segment_id.as_str()).collect();
+        validate_no_forbidden_episode("", "", &[self.store.root()], &seg_tags)?;
         Ok(())
     }
 
@@ -356,7 +374,10 @@ impl JobManager {
         requests: &[JobRequest],
         hook: &mut H,
     ) -> JobResult<SubmitReport> {
-        self.guard_live_submission()?;
+        self.guard_live_submission(requests)?;
+        if let Some(ref ticket) = self.live_gpu_ticket {
+            ticket.consume_once(self.store.root())?;
+        }
         self.store.ensure_dirs()?;
         let mut report = SubmitReport::default();
 
@@ -405,7 +426,10 @@ impl JobManager {
             .filter(|j| j.state == JobState::Done)
             .map(|j| j.id.clone())
             .collect();
-        all_jobs.retain(|j| j.target_gpu == self.endpoint.gpu_key);
+        all_jobs.retain(|j| {
+            j.target_gpu == self.endpoint.gpu_key
+                && (self.live_gpu_ticket.is_none() || report.job_ids.contains(&j.id))
+        });
         all_jobs.sort_by(|a, b| {
             let ar = if a.want.kind == "still" { 0u8 } else { 1u8 };
             let br = if b.want.kind == "still" { 0u8 } else { 1u8 };
@@ -729,7 +753,12 @@ impl JobManager {
         queue: &QueueSnapshot,
         note: &str,
     ) -> JobResult<()> {
-        self.guard_live_submission()?;
+        if self.live_gpu_ticket.is_some() {
+            return Err(JobError::ServerRefused(
+                "live GPU single-use ticket forbids automatic retries/resubmission".into(),
+            ));
+        }
+        self.guard_live_submission(&[])?;
         let next = job.tries + 1;
         let pid = attempt_prompt_id(&job.id, next);
         if !queue.contains(&pid) && self.client.get_history(&pid)?.is_none() {

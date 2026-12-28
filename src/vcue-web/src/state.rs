@@ -8,6 +8,7 @@ pub use crate::state_helpers::{
     synthesize_mock_bgm_wav, synthesize_mock_voice_wav,
 };
 
+use crate::api_live_gpu::LiveGpuWebRuntime;
 use crate::state_helpers::{
     build_line_audio_meta, init_i18n_and_prefs, load_or_init_model_catalog, load_real_jobs,
     should_record_recent_path, should_use_user_prefs,
@@ -17,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use vcue_core::{
     discover_blender, evaluate_all_shots_blocking, load_v4_workspace_recovering_history,
@@ -108,6 +110,7 @@ pub struct WebStudioState {
     pub export_summary: Option<WebExportSummary>,
     pub last_anchors: Option<AnchorExtractionSnapshot>,
     pub blender_info: BlenderDiscoveryInfo,
+    pub live_gpu: Arc<LiveGpuWebRuntime>,
     pub status_message: String,
     pub limits: Limits,
     pub project_mtime_ms: u64,
@@ -159,6 +162,7 @@ impl WebStudioState {
             export_summary: None,
             last_anchors: None,
             blender_info,
+            live_gpu: Arc::new(LiveGpuWebRuntime::new()),
             status_message: String::new(),
             limits: Limits::default(),
             project_mtime_ms: 0,
@@ -256,6 +260,25 @@ impl WebStudioState {
         self.status_message = self.i18n.t("status.demo_loaded").to_string();
     }
 
+    pub fn reload_project_and_history_from_disk(&mut self) -> Result<(), String> {
+        if self.is_demo || !self.project_loaded {
+            return Ok(());
+        }
+        let (project, history, hist_warn) =
+            load_v4_workspace_recovering_history(&self.workspace_dir)?;
+        self.project = project;
+        self.history = history;
+        if let Some(w) = hist_warn {
+            if !self.base_load_errors.contains(&w) {
+                self.base_load_errors.push(w);
+            }
+        }
+        self.model_catalog = load_or_init_model_catalog(&self.workspace_dir);
+        self.jobs = load_real_jobs(&self.workspace_dir);
+        self.refresh_derived();
+        Ok(())
+    }
+
     pub fn persist_workspace(&self) -> Result<(), String> {
         if self.is_demo {
             return Ok(());
@@ -348,7 +371,9 @@ impl WebStudioState {
     }
 
     pub fn refresh_derived(&mut self) {
-        self.model_catalog.allow_live_gpu = false;
+        if self.is_demo {
+            self.model_catalog.allow_live_gpu = false;
+        }
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.change_impact = if self.is_demo || !self.project_loaded {
             self.project.compute_change_impact()
@@ -667,7 +692,7 @@ impl WebStudioState {
             "unassigned_line_ids": self.project.unassigned_line_ids(),
             "line_audio_previews": self.line_audio_previews,
             "model_catalog_summary": {
-                "allow_live_gpu": false,
+                "allow_live_gpu": !self.is_demo && self.model_catalog.allow_live_gpu,
                 "profile_count": self.model_catalog.profiles.len(),
             },
             "cluster": self.cluster,

@@ -18,6 +18,9 @@ pub mod v4_import;
 mod v4_import_blocking;
 pub mod v4_keyframe_ops;
 pub mod v4_lico_bridge;
+pub mod v4_live_gpu;
+mod v4_live_gpu_lock;
+mod v4_live_gpu_workflow;
 pub mod v4_pipeline;
 pub mod v4_pipeline_audio;
 mod v4_pipeline_backends;
@@ -65,6 +68,11 @@ pub use v4_keyframe_ops::{
     approve_shot_first_frame, attach_shot_first_frame, select_shot_first_frame,
     set_shot_no_first_frame, validate_shot_ready_for_final_video,
     validate_shot_ready_for_video_tier,
+};
+pub use v4_live_gpu::{
+    cancel_active_live_gpu_job, inspect_active_live_gpu_job, submit_single_live_gpu_job,
+    validate_live_media_file, ActiveLiveGpuJob, LiveGpuCancelReport, LiveGpuRenderMode,
+    LiveGpuSubmitReport, ProbedLiveMedia, SingleLiveGpuJobRequest, LIVE_GPU_ACTIVE_REL_PATH,
 };
 pub use v4_pipeline::{
     prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,

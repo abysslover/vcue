@@ -10,6 +10,10 @@ description = "Pure-Rust localhost HTTP server and REST/media backend for VCUE L
 name = "vcue_web"
 path = "src/lib.rs"
 
+[features]
+default = []
+test-loopback = ["vcue-job/test-loopback", "vcue-core/test-loopback"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,3 +25,8 @@ vcue-job = { path = "../../components/job" }
 vcue-memguard = { path = "../../components/memguard" }
 vcue-model = { path = "../../components/model" }
 vcue-splice = { path = "../../components/splice" }
+
+[dev-dependencies]
+vcue-job = { path = "../../components/job", features = ["test-loopback"] }
+vcue-core = { path = "../vcue-core", features = ["test-loopback"] }
+vcue-web = { path = ".", features = ["test-loopback"] }

@@ -1,0 +1,504 @@
+//! Shot input path collection, ComfyUI `/upload/image` media uploads (including MP4 frame-0
+//! PNG extraction via `ffmpeg`), standard ComfyUI API workflow assembly, and safe external
+//! workflow template placeholder substitution.
+
+use crate::v4_pipeline_backends::{
+    collect_shot_negative_prompts, collect_shot_recipe_inputs, deterministic_seed,
+    resolve_workspace_path, slugify_id,
+};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::{SystemTime, UNIX_EPOCH};
+use vcue_job::crypto::canonical_json;
+use vcue_job::{
+    validate_downloaded_media, validate_no_forbidden_episode, validate_payload_no_forbidden_episode,
+    ComfyUiPayloadBuilder, ComfyUiPayloadRequest, ExpectedMediaKind, LiveComfyAdapter,
+    LiveGpuTimeouts, ModelProfile,
+};
+use vcue_model::{sha256_bytes, sha256_file, FileRef, ProjectV4, QualityTier, Shot};
+use vcue_splice::{find_ffmpeg_bin, run_command_cancellable};
+
+pub const WORKSPACE_WORKFLOW_TEMPLATE_FILENAME: &str = "vcue_workflow_template.json";
+pub const ENV_VCUE_COMFYUI_WORKFLOW_TEMPLATE: &str = "VCUE_COMFYUI_WORKFLOW_TEMPLATE";
+pub const ENV_VCUE_COMFYUI_CHECKPOINT: &str = "VCUE_COMFYUI_CHECKPOINT";
+
+pub(crate) struct PreparedLiveWorkflow {
+    pub workflow: Value,
+    pub payload_sha256: String,
+    pub prompt: String,
+    pub seed: u64,
+    pub inputs: Vec<FileRef>,
+    pub guidance_used: Option<FileRef>,
+    pub uploaded_files: Vec<String>,
+}
+
+struct TempPathGuard(PathBuf);
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Collects EVERY filesystem path referenced by `shot` (workspace, guidance, workflow template,
+/// every shot line audio WAV, every referenced character sheet view PNG, every blocking 2D
+/// keyframe/animatic/Blender pass, and every recipe input) so original AND canonical symlink
+/// targets are verified against `gen_08` before any network call.
+pub(crate) fn collect_all_shot_guard_paths(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot: &Shot,
+    guidance_abs: Option<&Path>,
+    template_abs: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out = vec![workspace_dir.to_path_buf()];
+    if let Some(gp) = guidance_abs {
+        out.push(gp.to_path_buf());
+    }
+    if let Some(tp) = template_abs {
+        out.push(tp.to_path_buf());
+    }
+    for sl in &shot.lines {
+        if let Some(line) = project.line(&sl.line_id) {
+            if let Some(ref audio) = line.audio {
+                out.push(PathBuf::from(&audio.path));
+                out.push(resolve_workspace_path(workspace_dir, &audio.path));
+            }
+        }
+    }
+    for sheet_id in &shot.sheet_ids {
+        if let Some(sheet) = project.sheet(sheet_id) {
+            for (_, fref) in sheet.views.iter_named() {
+                out.push(PathBuf::from(&fref.path));
+                out.push(resolve_workspace_path(workspace_dir, &fref.path));
+            }
+        }
+    }
+    if let Some(ref blk) = shot.blocking {
+        for kf in &blk.animatic_2d.keyframes {
+            out.push(PathBuf::from(&kf.path));
+            out.push(resolve_workspace_path(workspace_dir, &kf.path));
+        }
+        for opt in [
+            &blk.animatic_2d.external_clip,
+            &blk.animatic_2d.rendered_animatic,
+            &blk.passes.blend_file,
+            &blk.passes.viewport_png,
+            &blk.passes.depth_png,
+            &blk.passes.pose_png,
+        ] {
+            if let Some(fref) = opt {
+                out.push(PathBuf::from(&fref.path));
+                out.push(resolve_workspace_path(workspace_dir, &fref.path));
+            }
+        }
+    }
+    for fref in collect_shot_recipe_inputs(project, &shot.id) {
+        out.push(PathBuf::from(&fref.path));
+        out.push(resolve_workspace_path(workspace_dir, &fref.path));
+    }
+    out
+}
+
+/// Resolves an optional external ComfyUI workflow template JSON in priority order:
+/// 1. `explicit_path` from request,
+/// 2. `<workspace_dir>/vcue_workflow_template.json`,
+/// 3. `$VCUE_COMFYUI_WORKFLOW_TEMPLATE`.
+pub(crate) fn resolve_workflow_template_path(
+    workspace_dir: &Path,
+    explicit_path: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = explicit_path {
+        let s = p.to_string_lossy();
+        if !s.trim().is_empty() {
+            return Some(resolve_workspace_path(workspace_dir, &s));
+        }
+    }
+    let ws_tpl = workspace_dir.join(WORKSPACE_WORKFLOW_TEMPLATE_FILENAME);
+    if ws_tpl.is_file() {
+        return Some(ws_tpl);
+    }
+    if let Ok(env_val) = std::env::var(ENV_VCUE_COMFYUI_WORKFLOW_TEMPLATE) {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    None
+}
+
+/// Validates guidance + sheet inputs, uploads them via `POST /upload/image` (extracting MP4
+/// frame 0 PNG via `ffmpeg` when needed for `LoadImage`), builds the real standard ComfyUI API
+/// graph (or substitutes placeholders into an external template), and re-scans final JSON.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_and_upload_live_workflow(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot: &Shot,
+    profile: &ModelProfile,
+    tier: QualityTier,
+    prompt_override: Option<&str>,
+    negative_prompt_extra: &[String],
+    seed_opt: Option<u64>,
+    guidance_abs: Option<&Path>,
+    template_abs: Option<&Path>,
+    endpoint_url: &str,
+    approved_endpoint: &str,
+    timeouts: LiveGpuTimeouts,
+    cancel: &AtomicBool,
+) -> Result<PreparedLiveWorkflow, String> {
+    let mut uploaded_files = Vec::new();
+    let mut guidance_image_remote: Option<String> = None;
+    let mut guidance_video_remote: Option<String> = None;
+    let mut sheet_image_remote: Option<String> = None;
+
+    // 1. Validate & upload optional guidance file (MP4 or PNG) BEFORE POST /prompt.
+    //    Record `guidance_used` ONLY after successful /upload/image upload!
+    let guidance_used = if let Some(g_abs) = guidance_abs {
+        let (g_ref, is_mp4) = validate_and_hash_guidance(workspace_dir, g_abs)?;
+        let stem = content_addressed_stem(g_abs, &g_ref.sha256);
+        if is_mp4 {
+            let mp4_name = format!("{stem}.mp4");
+            let up_mp4 = LiveComfyAdapter::upload_image(
+                endpoint_url,
+                approved_endpoint,
+                g_abs,
+                &mp4_name,
+                "video/mp4",
+                timeouts,
+                cancel,
+            )
+            .map_err(|e| format!("upload MP4 guidance failed: {e}"))?;
+            guidance_video_remote = Some(up_mp4.name.clone());
+            uploaded_files.push(up_mp4.name);
+
+            // Extract frame 0 PNG via ffmpeg and upload for LoadImage wiring
+            let tmp_png = extract_mp4_frame0_png(workspace_dir, g_abs, cancel)?;
+            let _guard = TempPathGuard(tmp_png.clone());
+            let frame0_sha = sha256_file(&tmp_png)
+                .map_err(|e| format!("sha256 extracted guidance frame 0: {e}"))?;
+            let png_name = format!("{stem}_f0_{}.png", &frame0_sha[..10.min(frame0_sha.len())]);
+            let up_png = LiveComfyAdapter::upload_image(
+                endpoint_url,
+                approved_endpoint,
+                &tmp_png,
+                &png_name,
+                "image/png",
+                timeouts,
+                cancel,
+            )
+            .map_err(|e| format!("upload guidance frame-0 PNG failed: {e}"))?;
+            guidance_image_remote = Some(up_png.name.clone());
+            uploaded_files.push(up_png.name);
+        } else {
+            let png_name = format!("{stem}.png");
+            let up_png = LiveComfyAdapter::upload_image(
+                endpoint_url,
+                approved_endpoint,
+                g_abs,
+                &png_name,
+                "image/png",
+                timeouts,
+                cancel,
+            )
+            .map_err(|e| format!("upload PNG guidance failed: {e}"))?;
+            guidance_image_remote = Some(up_png.name.clone());
+            uploaded_files.push(up_png.name);
+        }
+        Some(g_ref)
+    } else {
+        None
+    };
+
+    // 2. Upload first referenced character sheet PNG if present on disk
+    if let Some(sheet_abs) = first_referenced_sheet_png(workspace_dir, project, shot) {
+        validate_no_forbidden_episode("", "", &[sheet_abs.as_path()], &[])
+            .map_err(|e| e.to_string())?;
+        if let Ok(bytes) = fs::read(&sheet_abs) {
+            if validate_downloaded_media(&bytes, ExpectedMediaKind::Png).is_ok() {
+                let sha = sha256_bytes(&bytes);
+                let name = format!("{}.png", content_addressed_stem(&sheet_abs, &sha));
+                let up = LiveComfyAdapter::upload_image(
+                    endpoint_url,
+                    approved_endpoint,
+                    &sheet_abs,
+                    &name,
+                    "image/png",
+                    timeouts,
+                    cancel,
+                )
+                .map_err(|e| format!("upload character sheet image failed: {e}"))?;
+                sheet_image_remote = Some(up.name.clone());
+                uploaded_files.push(up.name);
+            }
+        }
+    }
+
+    // 3. Assemble prompt, negative prompt, seed, and inputs
+    let mut inputs = collect_shot_recipe_inputs(project, &shot.id);
+    if let Some(ref gref) = guidance_used {
+        inputs.push(gref.clone());
+    }
+    let mut negative_prompt = collect_shot_negative_prompts(project, &shot.id);
+    for extra in negative_prompt_extra {
+        let clean = extra.replace('\u{00B7}', " ");
+        if !clean.trim().is_empty() && !negative_prompt.contains(&clean) {
+            negative_prompt.push(clean);
+        }
+    }
+    let prompt = prompt_override
+        .map(|p| p.replace('\u{00B7}', " "))
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}: {}",
+                shot.title.replace('\u{00B7}', " "),
+                shot.direction.replace('\u{00B7}', " ")
+            )
+        });
+    let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
+    let model_name = std::env::var(ENV_VCUE_COMFYUI_CHECKPOINT)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| profile.model_id.clone());
+    let filename_prefix = format!("vcue_{}_{}", slugify_id(&shot.id), tier.as_str());
+    let frames = shot.duration_frames.max(1);
+
+    // 4. Build workflow from optional external template OR standard ComfyUI API graph
+    let workflow = if let Some(tpl_path) = template_abs {
+        let raw = fs::read_to_string(tpl_path)
+            .map_err(|e| format!("read workflow template {}: {e}", tpl_path.display()))?;
+        let mut tpl_val: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse workflow template JSON {}: {e}", tpl_path.display()))?;
+        if !tpl_val.is_object() {
+            return Err("workflow template root must be a JSON object".to_string());
+        }
+        let ctx = TemplateVars {
+            prompt: &prompt,
+            negative_prompt: &negative_prompt.join(", "),
+            seed,
+            width: profile.width.max(64),
+            height: profile.height.max(64),
+            frames,
+            fps: profile.fps.max(1),
+            steps: profile.steps.max(1),
+            model: &model_name,
+            guidance_image: guidance_image_remote.as_deref().unwrap_or(""),
+            guidance_video: guidance_video_remote.as_deref().unwrap_or(""),
+            sheet_image: sheet_image_remote.as_deref().unwrap_or(""),
+            filename_prefix: &filename_prefix,
+        };
+        substitute_template_value(&mut tpl_val, &ctx);
+        tpl_val
+    } else {
+        let payload_req = ComfyUiPayloadRequest {
+            shot_id: Some(shot.id.clone()),
+            prompt: prompt.clone(),
+            negative_prompt,
+            seed,
+            frame_count: frames,
+            inputs: inputs.clone(),
+        };
+        let mut graph = ComfyUiPayloadBuilder::build_payload(profile, &payload_req)
+            .map_err(|e| format!("build ComfyUI workflow payload: {e}"))?;
+        if let Some(ckpt) = graph.get_mut("1").and_then(|n| n.get_mut("inputs")) {
+            ckpt["ckpt_name"] = json!(model_name);
+        }
+        if let Some(ref img_name) = guidance_image_remote.as_ref().or(sheet_image_remote.as_ref()) {
+            if let Some(map) = graph.as_object_mut() {
+                map.insert(
+                    "5".to_string(),
+                    json!({
+                        "class_type": "LoadImage",
+                        "inputs": {
+                            "image": img_name,
+                            "upload": "image"
+                        }
+                    }),
+                );
+            }
+        }
+        graph
+    };
+
+    let canon_payload = canonical_json(&workflow);
+    validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
+    let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
+
+    Ok(PreparedLiveWorkflow {
+        workflow,
+        payload_sha256,
+        prompt,
+        seed,
+        inputs,
+        guidance_used,
+        uploaded_files,
+    })
+}
+
+struct TemplateVars<'a> {
+    prompt: &'a str,
+    negative_prompt: &'a str,
+    seed: u64,
+    width: u32,
+    height: u32,
+    frames: u32,
+    fps: u32,
+    steps: u32,
+    model: &'a str,
+    guidance_image: &'a str,
+    guidance_video: &'a str,
+    sheet_image: &'a str,
+    filename_prefix: &'a str,
+}
+
+fn substitute_template_value(val: &mut Value, ctx: &TemplateVars<'_>) {
+    match val {
+        Value::String(s) => match s.as_str() {
+            "{{seed}}" => *val = json!(ctx.seed),
+            "{{width}}" => *val = json!(ctx.width),
+            "{{height}}" => *val = json!(ctx.height),
+            "{{frames}}" => *val = json!(ctx.frames),
+            "{{fps}}" => *val = json!(ctx.fps),
+            "{{steps}}" => *val = json!(ctx.steps),
+            _ => {
+                let replaced = s
+                    .replace("{{prompt}}", ctx.prompt)
+                    .replace("{{negative_prompt}}", ctx.negative_prompt)
+                    .replace("{{seed}}", &ctx.seed.to_string())
+                    .replace("{{width}}", &ctx.width.to_string())
+                    .replace("{{height}}", &ctx.height.to_string())
+                    .replace("{{frames}}", &ctx.frames.to_string())
+                    .replace("{{fps}}", &ctx.fps.to_string())
+                    .replace("{{steps}}", &ctx.steps.to_string())
+                    .replace("{{model}}", ctx.model)
+                    .replace("{{guidance_image}}", ctx.guidance_image)
+                    .replace("{{guidance_video}}", ctx.guidance_video)
+                    .replace("{{sheet_image}}", ctx.sheet_image)
+                    .replace("{{filename_prefix}}", ctx.filename_prefix);
+                *s = replaced;
+            }
+        },
+        Value::Array(arr) => {
+            for item in arr {
+                substitute_template_value(item, ctx);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                substitute_template_value(v, ctx);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn content_addressed_stem(path: &Path, sha256: &str) -> String {
+    let raw_stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("media");
+    let clean_stem = slugify_id(raw_stem);
+    let short_sha = &sha256[..10.min(sha256.len())];
+    format!("{clean_stem}_{short_sha}")
+}
+
+fn first_referenced_sheet_png(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot: &Shot,
+) -> Option<PathBuf> {
+    for sheet_id in &shot.sheet_ids {
+        if let Some(sheet) = project.sheet(sheet_id) {
+            for (_, fref) in sheet.views.iter_named() {
+                let abs = resolve_workspace_path(workspace_dir, &fref.path);
+                if abs.is_file() {
+                    return Some(abs);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_mp4_frame0_png(
+    workspace_dir: &Path,
+    mp4_path: &Path,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg for frame-0 extract: {e}"))?;
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out_path = workspace_dir.join(format!(".vcue_live_guide_f0_{pid}_{nanos}.png"));
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(["-v", "error", "-y", "-i"])
+        .arg(mp4_path)
+        .args(["-frames:v", "1", "-f", "image2"])
+        .arg(&out_path);
+    let out = run_command_cancellable(&mut cmd, Some(cancel))
+        .map_err(|e| format!("ffmpeg frame-0 extract failed: {e}"))?;
+    if !out.status.success() || !out_path.is_file() {
+        let _ = fs::remove_file(&out_path);
+        return Err(format!(
+            "ffmpeg frame-0 extract failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let bytes = fs::read(&out_path)
+        .map_err(|e| format!("read extracted frame 0 {}: {e}", out_path.display()))?;
+    if let Err(e) = validate_downloaded_media(&bytes, ExpectedMediaKind::Png) {
+        let _ = fs::remove_file(&out_path);
+        return Err(format!("invalid extracted frame-0 PNG: {e}"));
+    }
+    Ok(out_path)
+}
+
+pub(crate) fn validate_and_hash_guidance(
+    workspace_dir: &Path,
+    abs_path: &Path,
+) -> Result<(FileRef, bool), String> {
+    if !abs_path.is_file() {
+        return Err(format!("guidance media file not found: {}", abs_path.display()));
+    }
+    let bytes = fs::read(abs_path)
+        .map_err(|e| format!("read guidance media {}: {e}", abs_path.display()))?;
+    if bytes.is_empty() {
+        return Err(format!("guidance media file is empty: {}", abs_path.display()));
+    }
+    let is_png = bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n";
+    let is_mp4 = bytes.len() >= 12 && &bytes[4..8] == b"ftyp";
+    if is_png {
+        validate_downloaded_media(&bytes, ExpectedMediaKind::Png)
+            .map_err(|e| format!("invalid PNG guidance media {}: {e}", abs_path.display()))?;
+    } else if is_mp4 {
+        validate_downloaded_media(&bytes, ExpectedMediaKind::Mp4)
+            .map_err(|e| format!("invalid MP4 guidance media {}: {e}", abs_path.display()))?;
+    } else {
+        return Err(format!(
+            "guidance media '{}' must be a valid MP4 (2D animatic) or PNG (keyframe)",
+            abs_path.display()
+        ));
+    }
+
+    let sha256 = sha256_file(abs_path)
+        .map_err(|e| format!("sha256 guidance media {}: {e}", abs_path.display()))?;
+    let stored_path = abs_path
+        .strip_prefix(workspace_dir)
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| abs_path.to_string_lossy().replace('\\', "/"));
+
+    Ok((
+        FileRef {
+            path: stored_path,
+            sha256,
+        },
+        is_mp4,
+    ))
+}

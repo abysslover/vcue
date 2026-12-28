@@ -6,8 +6,8 @@
 
 use crate::{
     ui_css, ui_css_blocking, ui_css_watch, ui_js_audio_video, ui_js_bgm, ui_js_blocking,
-    ui_js_blocking_stage, ui_js_core, ui_js_first_frame, ui_js_plan_chars, ui_js_watch,
-    ui_js_watch_panels,
+    ui_js_blocking_stage, ui_js_core, ui_js_first_frame, ui_js_live_gpu, ui_js_plan_chars,
+    ui_js_watch, ui_js_watch_panels,
 };
 use std::sync::OnceLock;
 
@@ -76,6 +76,7 @@ pub fn render_app_js() -> &'static str {
                 + ui_js_blocking::JS_BLOCKING.len()
                 + ui_js_first_frame::JS_FIRST_FRAME.len()
                 + ui_js_bgm::JS_BGM_CANDIDATES.len()
+                + ui_js_live_gpu::JS_LIVE_GPU.len()
                 + ui_js_audio_video::JS_AUDIO_VIDEO.len()
                 + 160;
             let mut out = String::with_capacity(cap);
@@ -95,6 +96,8 @@ pub fn render_app_js() -> &'static str {
             out.push_str(ui_js_first_frame::JS_FIRST_FRAME);
             out.push('\n');
             out.push_str(ui_js_bgm::JS_BGM_CANDIDATES);
+            out.push('\n');
+            out.push_str(ui_js_live_gpu::JS_LIVE_GPU);
             out.push('\n');
             out.push_str(ui_js_audio_video::JS_AUDIO_VIDEO);
             out.push_str("\nwindow.VCUE && window.VCUE.boot && window.VCUE.boot();\n");

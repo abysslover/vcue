@@ -402,15 +402,18 @@ fn comfy_payload_builder_is_deterministic_and_gpu_ticket_enforces_safety_guards(
     let p_a = ComfyUiPayloadBuilder::build_payload(profile, &req).expect("payload A");
     let p_b = ComfyUiPayloadBuilder::build_payload(profile, &req).expect("payload B");
     assert_eq!(p_a, p_b);
+    assert_eq!(p_a["1"]["class_type"], "CheckpointLoaderSimple");
     assert_eq!(p_a["1"]["inputs"]["ckpt_name"], profile.model_id);
     assert_eq!(p_a["2"]["inputs"]["text"], req.prompt);
     assert_eq!(p_a["3"]["inputs"]["text"], "저고리, modern clothing");
     assert_eq!(p_a["4"]["inputs"]["width"], 1280);
     assert_eq!(p_a["4"]["inputs"]["height"], 720);
-    assert_eq!(p_a["4"]["inputs"]["overlap_frames"], 22);
+    assert_eq!(p_a["4"]["inputs"]["batch_size"], 96);
     assert_eq!(p_a["6"]["inputs"]["seed"], 777);
     assert_eq!(p_a["6"]["inputs"]["steps"], 36);
-    assert_eq!(p_a["8"]["inputs"]["color_space"], "bt709");
+    assert_eq!(p_a["8"]["class_type"], "CreateVideo");
+    assert_eq!(p_a["8"]["inputs"]["fps"], 24);
+    assert_eq!(p_a["9"]["class_type"], "SaveVideo");
 
     // Ticket in pre-GPU mode (allow_live_gpu == false):
     // 1) Dry-run ticket succeeds and resolves an allowed video GPU (never gpu7, never allow=false)
