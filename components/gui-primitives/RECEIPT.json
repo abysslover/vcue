@@ -1,13 +1,13 @@
 {
   "component": "vcue-gui-primitives",
-  "content_hash": "9abe03e7e9e1ea9aebf6dd1db1b1f1fc1dfdedadfdd0b20f6e1464e00b7ce1fd",
+  "content_hash": "299a33ba53d586641e42420cbf79ca908623471b99cbfd3591ad19d9f1d44ab4",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 14.3,
-    "wall_s": 0.34
+    "peak_mib": 15.0,
+    "wall_s": 0.24
   },
   "inputs": {
     "dependencies": [],
@@ -42,7 +42,7 @@
       ],
       [
         "src/prefs.rs",
-        "5a1b97e1d8f402bdc34de05751800e92b39fde518867b5fd7e1d2d1f5d5bff5f"
+        "d30157390f2ec505495f4f21cad55bd86a93e1e3cb929373f8ac4454e0dad7f2"
       ],
       [
         "src/theme.rs",
@@ -58,7 +58,7 @@
       ],
       [
         "tests/i18n_contract.rs",
-        "a432edd166f6bf8c707296fc779ec358c2a2ed95b3b795862a33c22cdba5a305"
+        "95f4080d92f7bd34fa6f7755bc384614ffc11857230197389f8bf563fc32f208"
       ]
     ],
     "lock": "3579c5a8c693bb78bb5bb2fdabf592495264daaf22854b3faf6fae05ccf14b28",
@@ -68,10 +68,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 15
+    "passed": 16
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "e185778099c4d4b84c96b80f4bbcae67825ecc8efc4a50eed4c9069e1c1d933c",
+  "surface_hash": "e44e4db96d081cb17e4e3b3389e6227110edfb2b2cae17ba7f039f0b9f25215b",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
