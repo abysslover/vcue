@@ -1820,6 +1820,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "vcue-web"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "vcue-audio",
+ "vcue-core",
+ "vcue-gui-primitives",
+ "vcue-job",
+ "vcue-memguard",
+ "vcue-model",
+ "vcue-splice",
+]
+
+[[package]]
 name = "vcue-xtask"
 version = "0.0.1"
 dependencies = [

@@ -1,0 +1,20 @@
+//! Pure-Rust localhost HTTP server and REST/media backend for VCUE Local Web Studio UI.
+//!
+//! Uses only `std::net::TcpListener` with zero heavy web framework dependencies.
+
+pub mod api_edit;
+mod api_edit_audio;
+pub mod api_media_repair;
+pub mod api_project;
+mod api_repair;
+pub mod http;
+pub mod server;
+pub mod state;
+mod state_helpers;
+pub mod ui_assets;
+
+pub use server::{start_web_server, WebServerConfig, WebServerHandle};
+pub use state::{
+    AnchorCandidateView, AnchorExtractionSnapshot, LineAudioMeta, WebExportSummary, WebJobView,
+    WebStudioState,
+};

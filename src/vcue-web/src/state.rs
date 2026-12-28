@@ -1,0 +1,556 @@
+//! Shared `WebStudioState` managing the live VCUE workspace, `ProjectV4`, `ProjectHistoryV4`,
+//! pluggable `I18n` language packs, `UserPrefs`, remembered directories/plans, audio prefilter
+//! metadata, anchor extraction snapshots, and JSON state serialization for `/api/state`.
+
+pub use crate::state_helpers::{
+    copy_into_subdir_if_external, demo_cluster, demo_project, empty_cluster, empty_project,
+    next_unique_project_dir, parse_tier, resolve_workspace_path, seed_for_tag, synth_style,
+    synthesize_mock_bgm_wav, synthesize_mock_voice_wav,
+};
+
+use crate::state_helpers::{
+    build_line_audio_meta, init_i18n_and_prefs, load_or_init_model_catalog, load_real_jobs,
+    should_record_recent_path, should_use_user_prefs,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use vcue_core::{
+    load_v4_workspace_recovering_history, save_v4_workspace_pair, validate_chapter_line_timings,
+    LineTimingViolation,
+};
+use vcue_gui_primitives::i18n::{I18n, DEFAULT_LANG};
+use vcue_gui_primitives::prefs::{UserPrefs, MAX_RECENT_PROJECTS};
+use vcue_job::ModelCatalog;
+use vcue_memguard::{Level, Limits};
+use vcue_model::{
+    audit_project_tiers_with_history, load_json, ChangeImpactReport, ChapterTierSummary,
+    ComputeClusterConfig, ProjectHistoryV4, ProjectV4, StaleStatus, PROJECT_V4_FILENAME,
+};
+use vcue_splice::read_process_rss_kib;
+
+const MAX_RECENT_PLANS: usize = 8;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WebJobView {
+    pub id: String,
+    pub node_id: String,
+    pub gpu_index: u32,
+    pub kind: String,
+    pub segment_id: String,
+    pub state: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LineAudioMeta {
+    pub has_wav: bool,
+    pub duration_sec: f64,
+    pub prefilter_passed: Option<bool>,
+    pub prefilter_score: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnchorCandidateView {
+    pub frame: u32,
+    pub url: String,
+    pub recommended: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AnchorExtractionSnapshot {
+    pub shot_id: String,
+    pub base_take_id: String,
+    pub defect_start: u32,
+    pub defect_end: u32,
+    pub before: Vec<AnchorCandidateView>,
+    pub after: Vec<AnchorCandidateView>,
+    pub recommended_before: Option<u32>,
+    pub recommended_after: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WebExportSummary {
+    pub output_mp4: String,
+    pub media_url: String,
+    pub master_wav: String,
+    pub total_frames: u32,
+    pub probed_frames: u32,
+    pub voice_count: usize,
+    pub bgm_count: usize,
+    pub verified_ok: bool,
+    pub mode: String,
+    pub has_mock_assets: bool,
+    pub unapproved_shots: Vec<String>,
+}
+
+pub struct WebStudioState {
+    pub workspace_dir: PathBuf,
+    pub missing_project: bool,
+    pub project_loaded: bool,
+    pub is_demo: bool,
+    pub load_errors: Vec<String>,
+    pub base_load_errors: Vec<String>,
+    pub source_plan_path: Option<String>,
+    pub i18n: I18n,
+    pub prefs: UserPrefs,
+    pub recent_plans: Vec<String>,
+    pub last_plan_path: Option<String>,
+    pub last_plan_dir: Option<String>,
+    pub last_media_dir: Option<String>,
+    pub last_project_dir: Option<String>,
+    pub project: ProjectV4,
+    pub history: ProjectHistoryV4,
+    pub change_impact: ChangeImpactReport,
+    pub line_timing_violations: Vec<LineTimingViolation>,
+    pub tier_summary: ChapterTierSummary,
+    pub model_catalog: ModelCatalog,
+    pub cluster: ComputeClusterConfig,
+    pub jobs: Vec<WebJobView>,
+    pub line_audio_previews: BTreeMap<String, LineAudioMeta>,
+    pub export_summary: Option<WebExportSummary>,
+    pub last_anchors: Option<AnchorExtractionSnapshot>,
+    pub status_message: String,
+    pub limits: Limits,
+}
+
+impl WebStudioState {
+    pub fn load_workspace(workspace_dir: &Path, lang_override: Option<&str>) -> Self {
+        let dir = workspace_dir.to_path_buf();
+        let (i18n, prefs) = init_i18n_and_prefs(&dir, lang_override);
+        let mut state = Self {
+            workspace_dir: dir.clone(),
+            missing_project: true,
+            project_loaded: false,
+            is_demo: false,
+            load_errors: Vec::new(),
+            base_load_errors: Vec::new(),
+            source_plan_path: None,
+            i18n,
+            prefs,
+            recent_plans: Vec::new(),
+            last_plan_path: None,
+            last_plan_dir: None,
+            last_media_dir: None,
+            last_project_dir: Some(dir.to_string_lossy().into_owned()),
+            project: empty_project(),
+            history: ProjectHistoryV4::new(),
+            change_impact: empty_project().compute_change_impact(),
+            line_timing_violations: Vec::new(),
+            tier_summary: audit_project_tiers_with_history(&empty_project(), None),
+            model_catalog: ModelCatalog::default_pre_gpu(),
+            cluster: empty_cluster(),
+            jobs: Vec::new(),
+            line_audio_previews: BTreeMap::new(),
+            export_summary: None,
+            last_anchors: None,
+            status_message: String::new(),
+            limits: Limits::default(),
+        };
+        state.reload_workspace_dir(&dir);
+        state
+    }
+
+    pub fn load_demo(workspace_dir: &Path, lang_override: Option<&str>) -> Self {
+        let mut state = Self::load_workspace(workspace_dir, lang_override);
+        state.enter_demo_mode();
+        state
+    }
+
+    pub fn reload_workspace_dir(&mut self, new_dir: &Path) {
+        let dir = new_dir.to_path_buf();
+        self.workspace_dir = dir.clone();
+        self.is_demo = false;
+        self.export_summary = None;
+        self.last_anchors = None;
+
+        let exists = dir.join(PROJECT_V4_FILENAME).exists();
+        let mut load_errors = Vec::new();
+        let (project, history, project_loaded, missing_project) = if !exists {
+            (empty_project(), ProjectHistoryV4::new(), false, true)
+        } else {
+            match load_v4_workspace_recovering_history(&dir) {
+                Ok((p, mut h, hist_warn)) => {
+                    if let Some(w) = hist_warn {
+                        load_errors.push(w);
+                    }
+                    if let Some(note) = h.interrupted_job_note.take() {
+                        load_errors
+                            .push(self.i18n.tf("status.interrupted_job", &[("note", &note)]));
+                    }
+                    (p, h, true, false)
+                }
+                Err(e) => {
+                    load_errors.push(format!("Failed to load {PROJECT_V4_FILENAME}: {e}"));
+                    (empty_project(), ProjectHistoryV4::new(), false, false)
+                }
+            }
+        };
+
+        self.project = project;
+        self.history = history;
+        self.project_loaded = project_loaded;
+        self.missing_project = missing_project;
+        self.base_load_errors = load_errors.clone();
+        self.load_errors = load_errors;
+        self.cluster = load_json::<ComputeClusterConfig>(dir.join("vcue_cluster.json"))
+            .unwrap_or_else(|_| empty_cluster());
+        self.model_catalog = load_or_init_model_catalog(&dir);
+        self.jobs = load_real_jobs(&dir);
+        self.refresh_derived();
+
+        if project_loaded {
+            self.record_recent_project(&dir);
+            let path_s = dir.display().to_string();
+            self.status_message = self.i18n.tf("status.project_opened", &[("path", &path_s)]);
+        } else if missing_project {
+            self.status_message = self.i18n.t("status.welcome_ready").to_string();
+        } else {
+            let err_s = self
+                .load_errors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PROJECT_V4_FILENAME.to_string());
+            self.status_message = self.i18n.tf("status.error", &[("message", &err_s)]);
+        }
+    }
+
+    pub fn enter_demo_mode(&mut self) {
+        self.is_demo = true;
+        self.project_loaded = true;
+        self.missing_project = false;
+        self.source_plan_path = None;
+        self.base_load_errors.clear();
+        self.load_errors.clear();
+        self.export_summary = None;
+        self.last_anchors = None;
+        self.project = demo_project();
+        self.history = ProjectHistoryV4::new();
+        self.history.selected_shot_id = self.project.chapter.shot_ids.first().cloned();
+        self.model_catalog = ModelCatalog::default_pre_gpu();
+        self.cluster = demo_cluster();
+        self.jobs = Vec::new();
+        self.refresh_derived();
+        self.status_message = self.i18n.t("status.demo_loaded").to_string();
+    }
+
+    pub fn persist_workspace(&self) -> Result<(), String> {
+        if self.is_demo {
+            return Ok(());
+        }
+        if !self.project_loaded {
+            return Err(self.i18n.t("status.save_blocked").to_string());
+        }
+        save_v4_workspace_pair(&self.workspace_dir, &self.project, &self.history)
+    }
+
+    pub fn refresh_derived(&mut self) {
+        self.model_catalog.allow_live_gpu = false;
+        self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
+        self.change_impact = if self.is_demo || !self.project_loaded {
+            self.project.compute_change_impact()
+        } else {
+            self.project.compute_change_impact_on_disk(&self.workspace_dir)
+        };
+        self.line_timing_violations = if self.project_loaded {
+            validate_chapter_line_timings(&self.workspace_dir, &self.project)
+        } else {
+            Vec::new()
+        };
+        self.line_audio_previews = if self.project_loaded && !self.is_demo {
+            build_line_audio_meta(&self.workspace_dir, &self.project)
+        } else {
+            BTreeMap::new()
+        };
+        self.load_errors = self.base_load_errors.clone();
+        if !self.is_demo && self.project_loaded {
+            for missing in &self.change_impact.missing_files {
+                self.load_errors
+                    .push(self.i18n.tf("status.missing_file", &[("path", missing)]));
+            }
+        }
+    }
+
+    pub fn save_prefs_best_effort(&self) {
+        if should_use_user_prefs() {
+            let _ = self.prefs.save();
+        }
+    }
+
+    pub fn record_recent_project(&mut self, dir: &Path) {
+        let verbatim = dir.to_string_lossy().trim().to_string();
+        if !verbatim.is_empty() {
+            self.last_project_dir = Some(verbatim);
+        }
+        if should_record_recent_path(dir) {
+            self.prefs.record_recent(dir);
+            self.save_prefs_best_effort();
+        }
+    }
+
+    /// Record a verbatim plan path (NEVER canonicalized, preserving FUSE/symlink paths).
+    pub fn record_recent_plan(&mut self, plan_path_verbatim: &str) {
+        let trimmed = plan_path_verbatim.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.last_plan_path = Some(trimmed.to_string());
+        if let Some(parent) = Path::new(trimmed).parent() {
+            let p_str = parent.to_string_lossy().trim().to_string();
+            if !p_str.is_empty() {
+                self.last_plan_dir = Some(p_str);
+            }
+        }
+        self.recent_plans.retain(|p| p != trimmed);
+        self.recent_plans.insert(0, trimmed.to_string());
+        self.recent_plans.truncate(MAX_RECENT_PLANS);
+    }
+
+    /// Record a verbatim media directory from a user-selected media file path.
+    pub fn record_media_file_dir(&mut self, src_path_verbatim: &str) {
+        if let Some(parent) = Path::new(src_path_verbatim.trim()).parent() {
+            let p_str = parent.to_string_lossy().trim().to_string();
+            if !p_str.is_empty() {
+                self.last_media_dir = Some(p_str);
+            }
+        }
+    }
+
+    pub fn valid_recent_projects(&self) -> Vec<String> {
+        self.prefs
+            .recent_projects
+            .iter()
+            .filter(|p| Path::new(p).join(PROJECT_V4_FILENAME).is_file())
+            .take(MAX_RECENT_PROJECTS)
+            .cloned()
+            .collect()
+    }
+
+    pub fn valid_recent_plans(&self) -> Vec<String> {
+        self.recent_plans
+            .iter()
+            .filter(|p| Path::new(p).is_file())
+            .take(MAX_RECENT_PLANS)
+            .cloned()
+            .collect()
+    }
+
+    pub fn localized_impact_summary(&self) -> String {
+        let imp = &self.change_impact;
+        if imp.stale_shot_count > 0 || imp.stale_line_count > 0 {
+            let s = imp.stale_shot_count.to_string();
+            let l = imp.stale_line_count.to_string();
+            self.i18n
+                .tf("plan.impact_stale", &[("shots", &s), ("lines", &l)])
+        } else if imp.indeterminate_shot_count > 0 {
+            let s = imp.indeterminate_shot_count.to_string();
+            self.i18n
+                .tf("plan.impact_indeterminate", &[("shots", &s)])
+        } else {
+            self.i18n.t("plan.impact_fresh").to_string()
+        }
+    }
+
+    pub fn localize_impact_reason(&self, raw: &str) -> String {
+        if self.i18n.active_code() == "ko" {
+            return raw.to_string();
+        }
+        let prefixes: [(&str, &str); 26] = [
+            ("대사 음성 누락: ", "Missing dialogue audio: "),
+            (
+                "대사 텍스트 변경으로 음성 갱신 필요: ",
+                "Dialogue text edited (voice refresh needed): ",
+            ),
+            ("파일 누락: 테이크 영상 ", "Missing take video: "),
+            ("파일 누락: 대사 오디오 ", "Missing dialogue audio file: "),
+            ("파일 누락: 시트 이미지 ", "Missing character sheet image: "),
+            ("파일 누락: BGM 오디오 ", "Missing BGM audio file: "),
+            ("파일 누락: 수리 입력 참조 ", "Missing repair input: "),
+            ("파일 누락: ", "Missing file: "),
+            ("영상 파일 디스크 해시 변경됨: ", "Take video modified on disk: "),
+            ("디스크 파일 변경됨: 대사 오디오 ", "Dialogue audio modified on disk: "),
+            ("디스크 파일 변경됨: 시트 이미지 ", "Sheet image modified on disk: "),
+            ("디스크 파일 변경됨: BGM 오디오 ", "BGM audio modified on disk: "),
+            ("디스크 파일 변경됨: 수리 입력 참조 ", "Repair input modified on disk: "),
+            ("디스크 파일 변경됨: ", "File modified on disk: "),
+            ("파일 읽기 오류: 테이크 영상 ", "Read error on take video: "),
+            ("파일 읽기 오류: 대사 오디오 ", "Read error on dialogue audio: "),
+            ("파일 읽기 오류: 시트 이미지 ", "Read error on sheet image: "),
+            ("파일 읽기 오류: BGM 오디오 ", "Read error on BGM audio: "),
+            ("파일 읽기 오류: 수리 입력 참조 ", "Read error on repair input: "),
+            ("파일 읽기 오류: ", "File read error: "),
+            ("대사 오디오 해시 변경됨: ", "Dialogue audio updated: "),
+            ("대사 오디오 추가 또는 변경됨: ", "Dialogue audio added/updated: "),
+            ("시트 이미지 해시 변경됨: ", "Sheet image updated: "),
+            ("시트 이미지 추가 또는 변경됨: ", "Sheet image added/updated: "),
+            ("BGM 오디오 해시 변경됨: ", "BGM audio updated: "),
+            ("이전 입력 참조 변경 또는 제거됨: ", "Previous input changed or removed: "),
+        ];
+        for (ko_pfx, en_pfx) in prefixes {
+            if let Some(rest) = raw.strip_prefix(ko_pfx) {
+                return format!("{en_pfx}{rest}");
+            }
+        }
+        raw.to_string()
+    }
+
+    pub fn merged_i18n_strings(&self) -> BTreeMap<String, String> {
+        let mut merged = BTreeMap::new();
+        if let Some(en) = self.i18n.pack(DEFAULT_LANG) {
+            for (k, v) in en.entries() {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        if self.i18n.active_code() != DEFAULT_LANG {
+            if let Some(active) = self.i18n.pack(self.i18n.active_code()) {
+                for (k, v) in active.entries() {
+                    if !v.is_empty() {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        merged
+    }
+
+    /// Build the canonical `/api/state` studio snapshot consumed by Wave 2 `web-ui`.
+    pub fn to_state_json(&self) -> Value {
+        let available_langs: Vec<Value> = self
+            .i18n
+            .available_codes()
+            .into_iter()
+            .map(|code| {
+                let label = self
+                    .i18n
+                    .pack(&code)
+                    .map(|p| p.label.clone())
+                    .unwrap_or_else(|| code.to_uppercase());
+                json!({ "code": code, "label": label })
+            })
+            .collect();
+
+        let mut localized_shot_statuses = BTreeMap::new();
+        let mut all_localized_reasons = Vec::new();
+        for (shot_id, st) in &self.change_impact.shot_statuses {
+            match st {
+                StaleStatus::Fresh => {
+                    localized_shot_statuses.insert(shot_id.clone(), json!({ "status": "fresh" }));
+                }
+                StaleStatus::Indeterminate => {
+                    localized_shot_statuses
+                        .insert(shot_id.clone(), json!({ "status": "indeterminate" }));
+                }
+                StaleStatus::NeedsRefresh { reasons } => {
+                    let loc: Vec<String> = reasons
+                        .iter()
+                        .map(|r| self.localize_impact_reason(r))
+                        .collect();
+                    for r in &loc {
+                        if !all_localized_reasons.contains(r) {
+                            all_localized_reasons.push(r.clone());
+                        }
+                    }
+                    localized_shot_statuses.insert(
+                        shot_id.clone(),
+                        json!({ "status": "needs_refresh", "reasons": loc }),
+                    );
+                }
+            }
+        }
+
+        let rss_kib = read_process_rss_kib();
+        let rss_mib = ((rss_kib as f64 / 1024.0) * 100.0).round() / 100.0;
+        let mem_level = match self.limits.level(rss_kib) {
+            Level::Ok => "ok",
+            Level::Orange => "orange",
+            Level::Red => "red",
+        };
+        let theme = match self.prefs.theme.as_str() {
+            "light" => "light",
+            "system" => "system",
+            _ => "dark",
+        };
+
+        let computed_spans_json: Vec<Value> = self
+            .project
+            .computed_shot_spans()
+            .into_iter()
+            .map(|s| {
+                json!({
+                    "shot_id": s.shot_id,
+                    "start_frame": s.start_frame,
+                    "end_frame": s.end_frame,
+                    "duration_frames": s.duration_frames,
+                })
+            })
+            .collect();
+
+        json!({
+            "ok": true,
+            "workspace_dir": self.workspace_dir.to_string_lossy(),
+            "missing_project": self.missing_project,
+            "project_loaded": self.project_loaded,
+            "is_demo": self.is_demo,
+            "load_errors": self.load_errors,
+            "source_plan_path": self.source_plan_path,
+            "lang": {
+                "code": self.i18n.active_code(),
+                "label": self.i18n.active_label(),
+                "available": available_langs,
+                "strings": self.merged_i18n_strings(),
+            },
+            "theme": theme,
+            "prefs": {
+                "recent_projects": self.valid_recent_projects(),
+                "recent_plans": self.valid_recent_plans(),
+                "last_plan_path": self.last_plan_path,
+                "last_plan_dir": self.last_plan_dir,
+                "last_media_dir": self.last_media_dir,
+                "last_project_dir": self.last_project_dir,
+            },
+            "project": self.project,
+            "computed_spans": computed_spans_json,
+            "total_frames": self.project.total_frames(),
+            "undo_count": self.history.undo_stack.len(),
+            "redo_count": self.history.redo_stack.len(),
+            "seam_reviews": self.history.seam_reviews,
+            "active_repair_id": self.history.active_repair_id,
+            "tier_summary": self.tier_summary,
+            "change_impact": {
+                "summary": self.localized_impact_summary(),
+                "summary_ko": self.change_impact.summary_ko,
+                "reasons": all_localized_reasons,
+                "shot_statuses": localized_shot_statuses,
+                "unapproved_shot_ids": self.change_impact.unapproved_shot_ids,
+                "stale_line_count": self.change_impact.stale_line_count,
+                "stale_shot_count": self.change_impact.stale_shot_count,
+                "indeterminate_shot_count": self.change_impact.indeterminate_shot_count,
+                "missing_files": self.change_impact.missing_files,
+                "disk_changed_files": self.change_impact.disk_changed_files,
+            },
+            "line_timing_violations": self.line_timing_violations,
+            "unassigned_line_ids": self.project.unassigned_line_ids(),
+            "line_audio_previews": self.line_audio_previews,
+            "model_catalog_summary": {
+                "allow_live_gpu": false,
+                "profile_count": self.model_catalog.profiles.len(),
+            },
+            "cluster": self.cluster,
+            "jobs": self.jobs,
+            "export_summary": self.export_summary,
+            "last_anchors": self.last_anchors,
+            "rss_mib": rss_mib,
+            "mem_level": mem_level,
+            "status_message": self.status_message,
+        })
+    }
+
+    pub fn ok_response_json(&self, message: impl Into<String>) -> Value {
+        json!({
+            "ok": true,
+            "message": message.into(),
+            "state": self.to_state_json(),
+        })
+    }
+}

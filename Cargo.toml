@@ -13,6 +13,7 @@ members = [
     "components/check",
     "src/vcue-core",
     "src/vcue-gui",
+    "src/vcue-web",
     "src/vcue",
     "tools/xtask",
 ]
