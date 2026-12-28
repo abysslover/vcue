@@ -469,6 +469,7 @@ pub(crate) fn prepare_shot_audio_preview_wav(
                             start_sec: ((ov_s - span.start_frame) as f64) / fps,
                             end_sec: ((ov_e - span.start_frame) as f64) / fps,
                             source_in_ms: region.source_in_ms,
+                            source_out_ms: region.source_out_ms,
                             gain_db: region.gain_db,
                             duck_db: region.duck_db,
                             fade_in_ms: region.fade_in_ms,

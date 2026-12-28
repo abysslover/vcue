@@ -479,6 +479,8 @@ fn handle_bgm_mock(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
                 offset_frames: last_dur,
             },
             source_in_ms: 0,
+            source_out_ms: None,
+            candidate_id: None,
             gain_db: -6.0,
             duck_db: -6.0,
             fade_in_ms: 500,

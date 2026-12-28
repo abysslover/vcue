@@ -7,7 +7,7 @@
 use crate::wav::{read_wav_file, write_wav_pcm16, WavAudio};
 use crate::{AudioError, AudioResult};
 use serde::{Deserialize, Serialize};
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::path::{Path, PathBuf};
 
 const VOICE_ACTIVITY_RMS_THRESHOLD: f64 = 0.005;
@@ -151,6 +151,8 @@ pub struct BgmMixSpan {
     pub start_sec: f64,
     pub end_sec: f64,
     pub source_in_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_out_ms: Option<u64>,
     pub gain_db: f32,
     pub duck_db: f32,
     pub fade_in_ms: u32,
@@ -162,7 +164,8 @@ pub struct BgmMixSpan {
 }
 
 impl BgmMixSpan {
-    /// Construct a `BgmMixSpan` with default `loop_audio: false` and empty `mute_windows`.
+    /// Construct a `BgmMixSpan` with default `source_out_ms: None`, `loop_audio: false`,
+    /// and empty `mute_windows`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         audio_path: PathBuf,
@@ -179,6 +182,7 @@ impl BgmMixSpan {
             start_sec,
             end_sec,
             source_in_ms,
+            source_out_ms: None,
             gain_db,
             duck_db,
             fade_in_ms,
@@ -436,6 +440,14 @@ fn mix_chapter_tracks(
                 b.start_sec, b.end_sec
             )));
         }
+        if let Some(out_ms) = b.source_out_ms {
+            if out_ms <= b.source_in_ms {
+                return Err(AudioError::InvalidConfig(format!(
+                    "invalid BgmMixSpan source_out_ms ({out_ms}) <= source_in_ms ({})",
+                    b.source_in_ms
+                )));
+            }
+        }
         let wav = read_wav_file(&b.audio_path)?;
         if wav.channels >= 2 {
             any_stereo = true;
@@ -467,84 +479,171 @@ fn mix_chapter_tracks(
     // 2. Compute smooth voice-activity ducking envelope
     let duck_env = compute_voice_duck_envelope(&voice_mix, out_channels, total_frames, sample_rate);
 
-    // 3. Mix BGM spans with gain_db, voice-active duck_db, source_in_ms, seamless looping,
-    //    raised-cosine fades, and exact digital silence mute windows
-    let mut bgm_mix = vec![0.0_f32; total_samples];
+    // 3. Prepare BGM spans (applying source_in_ms..source_out_ms excerpt trimming) so we can
+    //    detect overlapping piece transitions and apply equal-power crossfades cleanly.
+    struct PreparedBgm<'a> {
+        span: &'a BgmMixSpan,
+        conformed: Vec<f32>,
+        src_total_frames: usize,
+        src_offset: usize,
+        dst_start: usize,
+        render_frames: usize,
+    }
+
+    let sr_f = sample_rate as f64;
+    let mut prepared: Vec<PreparedBgm<'_>> = Vec::with_capacity(loaded_bgms.len());
     for (span, wav) in &loaded_bgms {
-        let dst_start = ((span.start_sec * (sample_rate as f64)).round().max(0.0) as usize)
-            .min(total_frames);
-        let dst_end = ((span.end_sec * (sample_rate as f64)).round().max(0.0) as usize)
-            .min(total_frames);
+        let eff_end_sec = if span.end_sec <= span.start_sec {
+            if let Some(out_ms) = span.source_out_ms {
+                span.start_sec + ((out_ms - span.source_in_ms) as f64) / 1000.0
+            } else {
+                span.end_sec
+            }
+        } else {
+            span.end_sec
+        };
+
+        let dst_start = ((span.start_sec * sr_f).round().max(0.0) as usize).min(total_frames);
+        let dst_end = ((eff_end_sec * sr_f).round().max(0.0) as usize).min(total_frames);
         if dst_end <= dst_start {
             continue;
         }
         let span_frames = dst_end - dst_start;
         let conformed = resample_and_conform(wav, sample_rate, out_channels);
-        let src_total_frames = conformed.len() / out_channels;
-        if src_total_frames == 0 {
+        let full_src_frames = conformed.len() / out_channels;
+        if full_src_frames == 0 {
             continue;
         }
-        let raw_src_offset =
-            (((span.source_in_ms as f64) / 1000.0) * (sample_rate as f64)).round() as usize;
-        let src_offset = if span.loop_audio {
-            raw_src_offset % src_total_frames
-        } else if raw_src_offset >= src_total_frames {
-            continue;
+
+        let (buf, src_total_frames, src_offset) = if let Some(out_ms) = span.source_out_ms {
+            let in_f = (((span.source_in_ms as f64) / 1000.0) * sr_f).round() as usize;
+            let out_f =
+                ((((out_ms as f64) / 1000.0) * sr_f).round() as usize).min(full_src_frames);
+            if in_f >= out_f {
+                continue;
+            }
+            let sliced = conformed[in_f * out_channels..out_f * out_channels].to_vec();
+            (sliced, out_f - in_f, 0usize)
         } else {
-            raw_src_offset
+            let raw_src_offset = (((span.source_in_ms as f64) / 1000.0) * sr_f).round() as usize;
+            let offset = if span.loop_audio {
+                raw_src_offset % full_src_frames
+            } else if raw_src_offset >= full_src_frames {
+                continue;
+            } else {
+                raw_src_offset
+            };
+            (conformed, full_src_frames, offset)
         };
 
-        let fade_in_frames =
-            (((span.fade_in_ms as f64) / 1000.0) * (sample_rate as f64)).round() as usize;
-        let fade_out_frames =
-            (((span.fade_out_ms as f64) / 1000.0) * (sample_rate as f64)).round() as usize;
-        let base_gain = db_to_linear(span.gain_db);
-        // Ducking always attenuates (negative dB).
-        let duck_atten_db = if span.duck_db > 0.0 {
-            -span.duck_db
-        } else {
-            span.duck_db
-        };
-
-        let loop_xfade_frames = if span.loop_audio {
-            (((sample_rate as usize) * 80) / 1000).min(src_total_frames / 4)
-        } else {
-            0
-        };
         let render_frames = if span.loop_audio {
             span_frames
         } else {
             (src_total_frames - src_offset).min(span_frames)
         };
+        if render_frames == 0 {
+            continue;
+        }
+        prepared.push(PreparedBgm {
+            span,
+            conformed: buf,
+            src_total_frames,
+            src_offset,
+            dst_start,
+            render_frames,
+        });
+    }
 
-        for rel in 0..render_frames {
-            let dst_f = dst_start + rel;
+    // Detect pairwise overlaps (a_start < b_start < a_end <= b_end) for equal-power crossfades.
+    let mut incoming_xfades: Vec<Option<(usize, usize)>> = vec![None; prepared.len()];
+    let mut outgoing_xfades: Vec<Option<(usize, usize)>> = vec![None; prepared.len()];
+    let mut order: Vec<usize> = (0..prepared.len()).collect();
+    order.sort_by_key(|&i| (prepared[i].dst_start, prepared[i].dst_start + prepared[i].render_frames, i));
+    for pos_a in 0..order.len() {
+        let idx_a = order[pos_a];
+        let a_start = prepared[idx_a].dst_start;
+        let a_end = a_start + prepared[idx_a].render_frames;
+        for &idx_b in &order[(pos_a + 1)..] {
+            let b_start = prepared[idx_b].dst_start;
+            let b_end = b_start + prepared[idx_b].render_frames;
+            if b_start >= a_end {
+                break;
+            }
+            if a_start < b_start && b_start < a_end && a_end <= b_end {
+                if outgoing_xfades[idx_a].is_none() && incoming_xfades[idx_b].is_none() {
+                    outgoing_xfades[idx_a] = Some((b_start, a_end));
+                    incoming_xfades[idx_b] = Some((b_start, a_end));
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Mix BGM spans with gain_db, voice-active duck_db, source trim, equal-power overlap
+    //    crossfade, seamless looping, raised-cosine fades, and exact digital silence mute windows.
+    let mut bgm_mix = vec![0.0_f32; total_samples];
+    for (idx, item) in prepared.iter().enumerate() {
+        let span = item.span;
+        let fade_in_frames = (((span.fade_in_ms as f64) / 1000.0) * sr_f).round() as usize;
+        let fade_out_frames = (((span.fade_out_ms as f64) / 1000.0) * sr_f).round() as usize;
+        let base_gain = db_to_linear(span.gain_db);
+        let duck_atten_db = if span.duck_db > 0.0 {
+            -span.duck_db
+        } else {
+            span.duck_db
+        };
+        let loop_xfade_frames = if span.loop_audio {
+            (((sample_rate as usize) * 80) / 1000).min(item.src_total_frames / 4)
+        } else {
+            0
+        };
+        let in_xfade = incoming_xfades[idx];
+        let out_xfade = outgoing_xfades[idx];
+
+        for rel in 0..item.render_frames {
+            let dst_f = item.dst_start + rel;
             let mute_gain = compute_mute_window_gain(dst_f, sample_rate, &span.mute_windows);
             if mute_gain == 0.0 {
                 continue;
             }
 
-            let fade_in = if fade_in_frames > 0 && rel < fade_in_frames {
+            let fade_in = if let Some((ov_s, ov_e)) = in_xfade {
+                if dst_f >= ov_s && dst_f < ov_e {
+                    let t = ((dst_f - ov_s) as f64) / ((ov_e - ov_s).max(1) as f64);
+                    (t * FRAC_PI_2).sin() as f32
+                } else {
+                    1.0
+                }
+            } else if fade_in_frames > 0 && rel < fade_in_frames {
                 (0.5 * (1.0 - (PI * (rel as f64) / (fade_in_frames as f64)).cos())) as f32
             } else {
                 1.0
             };
-            let rem = span_frames - 1 - rel;
-            let fade_out = if fade_out_frames > 0 && rem < fade_out_frames {
+
+            let rem = item.render_frames - 1 - rel;
+            let fade_out = if let Some((ov_s, ov_e)) = out_xfade {
+                if dst_f >= ov_s && dst_f < ov_e {
+                    let t = ((dst_f - ov_s) as f64) / ((ov_e - ov_s).max(1) as f64);
+                    (t * FRAC_PI_2).cos() as f32
+                } else {
+                    1.0
+                }
+            } else if fade_out_frames > 0 && rem < fade_out_frames {
                 (0.5 * (1.0 - (PI * (rem as f64) / (fade_out_frames as f64)).cos())) as f32
             } else {
                 1.0
             };
+
             let duck_gain = db_to_linear(duck_atten_db * duck_env[dst_f]);
             let gain = base_gain * duck_gain * fade_in * fade_out * mute_gain;
 
             let dst_base = dst_f * out_channels;
-            let pos = src_offset + rel;
+            let pos = item.src_offset + rel;
             if span.loop_audio {
                 for c in 0..out_channels {
                     let s = sample_looped_bgm(
-                        &conformed,
-                        src_total_frames,
+                        &item.conformed,
+                        item.src_total_frames,
                         out_channels,
                         pos,
                         loop_xfade_frames,
@@ -555,7 +654,7 @@ fn mix_chapter_tracks(
             } else {
                 let src_base = pos * out_channels;
                 for c in 0..out_channels {
-                    bgm_mix[dst_base + c] += conformed[src_base + c] * gain;
+                    bgm_mix[dst_base + c] += item.conformed[src_base + c] * gain;
                 }
             }
         }

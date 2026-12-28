@@ -323,7 +323,7 @@ pub(crate) fn run_stage_bgm(
                     shot_id: anchor_shot.id.clone(),
                     offset_frames: anchor_shot.duration_frames,
                 },
-                source_in_ms: 0,
+                source_in_ms: 0, source_out_ms: None, candidate_id: None,
                 gain_db: -6.0,
                 duck_db: -10.5,
                 fade_in_ms: 250,

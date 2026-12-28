@@ -51,6 +51,8 @@ fn sample_project() -> ProjectV4 {
                     offset_frames: 48,
                 },
                 source_in_ms: 1500,
+                source_out_ms: None,
+                candidate_id: None,
                 gain_db: -6.0,
                 duck_db: -12.0,
                 fade_in_ms: 500,

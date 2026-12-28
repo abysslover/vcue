@@ -5,7 +5,10 @@ use crate::http::{HttpRequest, HttpResponse};
 use crate::state::{resolve_workspace_path, WebStudioState};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use vcue_core::{import_chapter_bgm_candidate, select_chapter_bgm_candidate};
+use vcue_core::{
+    apply_bgm_plan_to_project, import_chapter_bgm_candidate, select_chapter_bgm_candidate,
+    BgmPlanFile,
+};
 
 pub fn try_route(
     method: &str,
@@ -18,6 +21,7 @@ pub fn try_route(
     match req.path.as_str() {
         "/api/audio/bgm-candidate/import" => Some(handle_bgm_candidate_import(req, state)),
         "/api/audio/bgm-candidate/select" => Some(handle_bgm_candidate_select(req, state)),
+        "/api/audio/bgm-regions/set" => Some(handle_bgm_regions_set(req, state)),
         _ => None,
     }
 }
@@ -160,4 +164,53 @@ fn handle_bgm_candidate_select(
     let msg = format!("Selected Chapter BGM candidate '{candidate_id}'");
     st.status_message = msg.clone();
     HttpResponse::ok_json(&st.ok_response_json(msg))
+}
+
+fn handle_bgm_regions_set(
+    req: &HttpRequest,
+    state: &Arc<Mutex<WebStudioState>>,
+) -> HttpResponse {
+    let body = match req.json_body() {
+        Ok(b) => b,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    let plan: BgmPlanFile = match serde_json::from_value(body) {
+        Ok(p) => p,
+        Err(e) => return HttpResponse::bad_request(format!("invalid BGM regions plan JSON: {e}")),
+    };
+
+    let mut st = lock_state(state);
+    if !st.project_loaded {
+        return HttpResponse::bad_request("no loaded project");
+    }
+    if st.is_demo {
+        return HttpResponse::bad_request("cannot apply BGM regions plan in demo mode");
+    }
+
+    let ws = st.workspace_dir.clone();
+    let region_count = {
+        let WebStudioState {
+            ref mut project,
+            ref mut history,
+            ..
+        } = *st;
+        match apply_bgm_plan_to_project(&ws, project, history, &plan) {
+            Ok(n) => n,
+            Err(e) => return HttpResponse::bad_request(e),
+        }
+    };
+
+    if let Err(e) = st.persist_workspace() {
+        return HttpResponse::bad_request(e);
+    }
+    st.refresh_derived();
+    let msg = format!("Applied multi-piece BGM plan ({region_count} region(s))");
+    st.status_message = msg.clone();
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "message": msg,
+        "region_count": region_count,
+        "bgm_regions": st.project.chapter.bgm_regions,
+        "state": st.to_state_json(),
+    }))
 }

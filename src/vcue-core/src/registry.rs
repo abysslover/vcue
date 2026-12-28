@@ -112,6 +112,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-job"],
         ),
         spec(
+            "import-bgm-plan",
+            "Import a multi-piece shot-anchored BGM plan JSON into chapter.bgm_regions with undo history",
+            "vcue import-bgm-plan --root <dir> --plan <bgm_pieces.json> [--json] [--dry-run]",
+            &["vcue-model", "vcue-audio"],
+        ),
+        spec(
             "models-status",
             "Inspect vcue_models.json pluggable model catalog (7 stages x 3 tiers) and GPU lock status",
             "vcue models-status [--root <dir>] [--json] [--dry-run]",

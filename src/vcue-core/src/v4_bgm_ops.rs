@@ -3,12 +3,15 @@
 //! - Speaker-driven automatic God-speech BGM mute window calculation
 
 use crate::v4_workflow::resolve_workspace_path;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use vcue_audio::{read_wav_header, BgmMixSpan, BgmMuteWindow};
 use vcue_model::{
-    is_mock_asset_path, sha256_file, BgmCandidate, FileRef, ProjectHistoryV4, ProjectV4,
+    is_mock_asset_path, sha256_file, BgmCandidate, BgmRegion, ComputedShotSpan, FileRef,
+    ProjectHistoryV4, ProjectV4, ShotAnchor,
 };
 
 pub const GOD_BGM_FADE_OUT_MS: u32 = 350;
@@ -354,6 +357,7 @@ pub(crate) fn build_selected_bgm_mix_span(
         start_sec: 0.0,
         end_sec: total_duration_sec,
         source_in_ms: 0,
+        source_out_ms: None,
         gain_db: DEFAULT_CHAPTER_BGM_GAIN_DB,
         duck_db: DEFAULT_CHAPTER_BGM_DUCK_DB,
         fade_in_ms: 250,
@@ -361,4 +365,362 @@ pub(crate) fn build_selected_bgm_mix_span(
         loop_audio: true,
         mute_windows,
     }
+}
+
+fn default_piece_fade_ms() -> u32 {
+    1000
+}
+
+fn default_piece_duck_db() -> f32 {
+    DEFAULT_CHAPTER_BGM_DUCK_DB
+}
+
+/// Input descriptor for a single shot-anchored BGM piece in a multi-piece BGM plan JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BgmPieceInput {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_path: Option<String>,
+    pub start: ShotAnchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<ShotAnchor>,
+    #[serde(default)]
+    pub source_in_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_out_ms: Option<u64>,
+    #[serde(default = "default_piece_fade_ms")]
+    pub fade_in_ms: u32,
+    #[serde(default = "default_piece_fade_ms")]
+    pub fade_out_ms: u32,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default = "default_piece_duck_db")]
+    pub duck_db: f32,
+}
+
+/// Multi-piece BGM plan JSON accepting either:
+/// - `{ "main_candidate_id"?: "...", "regions": [BgmPieceInput, ...] }`
+/// - `[BgmPieceInput, ...]`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BgmPlanFile {
+    PlanObject {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        main_candidate_id: Option<String>,
+        regions: Vec<BgmPieceInput>,
+    },
+    RegionsArray(Vec<BgmPieceInput>),
+}
+
+impl BgmPlanFile {
+    pub fn main_candidate_id(&self) -> Option<&str> {
+        match self {
+            Self::PlanObject {
+                main_candidate_id, ..
+            } => main_candidate_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            Self::RegionsArray(_) => None,
+        }
+    }
+
+    pub fn regions(&self) -> &[BgmPieceInput] {
+        match self {
+            Self::PlanObject { regions, .. } => regions,
+            Self::RegionsArray(regions) => regions,
+        }
+    }
+}
+
+fn probe_audio_duration_ms(path: &Path, fallback_sec: Option<u32>) -> Option<u64> {
+    if let Ok(hdr) = read_wav_header(path) {
+        if hdr.sample_rate > 0 && hdr.total_frames > 0 {
+            return Some((hdr.duration_sec() * 1000.0).round().max(1.0) as u64);
+        }
+    }
+    fallback_sec
+        .filter(|&s| s > 0)
+        .map(|s| (s as u64) * 1000)
+}
+
+fn compute_end_anchor_from_duration(
+    spans: &[ComputedShotSpan],
+    fps: u32,
+    start: &ShotAnchor,
+    dur_ms: u64,
+) -> Result<ShotAnchor, String> {
+    let start_span = spans
+        .iter()
+        .find(|s| s.shot_id == start.shot_id)
+        .ok_or_else(|| format!("start shot '{}' not found in chapter.shot_ids", start.shot_id))?;
+    let total_frames = spans.last().map(|s| s.end_frame).unwrap_or(0);
+    let start_abs = start_span
+        .start_frame
+        .saturating_add(start.offset_frames)
+        .min(total_frames);
+    let fps_f = fps.max(1) as f64;
+    let dur_frames = if dur_ms > 0 {
+        ((dur_ms as f64) * fps_f / 1000.0).round().max(1.0) as u32
+    } else {
+        total_frames.saturating_sub(start_abs)
+    };
+    let target_end = start_abs.saturating_add(dur_frames).min(total_frames);
+
+    for span in spans {
+        if target_end >= span.start_frame && target_end <= span.end_frame {
+            return Ok(ShotAnchor {
+                shot_id: span.shot_id.clone(),
+                offset_frames: target_end - span.start_frame,
+            });
+        }
+    }
+    let last = spans
+        .last()
+        .ok_or_else(|| "chapter has no shots to anchor BGM end".to_string())?;
+    Ok(ShotAnchor {
+        shot_id: last.shot_id.clone(),
+        offset_frames: last.duration_frames,
+    })
+}
+
+/// Applies a multi-piece `BgmPlanFile` to `project.chapter.bgm_regions` (and updates
+/// `selected_bgm_candidate_id` if `main_candidate_id` is specified) without ever deleting
+/// any existing `bgm_candidates`, pushing an Undo snapshot.
+pub fn apply_bgm_plan_to_project(
+    workspace_dir: &Path,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    plan: &BgmPlanFile,
+) -> Result<usize, String> {
+    let main_cand_id = plan.main_candidate_id().map(str::to_string);
+    if let Some(ref cid) = main_cand_id {
+        if project.chapter.bgm_candidate(cid).is_none() {
+            return Err(format!("unknown main_candidate_id '{cid}'"));
+        }
+    }
+
+    let spans = project.computed_shot_spans();
+    let fps = project.chapter.fps.max(1);
+    let pieces = plan.regions();
+
+    // Pass 1: validate IDs, shot references, source_out_ms, and candidate/audio inputs
+    // before writing any files or mutating project state.
+    let mut seen_ids = BTreeSet::new();
+    for piece in pieces {
+        let pid = piece.id.trim();
+        if pid.is_empty() {
+            return Err("bgm piece id must not be empty".to_string());
+        }
+        if !seen_ids.insert(pid.to_string()) {
+            return Err(format!("duplicate bgm piece id '{pid}'"));
+        }
+        if project.shot(&piece.start.shot_id).is_none()
+            || !spans.iter().any(|s| s.shot_id == piece.start.shot_id)
+        {
+            return Err(format!(
+                "bgm piece '{pid}' start references unknown shot '{}'",
+                piece.start.shot_id
+            ));
+        }
+        if let Some(ref end_anchor) = piece.end {
+            if project.shot(&end_anchor.shot_id).is_none()
+                || !spans.iter().any(|s| s.shot_id == end_anchor.shot_id)
+            {
+                return Err(format!(
+                    "bgm piece '{pid}' end references unknown shot '{}'",
+                    end_anchor.shot_id
+                ));
+            }
+            let s_span = spans.iter().find(|s| s.shot_id == piece.start.shot_id).unwrap();
+            let e_span = spans.iter().find(|s| s.shot_id == end_anchor.shot_id).unwrap();
+            let sf = s_span.start_frame.saturating_add(piece.start.offset_frames);
+            let ef = e_span.start_frame.saturating_add(end_anchor.offset_frames);
+            if ef < sf {
+                return Err(format!(
+                    "bgm piece '{pid}' end frame ({ef}) is before start frame ({sf})"
+                ));
+            }
+        }
+        if let Some(out_ms) = piece.source_out_ms {
+            if out_ms <= piece.source_in_ms {
+                return Err(format!(
+                    "bgm piece '{pid}' source_out_ms ({out_ms}) must be > source_in_ms ({})",
+                    piece.source_in_ms
+                ));
+            }
+        }
+        let cand_opt = piece
+            .candidate_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let path_opt = piece
+            .audio_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(cid) = cand_opt {
+            if project.chapter.bgm_candidate(cid).is_none() {
+                return Err(format!(
+                    "bgm piece '{pid}' references unknown candidate_id '{cid}'"
+                ));
+            }
+        } else if let Some(raw_path) = path_opt {
+            let src_abs = resolve_workspace_path(workspace_dir, raw_path);
+            validate_bgm_audio_file(&src_abs)?;
+        } else {
+            return Err(format!(
+                "bgm piece '{pid}' must specify either candidate_id or audio_path"
+            ));
+        }
+    }
+
+    // Pass 2: resolve audio FileRefs (copying external files non-destructively into audio/bgm/)
+    // and compute omitted end anchors.
+    let ws_canon = fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
+    let mut regions = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let pid = piece.id.trim().to_string();
+        let cand_opt = piece
+            .candidate_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (audio_ref, resolved_cand_id, source_total_ms) = if let Some(cid) = cand_opt {
+            let cand = project
+                .chapter
+                .bgm_candidate(cid)
+                .ok_or_else(|| format!("unknown candidate_id '{cid}'"))?;
+            let abs = resolve_workspace_path(workspace_dir, &cand.audio.path);
+            let dur_ms = probe_audio_duration_ms(&abs, Some(cand.duration_sec));
+            (cand.audio.clone(), Some(cid.to_string()), dur_ms)
+        } else {
+            let raw_path = piece
+                .audio_path
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default();
+            let src_abs = resolve_workspace_path(workspace_dir, raw_path);
+            let (ext, probed_dur_sec) = validate_bgm_audio_file(&src_abs)?;
+            let dur_ms = probe_audio_duration_ms(&src_abs, probed_dur_sec);
+            let src_canon = fs::canonicalize(&src_abs).unwrap_or_else(|_| src_abs.clone());
+            let fref = if let Ok(rel_path) = src_canon.strip_prefix(&ws_canon) {
+                let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+                FileRef::from_file(&src_canon, rel_str)
+                    .map_err(|e| format!("hash BGM piece '{}': {e}", src_canon.display()))?
+            } else {
+                let (rel, dest_abs) = loop {
+                    let seq = history.allocate_asset_seq();
+                    let rel = format!("audio/bgm/bgm_piece_{seq:04}.{ext}");
+                    let abs = workspace_dir.join(&rel);
+                    if !abs.exists() {
+                        break (rel, abs);
+                    }
+                };
+                if let Some(parent) = dest_abs.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("create BGM piece dir '{}': {e}", parent.display()))?;
+                }
+                fs::copy(&src_abs, &dest_abs).map_err(|e| {
+                    format!(
+                        "copy BGM piece '{}' -> '{}': {e}",
+                        src_abs.display(),
+                        dest_abs.display()
+                    )
+                })?;
+                FileRef::from_file(&dest_abs, rel)
+                    .map_err(|e| format!("hash BGM piece '{}': {e}", dest_abs.display()))?
+            };
+            (fref, None, dur_ms)
+        };
+
+        let resolved_end = match &piece.end {
+            Some(anchor) => anchor.clone(),
+            None => {
+                let dur_ms = match piece.source_out_ms {
+                    Some(out_ms) => out_ms.saturating_sub(piece.source_in_ms),
+                    None => source_total_ms
+                        .map(|total| total.saturating_sub(piece.source_in_ms))
+                        .unwrap_or(0),
+                };
+                compute_end_anchor_from_duration(&spans, fps, &piece.start, dur_ms)?
+            }
+        };
+
+        regions.push(BgmRegion {
+            id: pid,
+            audio: audio_ref,
+            start: piece.start.clone(),
+            end: resolved_end,
+            source_in_ms: piece.source_in_ms,
+            source_out_ms: piece.source_out_ms,
+            candidate_id: resolved_cand_id,
+            gain_db: piece.gain_db,
+            duck_db: piece.duck_db,
+            fade_in_ms: piece.fade_in_ms,
+            fade_out_ms: piece.fade_out_ms,
+        });
+    }
+
+    let count = regions.len();
+    let pre_snapshot = project.clone();
+    project.chapter.bgm_regions = regions;
+    if let Some(cid) = main_cand_id {
+        project.chapter.selected_bgm_candidate_id = Some(cid);
+    }
+    if let Err(e) = project.validate() {
+        *project = pre_snapshot;
+        return Err(format!("invalid BGM plan after apply: {e}"));
+    }
+    history.push_undo(format!("BGM 멀티 피스 플랜 적용 ({count}구간)"), pre_snapshot);
+    Ok(count)
+}
+
+/// Dynamically resolves every `chapter.bgm_regions` entry against the exported shot spans
+/// `(shot_id, start_frame, end_frame)` into `BgmMixSpan`s with `source_in_ms`,
+/// `source_out_ms`, fades, gain/duck, and God-speech mute windows.
+pub fn resolve_bgm_regions_to_mix_spans(
+    root: &Path,
+    project: &ProjectV4,
+    exported_shot_spans: &[(String, u32, u32)],
+    fps: u32,
+    god_mute_windows: &[BgmMuteWindow],
+) -> Result<Vec<BgmMixSpan>, String> {
+    let fps_f = fps.max(1) as f64;
+    let mut out = Vec::with_capacity(project.chapter.bgm_regions.len());
+    for region in &project.chapter.bgm_regions {
+        let (_, start_base, start_end) = exported_shot_spans
+            .iter()
+            .find(|(sid, _, _)| sid == &region.start.shot_id)
+            .ok_or_else(|| format!("bgm_region '{}' unknown start shot", region.id))?;
+        let (_, end_base, end_end) = exported_shot_spans
+            .iter()
+            .find(|(sid, _, _)| sid == &region.end.shot_id)
+            .ok_or_else(|| format!("bgm_region '{}' unknown end shot", region.id))?;
+        let start_dur = start_end.saturating_sub(*start_base);
+        let end_dur = end_end.saturating_sub(*end_base);
+        let start_f = start_base.saturating_add(region.start.offset_frames.min(start_dur));
+        let end_f = end_base
+            .saturating_add(region.end.offset_frames.min(end_dur))
+            .max(start_f);
+        let audio_abs = resolve_workspace_path(root, &region.audio.path);
+        out.push(BgmMixSpan {
+            audio_path: audio_abs,
+            start_sec: (start_f as f64) / fps_f,
+            end_sec: (end_f as f64) / fps_f,
+            source_in_ms: region.source_in_ms,
+            source_out_ms: region.source_out_ms,
+            gain_db: region.gain_db,
+            duck_db: region.duck_db,
+            fade_in_ms: region.fade_in_ms,
+            fade_out_ms: region.fade_out_ms,
+            loop_audio: false,
+            mute_windows: god_mute_windows.to_vec(),
+        });
+    }
+    Ok(out)
 }

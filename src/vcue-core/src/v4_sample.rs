@@ -526,6 +526,8 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                     offset_frames: SAMPLE_SHOT1_FRAMES,
                 },
                 source_in_ms: 0,
+                source_out_ms: None,
+                candidate_id: None,
                 gain_db: -6.0,
                 duck_db: -10.5,
                 fade_in_ms: 250,

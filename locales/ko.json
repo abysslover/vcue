@@ -533,5 +533,15 @@
   "video.review.speed_set": "재생 배속: {speed}",
   "video.review.range_in_set": "구간 시작 지정: 전역 {g}",
   "video.review.range_out_set": "반복 구간 지정: 전역 {s}~{e}",
-  "video.review.range_cleared": "반복 구간 해제 (전체 이어보기)"
+  "video.review.range_cleared": "반복 구간 해제 (전체 이어보기)",
+  "picker.title.bgm_candidate": "장 배경음악 후보 불러오기 (.wav)",
+  "audio.bgm_candidates_title": "장 배경음악 후보",
+  "audio.bgm_candidates_sub": "모든 후보를 들어보고 중심 곡을 지정하세요 (미선택 후보도 삭제되지 않으며 하나님 대사 구간은 자동 완전 무음 처리됩니다).",
+  "audio.bgm_candidates_empty": "등록된 배경음악 후보가 없습니다. 4곡 이상 불러와 들어보고 미선택 곡을 지우지 않은 채 중심 곡을 지정하세요.",
+  "audio.bgm_candidate_import": "+ BGM 후보 불러오기",
+  "audio.bgm_main_track": "중심 곡",
+  "audio.bgm_set_main_track": "중심 곡으로 지정",
+  "audio.bgm_regions_title": "배경음악 멀티 피스 타임라인",
+  "audio.bgm_regions_sub": "샷 앵커 기반 멀티 피스 구간 배치 (구간 트림 및 겹침 동일 파워 크로스페이드 자동 적용).",
+  "audio.bgm_regions_empty": "설정된 멀티 피스 배경음악 구간이 없습니다. CLI(vcue import-bgm-plan) 또는 API로 JSON 플랜을 불러오거나 미설정 시 중심 곡이 장 전체에 적용됩니다."
 }

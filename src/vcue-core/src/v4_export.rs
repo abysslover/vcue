@@ -6,7 +6,7 @@
 //! - Exact probed frame verification (`probed_frames == total_frames && total_frames > 0`).
 
 use crate::v4_bgm_ops::{
-    build_selected_bgm_mix_span, compute_god_bgm_mute_windows,
+    build_selected_bgm_mix_span, compute_god_bgm_mute_windows, resolve_bgm_regions_to_mix_spans,
     validate_selected_bgm_candidate_for_export,
 };
 use crate::v4_workflow::{resolve_workspace_path, validate_chapter_line_timings};
@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
-use vcue_audio::{build_chapter_audio_mix_wav, BgmMixSpan, VoiceMixSpan};
+use vcue_audio::{build_chapter_audio_mix_wav, VoiceMixSpan};
 use vcue_job::MODELS_V1_FILENAME;
 use vcue_model::{
     is_mock_asset_path, sha256_file, ProjectV4, RepairAfter, HISTORY_V4_FILENAME,
@@ -406,7 +406,6 @@ pub fn export_v4_chapter_with_options(
         }
     }
 
-    let mut validated_bgms = Vec::with_capacity(project.chapter.bgm_regions.len());
     for region in &project.chapter.bgm_regions {
         let _ = project
             .resolve_bgm_region_frames(region)
@@ -430,22 +429,25 @@ pub fn export_v4_chapter_with_options(
                 ));
             }
         }
-        validated_bgms.push((region, audio_abs));
     }
 
-    let selected_bgm_abs = match validate_selected_bgm_candidate_for_export(
-        root,
-        project,
-        mode == ExportMode::FinalMaster,
-    )? {
-        Some((abs, is_mock)) => {
-            if is_mock {
-                has_mock_takes = true;
-                has_mock_assets = true;
+    let selected_bgm_abs = if project.chapter.bgm_regions.is_empty() {
+        match validate_selected_bgm_candidate_for_export(
+            root,
+            project,
+            mode == ExportMode::FinalMaster,
+        )? {
+            Some((abs, is_mock)) => {
+                if is_mock {
+                    has_mock_takes = true;
+                    has_mock_assets = true;
+                }
+                Some(abs)
             }
-            Some(abs)
+            None => None,
         }
-        None => None,
+    } else {
+        None
     };
 
     if mode == ExportMode::FinalMaster && !unassigned_lines.is_empty() {
@@ -549,42 +551,23 @@ pub fn export_v4_chapter_with_options(
     let god_mute_windows = compute_god_bgm_mute_windows(project, &exported_shot_ranges, fps);
     let total_duration_sec = (total_frames as f64) / (fps as f64);
 
-    let mut bgm_spans = Vec::with_capacity(
-        validated_bgms.len() + usize::from(selected_bgm_abs.is_some()),
-    );
-    for (region, audio_abs) in validated_bgms {
-        let (_, start_base, start_dur) = export_spans
-            .iter()
-            .find(|(sid, _, _)| sid == &region.start.shot_id)
-            .ok_or_else(|| format!("bgm_region '{}' unknown start shot", region.id))?;
-        let (_, end_base, end_dur) = export_spans
-            .iter()
-            .find(|(sid, _, _)| sid == &region.end.shot_id)
-            .ok_or_else(|| format!("bgm_region '{}' unknown end shot", region.id))?;
-        let start_f = start_base.saturating_add(region.start.offset_frames.min(*start_dur));
-        let end_f = end_base
-            .saturating_add(region.end.offset_frames.min(*end_dur))
-            .max(start_f);
-        bgm_spans.push(BgmMixSpan {
-            audio_path: audio_abs,
-            start_sec: (start_f as f64) / (fps as f64),
-            end_sec: (end_f as f64) / (fps as f64),
-            source_in_ms: region.source_in_ms,
-            gain_db: region.gain_db,
-            duck_db: region.duck_db,
-            fade_in_ms: region.fade_in_ms,
-            fade_out_ms: region.fade_out_ms,
-            loop_audio: false,
-            mute_windows: god_mute_windows.clone(),
-        });
-    }
-    if let Some(audio_abs) = selected_bgm_abs {
-        bgm_spans.push(build_selected_bgm_mix_span(
+    let bgm_spans = if !project.chapter.bgm_regions.is_empty() {
+        resolve_bgm_regions_to_mix_spans(
+            root,
+            project,
+            &exported_shot_ranges,
+            fps,
+            &god_mute_windows,
+        )?
+    } else if let Some(audio_abs) = selected_bgm_abs {
+        vec![build_selected_bgm_mix_span(
             audio_abs,
             total_duration_sec,
             god_mute_windows,
-        ));
-    }
+        )]
+    } else {
+        Vec::new()
+    };
 
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
 

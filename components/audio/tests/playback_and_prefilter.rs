@@ -374,6 +374,7 @@ fn dsp_prefilter_pass_and_fail_cases_for_clean_clipped_silent_and_noisy_audio() 
             start_sec: 0.0,
             end_sec: 2.0,
             source_in_ms: 0,
+            source_out_ms: None,
             gain_db: -8.0,
             duck_db: -12.0,
             fade_in_ms: 150,

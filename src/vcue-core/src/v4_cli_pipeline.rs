@@ -3,11 +3,12 @@
 
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::import_director::validate_episode_id;
+use crate::v4_bgm_ops::{apply_bgm_plan_to_project, BgmPlanFile};
 use crate::v4_import::import_director_to_v4;
 use crate::v4_pipeline::{promote_shot_tier, run_production_phase, run_stage, StageRunRequest};
 use crate::v4_pipeline_audio::run_chapter_prefilter;
 use crate::v4_pipeline_backends::load_or_default_catalog;
-use crate::v4_workflow::load_v4_workspace;
+use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use vcue_job::{
@@ -539,4 +540,98 @@ pub(crate) fn cmd_prefilter(root: &Path, args: &Value, opts: &DispatchOptions) -
         }
         Err(e) => CommandOutcome::err("prefilter", 1, opts.dry_run, e),
     }
+}
+
+pub(crate) fn cmd_import_bgm_plan(
+    root: &Path,
+    args: &Value,
+    opts: &DispatchOptions,
+) -> CommandOutcome {
+    let plan_opt = args.get("plan").and_then(|v| v.as_str());
+    if opts.dry_run {
+        let data = json!({
+            "status": "dry_run",
+            "root": root.display().to_string(),
+            "plan": plan_opt,
+        });
+        let human = format!(
+            "import-bgm-plan (dry-run): root={} plan={}",
+            root.display(),
+            plan_opt.unwrap_or("<unset>")
+        );
+        return CommandOutcome::ok("import-bgm-plan", true, data, human);
+    }
+
+    let Some(plan_str) = plan_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return CommandOutcome::err(
+            "import-bgm-plan",
+            2,
+            false,
+            "missing required flag --plan <bgm_pieces.json>",
+        );
+    };
+
+    let raw_plan_path = PathBuf::from(plan_str);
+    let plan_path = if raw_plan_path.is_file() || raw_plan_path.is_absolute() {
+        raw_plan_path
+    } else {
+        root.join(raw_plan_path)
+    };
+    let text = match std::fs::read_to_string(&plan_path) {
+        Ok(s) => s,
+        Err(e) => {
+            return CommandOutcome::err(
+                "import-bgm-plan",
+                1,
+                false,
+                format!("failed to read BGM plan '{}': {e}", plan_path.display()),
+            );
+        }
+    };
+    let plan: BgmPlanFile = match serde_json::from_str(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            return CommandOutcome::err(
+                "import-bgm-plan",
+                1,
+                false,
+                format!("invalid BGM plan JSON '{}': {e}", plan_path.display()),
+            );
+        }
+    };
+
+    let (mut project, mut history) = match load_v4_workspace(root) {
+        Ok(loaded) => loaded,
+        Err(e) => return CommandOutcome::err("import-bgm-plan", 1, false, e),
+    };
+    let count = match apply_bgm_plan_to_project(root, &mut project, &mut history, &plan) {
+        Ok(n) => n,
+        Err(e) => return CommandOutcome::err("import-bgm-plan", 1, false, e),
+    };
+    if let Err(e) = save_v4_workspace_pair(root, &project, &history) {
+        return CommandOutcome::err("import-bgm-plan", 1, false, e);
+    }
+
+    let human = format!(
+        "import-bgm-plan ({}): applied {} BGM region(s) | main_track={}",
+        project.chapter.id,
+        count,
+        project
+            .chapter
+            .selected_bgm_candidate_id
+            .as_deref()
+            .unwrap_or("<none>")
+    );
+    CommandOutcome::ok(
+        "import-bgm-plan",
+        false,
+        json!({
+            "status": "ok",
+            "chapter_id": project.chapter.id,
+            "region_count": count,
+            "selected_bgm_candidate_id": project.chapter.selected_bgm_candidate_id,
+            "bgm_regions": project.chapter.bgm_regions,
+        }),
+        human,
+    )
 }

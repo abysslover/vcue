@@ -533,5 +533,15 @@
   "video.review.speed_set": "Playback speed: {speed}",
   "video.review.range_in_set": "Review range In set: global {g}",
   "video.review.range_out_set": "Review range set: global {s}~{e}",
-  "video.review.range_cleared": "Review range cleared (Full Chapter)"
+  "video.review.range_cleared": "Review range cleared (Full Chapter)",
+  "picker.title.bgm_candidate": "Import Chapter BGM Candidate (.wav)",
+  "audio.bgm_candidates_title": "Chapter BGM Candidates",
+  "audio.bgm_candidates_sub": "Listen to all drafts and designate the Main Track (unselected drafts are never deleted; God speech auto-mutes BGM).",
+  "audio.bgm_candidates_empty": "No Chapter BGM candidates imported yet. Import 4+ drafts to listen and designate the Main Track without deleting unselected takes.",
+  "audio.bgm_candidate_import": "+ Import BGM Candidate",
+  "audio.bgm_main_track": "Main Track",
+  "audio.bgm_set_main_track": "Set Main Track",
+  "audio.bgm_regions_title": "Active BGM Piece Timeline",
+  "audio.bgm_regions_sub": "Shot-anchored multi-piece BGM arrangement with source trim and equal-power overlap crossfade.",
+  "audio.bgm_regions_empty": "No multi-piece BGM regions configured yet. Import a JSON plan via CLI (vcue import-bgm-plan) or POST /api/audio/bgm-regions/set; otherwise export falls back to the Main Track."
 }

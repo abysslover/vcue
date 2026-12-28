@@ -233,6 +233,22 @@ impl ProjectV4 {
                     region.id, region.end.shot_id
                 )));
             }
+            if let Some(out_ms) = region.source_out_ms {
+                if out_ms <= region.source_in_ms {
+                    return Err(ModelError::Validation(format!(
+                        "bgm_region '{}' source_out_ms ({out_ms}) must be > source_in_ms ({})",
+                        region.id, region.source_in_ms
+                    )));
+                }
+            }
+            if let Some(cid) = region.candidate_id.as_deref() {
+                if !bgm_cand_ids.contains(cid) {
+                    return Err(ModelError::Validation(format!(
+                        "bgm_region '{}' candidate_id references unknown candidate '{cid}'",
+                        region.id
+                    )));
+                }
+            }
         }
 
         Ok(())

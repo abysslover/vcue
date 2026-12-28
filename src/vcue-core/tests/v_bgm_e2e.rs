@@ -14,13 +14,14 @@ use vcue_audio::{
     read_wav_file, render_bgm_track_only_wav, write_wav_pcm16, BgmMixSpan, VoiceMixSpan, WavAudio,
 };
 use vcue_core::{
-    compute_god_bgm_mute_windows, export_v4_chapter_with_mode, import_chapter_bgm_candidate,
-    is_god_speaker, select_chapter_bgm_candidate, undo_v4, ExportMode, GOD_BGM_FADE_IN_MS,
-    GOD_BGM_FADE_OUT_MS,
+    apply_bgm_plan_to_project, compute_god_bgm_mute_windows, dispatch, export_v4_chapter_with_mode,
+    import_chapter_bgm_candidate, is_god_speaker, resolve_bgm_regions_to_mix_spans,
+    save_v4_workspace_pair, select_chapter_bgm_candidate, undo_v4, BgmPieceInput, BgmPlanFile,
+    DispatchOptions, ExportMode, GOD_BGM_FADE_IN_MS, GOD_BGM_FADE_OUT_MS,
 };
 use vcue_model::{
     sha256_bytes, sha256_file, Chapter, FileRef, Line, ProjectHistoryV4, ProjectV4, QualityTier,
-    Shot, ShotLineRef, Take, TakeOrigin, SCHEMA_PROJECT_V4,
+    Shot, ShotAnchor, ShotLineRef, Take, TakeOrigin, SCHEMA_PROJECT_V4,
 };
 use vcue_splice::{synthesize_shot_mp4, SynthTierStyle, SynthVisualSpec};
 
@@ -433,6 +434,7 @@ fn v_bgm2_speaker_rules_consecutive_merge_and_full_export_e2e() {
         start_sec: 0.0,
         end_sec: 13.0,
         source_in_ms: 0,
+        source_out_ms: None,
         gain_db: -6.0,
         duck_db: -12.0,
         fade_in_ms: 250,
@@ -472,6 +474,264 @@ fn v_bgm2_speaker_rules_consecutive_merge_and_full_export_e2e() {
     )
     .expect("DraftPreview must allow mock BGM candidate");
     assert!(ok_draft.has_mock_assets);
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&ext);
+}
+
+#[test]
+fn v_bgm_multi_piece_shot_anchor_moves_when_shot_duration_changes() {
+    let ws = scratch_dir("bgm_multipiece_ws");
+    let ext = scratch_dir("bgm_multipiece_ext");
+    let (mut project, mut history) = build_four_shot_project(&ws);
+
+    // Give shot s1 a 96-frame real video take while planned s1.duration_frames starts at 72f,
+    // so extending s1.duration_frames from 72 -> 96 shifts both dynamic spans and full MP4 export!
+    let s1_long_rel = "media/takes/real_s1_96f.mp4";
+    let s1_long_abs = ws.join(s1_long_rel);
+    let spec = SynthVisualSpec::new(160, 90, 24, 96, 99, SynthTierStyle::Standard, "s1_96f");
+    synthesize_shot_mp4(&s1_long_abs, &spec).expect("synth 96f s1 take");
+    project.takes[0].video = FileRef::from_file(&s1_long_abs, s1_long_rel).unwrap();
+    project.takes[0].frame_count = 96;
+
+    // Import 4 distinct BGM candidates (A, B, C, D)
+    let mut cands = Vec::new();
+    for (i, freq) in [330.0_f64, 440.0, 550.0, 660.0].iter().enumerate() {
+        let wav = ext.join(format!("song_{i}.wav"));
+        write_tone_wav(&wav, 48_000, 8.0, *freq, 0.40, 2);
+        let c = import_chapter_bgm_candidate(
+            &ws,
+            &mut project,
+            &mut history,
+            &wav,
+            &format!("Song {}", (b'A' + i as u8) as char),
+            2000 + i as u64,
+            &format!("Multi-piece track #{i}"),
+            "verse-chorus",
+            8,
+        )
+        .expect("import bgm candidate");
+        cands.push(c);
+    }
+    assert_eq!(project.chapter.bgm_candidates.len(), 4);
+
+    // Apply a 3-piece BgmPlanFile marking A as Main Track:
+    // - piece_a anchored to s1+0 .. s2+48 (source [500..5500ms])
+    // - piece_b anchored to s2+0, end omitted (auto-computed from [1000..5000ms] = 4s = 96f), overlapping piece_a!
+    // - piece_c anchored to s4+0 .. s4+72 (source [0..3000ms])
+    let plan = BgmPlanFile::PlanObject {
+        main_candidate_id: Some(cands[0].id.clone()),
+        regions: vec![
+            BgmPieceInput {
+                id: "piece_a".to_string(),
+                candidate_id: Some(cands[0].id.clone()),
+                audio_path: None,
+                start: ShotAnchor {
+                    shot_id: "s1".to_string(),
+                    offset_frames: 0,
+                },
+                end: Some(ShotAnchor {
+                    shot_id: "s2".to_string(),
+                    offset_frames: 48,
+                }),
+                source_in_ms: 500,
+                source_out_ms: Some(5_500),
+                fade_in_ms: 500,
+                fade_out_ms: 1_000,
+                gain_db: -6.0,
+                duck_db: -12.0,
+            },
+            BgmPieceInput {
+                id: "piece_b".to_string(),
+                candidate_id: Some(cands[1].id.clone()),
+                audio_path: None,
+                start: ShotAnchor {
+                    shot_id: "s2".to_string(),
+                    offset_frames: 0,
+                },
+                end: None,
+                source_in_ms: 1_000,
+                source_out_ms: Some(5_000),
+                fade_in_ms: 1_000,
+                fade_out_ms: 1_000,
+                gain_db: -6.0,
+                duck_db: -12.0,
+            },
+            BgmPieceInput {
+                id: "piece_c".to_string(),
+                candidate_id: Some(cands[2].id.clone()),
+                audio_path: None,
+                start: ShotAnchor {
+                    shot_id: "s4".to_string(),
+                    offset_frames: 0,
+                },
+                end: Some(ShotAnchor {
+                    shot_id: "s4".to_string(),
+                    offset_frames: 72,
+                }),
+                source_in_ms: 0,
+                source_out_ms: Some(3_000),
+                fade_in_ms: 500,
+                fade_out_ms: 500,
+                gain_db: -6.0,
+                duck_db: -12.0,
+            },
+        ],
+    };
+
+    let applied = apply_bgm_plan_to_project(&ws, &mut project, &mut history, &plan)
+        .expect("apply 3-piece bgm plan");
+    assert_eq!(applied, 3);
+    assert_eq!(
+        project.chapter.selected_bgm_candidate_id.as_deref(),
+        Some(cands[0].id.as_str())
+    );
+    // All 4 candidates remain intact on project and on disk!
+    assert_eq!(project.chapter.bgm_candidates.len(), 4);
+    for c in &cands {
+        assert!(ws.join(&c.audio.path).is_file());
+    }
+    assert_eq!(project.chapter.bgm_regions.len(), 3);
+    assert_eq!(
+        project.chapter.bgm_regions[1].candidate_id.as_deref(),
+        Some(cands[1].id.as_str())
+    );
+    assert_eq!(project.chapter.bgm_regions[1].source_out_ms, Some(5_000));
+
+    // Resolve spans BEFORE changing s1.duration_frames (s1 = 72f -> s2 starts at 72f = 3.0s)
+    let spans_before: Vec<(String, u32, u32)> = project
+        .computed_shot_spans()
+        .into_iter()
+        .map(|s| (s.shot_id, s.start_frame, s.end_frame))
+        .collect();
+    let mute_before = compute_god_bgm_mute_windows(&project, &spans_before, 24);
+    let mix_before =
+        resolve_bgm_regions_to_mix_spans(&ws, &project, &spans_before, 24, &mute_before)
+            .expect("resolve before");
+    assert_eq!(mix_before.len(), 3);
+    let piece_b_start_before_f = project
+        .resolve_bgm_region_frames(&project.chapter.bgm_regions[1])
+        .unwrap()
+        .0;
+    assert_eq!(piece_b_start_before_f, 72);
+    assert!((mix_before[1].start_sec - 3.0).abs() < 1e-6);
+
+    // Mutate s1.duration_frames from 72 -> 96 (+24 frames = +1.0s)
+    let delta_frames = 24u32;
+    project.shot_mut("s1").unwrap().duration_frames = 72 + delta_frames;
+
+    // Verify s2-anchored piece B shifts by exact +24 frames!
+    let piece_b_start_after_f = project
+        .resolve_bgm_region_frames(&project.chapter.bgm_regions[1])
+        .unwrap()
+        .0;
+    assert_eq!(
+        piece_b_start_after_f,
+        piece_b_start_before_f + delta_frames,
+        "shot2-anchored piece B must move by exact +delta_frames"
+    );
+
+    let spans_after: Vec<(String, u32, u32)> = project
+        .computed_shot_spans()
+        .into_iter()
+        .map(|s| (s.shot_id, s.start_frame, s.end_frame))
+        .collect();
+    let mute_after = compute_god_bgm_mute_windows(&project, &spans_after, 24);
+    assert_eq!(mute_after.len(), 1);
+    assert_eq!(mute_after[0].start_ms, 7_000);
+    assert_eq!(mute_after[0].end_ms, 11_000);
+
+    let mix_after =
+        resolve_bgm_regions_to_mix_spans(&ws, &project, &spans_after, 24, &mute_after)
+            .expect("resolve after");
+    assert!((mix_after[1].start_sec - 4.0).abs() < 1e-6);
+    assert!((mix_after[2].start_sec - 11.0).abs() < 1e-6);
+    assert_eq!(mix_after[0].source_out_ms, Some(5_500));
+    assert_eq!(mix_after[1].source_out_ms, Some(5_000));
+
+    // Verify isolated BGM track during shifted God-speech shot (7.0..11.0s) is exact 0.0 silence
+    let iso_wav = ws.join("work").join("multi_iso_bgm.wav");
+    fs::create_dir_all(iso_wav.parent().unwrap()).unwrap();
+    let voices = vec![
+        VoiceMixSpan {
+            audio_path: ws.join("audio/voices/narrator_l1.wav"),
+            start_sec: 4.0,
+        },
+        VoiceMixSpan {
+            audio_path: ws.join("audio/voices/god_l2.wav"),
+            start_sec: 7.0,
+        },
+    ];
+    render_bgm_track_only_wav(14.0, 48_000, &voices, &mix_after, &iso_wav)
+        .expect("render multi-piece isolated bgm");
+    let iso_mono = read_wav_file(&iso_wav).unwrap().to_mono_f64();
+    let god_max_abs = iso_mono[(7 * 48_000)..(11 * 48_000)]
+        .iter()
+        .map(|x| x.abs())
+        .fold(0.0_f64, f64::max);
+    assert_eq!(
+        god_max_abs, 0.0,
+        "God-speech shot must remain exact 0.0 silence in multi-piece export"
+    );
+
+    // Full FinalMaster export runs deterministically twice with 3 BGM pieces (not 3+1 fallback!)
+    let mp4_1 = ws.join("exports").join("multi_final_1.mp4");
+    let rep_1 = export_v4_chapter_with_mode(&ws, &project, &mp4_1, ExportMode::FinalMaster, None)
+        .expect("multi-piece FinalMaster export #1");
+    assert!(rep_1.verified_ok);
+    assert_eq!(rep_1.total_frames, 336);
+    assert_eq!(rep_1.probed_frames, 336);
+    assert_eq!(rep_1.bgm_count, 3);
+    let sha_1 = sha256_file(&rep_1.master_wav).unwrap();
+
+    let mp4_2 = ws.join("exports").join("multi_final_2.mp4");
+    let rep_2 = export_v4_chapter_with_mode(&ws, &project, &mp4_2, ExportMode::FinalMaster, None)
+        .expect("multi-piece FinalMaster export #2");
+    let sha_2 = sha256_file(&rep_2.master_wav).unwrap();
+    assert_eq!(sha_1, sha_2, "multi-piece chapter export must be deterministic");
+
+    // Verify CLI `import-bgm-plan --root <dir> --plan <bgm_pieces.json>` (both array & object)
+    save_v4_workspace_pair(&ws, &project, &history).expect("save workspace for CLI test");
+    let plan_json_path = ext.join("bgm_pieces_array.json");
+    let arr_plan = BgmPlanFile::RegionsArray(vec![BgmPieceInput {
+        id: "cli_piece_1".to_string(),
+        candidate_id: Some(cands[3].id.clone()),
+        audio_path: None,
+        start: ShotAnchor {
+            shot_id: "s1".to_string(),
+            offset_frames: 0,
+        },
+        end: None,
+        source_in_ms: 0,
+        source_out_ms: Some(4_000),
+        fade_in_ms: 1_000,
+        fade_out_ms: 1_000,
+        gain_db: -4.0,
+        duck_db: -12.0,
+    }]);
+    fs::write(
+        &plan_json_path,
+        serde_json::to_string_pretty(&arr_plan).unwrap(),
+    )
+    .unwrap();
+
+    let cli_out = dispatch(
+        "import-bgm-plan",
+        &serde_json::json!({ "plan": plan_json_path.to_string_lossy() }),
+        &DispatchOptions {
+            json: true,
+            dry_run: false,
+            root: Some(ws.clone()),
+        },
+    );
+    assert!(cli_out.ok, "CLI import-bgm-plan failed: {}", cli_out.human_text);
+    assert_eq!(cli_out.data["region_count"], 1);
+    assert_eq!(cli_out.data["bgm_regions"][0]["id"], "cli_piece_1");
+    assert_eq!(
+        cli_out.data["bgm_regions"][0]["candidate_id"],
+        cands[3].id
+    );
+    assert_eq!(cli_out.data["bgm_regions"][0]["source_out_ms"], 4_000);
 
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&ext);

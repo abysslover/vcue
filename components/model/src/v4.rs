@@ -49,6 +49,7 @@ impl FileRef {
 #[serde(deny_unknown_fields)]
 pub struct ShotAnchor {
     pub shot_id: String,
+    #[serde(default)]
     pub offset_frames: u32,
 }
 
@@ -60,6 +61,10 @@ pub struct BgmRegion {
     pub start: ShotAnchor,
     pub end: ShotAnchor,
     pub source_in_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_out_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_id: Option<String>,
     pub gain_db: f32,
     pub duck_db: f32,
     pub fade_in_ms: u32,
