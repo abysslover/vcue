@@ -13,7 +13,7 @@ use vcue_gui_primitives::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_FAIL, STATUS_LOOK, STATUS_PASS,
     SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
-use vcue_model::{QualityTier, ShotTierStatus};
+use vcue_model::{GuidanceMode, QualityTier, ShotTierStatus};
 
 pub(crate) fn tier_color(tier: QualityTier) -> u32 {
     match tier {
@@ -154,10 +154,12 @@ pub(crate) fn paint_chapter_tab(
         );
     }
 
-    // Scrollable shot cards
+    // Scrollable shot cards (crisp 68px cards fit 7-8 shots cleanly before scroll)
     let list_top = bar_y + 14.0;
-    let card_h = 74.0;
+    let card_h = 68.0;
+    let card_gap = 6.0;
     let list_bottom = left[3] - 34.0;
+    let visible_slots = (((list_bottom - list_top) / (card_h + card_gap)).floor() as usize).max(1);
     let mut y = list_top;
 
     if spans.is_empty() {
@@ -208,6 +210,18 @@ pub(crate) fn paint_chapter_tab(
                 if selected { 2 } else { 1 },
                 if selected { ACCENT_BLUE } else { BORDER },
             );
+            if selected {
+                rect(
+                    buf,
+                    width,
+                    height,
+                    card[0] as i32,
+                    card[1] as i32,
+                    4,
+                    card_h as i32,
+                    ACCENT_BLUE,
+                );
+            }
 
             // Register card hit first so Up/Down/Del buttons drawn after win click hits
             controls.target(card, Action::SelectShot(idx));
@@ -220,12 +234,12 @@ pub(crate) fn paint_chapter_tab(
                 buf,
                 width,
                 height,
-                card[0] + 10.0,
-                card[1] + 8.0,
-                (card[2] - 122.0) as i32,
+                card[0] + 12.0,
+                card[1] + 7.0,
+                (card[2] - 126.0) as i32,
                 &format!("#{}. {}", idx + 1, shot.title),
                 true,
-                92,
+                90,
                 color_from_argb(TEXT_PRIMARY),
             );
             controls.text_styled(
@@ -235,7 +249,7 @@ pub(crate) fn paint_chapter_tab(
                 width,
                 height,
                 card[2] - 118.0,
-                card[1] + 9.0,
+                card[1] + 8.0,
                 (card[2] - 8.0) as i32,
                 &dur_tag,
                 false,
@@ -244,13 +258,13 @@ pub(crate) fn paint_chapter_tab(
             );
 
             // Badges row + Up / Down / Delete compact buttons on right (generous widths, zero clipping)
-            let del_w = 58.0;
-            let dn_w = 52.0;
+            let del_w = 56.0;
+            let dn_w = 50.0;
             let up_w = 36.0;
             let del_x = card[2] - del_w - 6.0;
             let dn_x = del_x - dn_w - 4.0;
             let up_x = dn_x - up_w - 4.0;
-            let by = card[1] + 40.0;
+            let by = card[1] + 37.0;
 
             let mut bx = card[0] + 10.0;
             bx += controls.pill(
@@ -299,7 +313,7 @@ pub(crate) fn paint_chapter_tab(
             if bx + 66.0 < up_x {
                 let lc_s = shot.lines.len().to_string();
                 let lc_lbl = i18n.tf("plan.lines_count", &[("count", &lc_s)]);
-                controls.pill(
+                bx += controls.pill(
                     fs,
                     swash,
                     buf,
@@ -310,7 +324,29 @@ pub(crate) fn paint_chapter_tab(
                     &lc_lbl,
                     0xFF26_3142,
                     color_from_argb(TEXT_PRIMARY),
-                );
+                ) + 5.0;
+            }
+            if let Some(blk) = shot.blocking.as_ref().filter(|b| b.mode != GuidanceMode::None) {
+                if bx + 42.0 < up_x {
+                    let (b_lbl, b_bg, b_ink) = match blk.mode {
+                        GuidanceMode::Animatic2D => ("2D", ACCENT_AMBER, 0xFF0A_0D12),
+                        GuidanceMode::Stage3D => ("3D", ACCENT_BLUE, TEXT_PRIMARY),
+                        GuidanceMode::Blender3D => ("B3D", ACCENT_PURPLE, TEXT_PRIMARY),
+                        GuidanceMode::None => ("", 0, 0),
+                    };
+                    controls.pill(
+                        fs,
+                        swash,
+                        buf,
+                        width,
+                        height,
+                        bx,
+                        by,
+                        b_lbl,
+                        b_bg,
+                        color_from_argb(b_ink),
+                    );
+                }
             }
 
             controls.button(
@@ -350,12 +386,12 @@ pub(crate) fn paint_chapter_tab(
                 Action::DeleteShot(idx),
             );
 
-            y += card_h + 7.0;
+            y += card_h + card_gap;
         }
     }
 
-    // Left bottom scroll bar when shot list has multiple shots
-    if spans.len() > 4 {
+    // Left bottom scroll bar whenever shots exceed visible slots
+    if spans.len() > visible_slots {
         let sy = left[3] - 30.0;
         controls.button(
             fs,
@@ -433,14 +469,16 @@ pub(crate) fn paint_chapter_tab(
             Action::OpenFilePicker(vcue_gui_primitives::controls::FilePickerKind::Script),
         );
     } else {
+        let demo_lbl = i18n.t("plan.demo_edit_line");
+        let demo_w = (controls.width(fs, demo_lbl) + 18.0).clamp(176.0, 224.0);
         controls.button(
             fs,
             swash,
             buf,
             width,
             height,
-            [rx + imp_md_w + 6.0, ry, rx + imp_md_w + 176.0, ry + 28.0],
-            i18n.t("plan.demo_edit_line"),
+            [rx + imp_md_w + 6.0, ry, rx + imp_md_w + 6.0 + demo_w, ry + 28.0],
+            demo_lbl,
             SURFACE_ALT,
             color_from_argb(ACCENT_AMBER),
             Action::EditLineTextDemo,

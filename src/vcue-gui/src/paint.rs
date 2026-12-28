@@ -2,6 +2,7 @@
 //! with Language pack pill (`EN` / `한국어`), welcoming Start Screen dispatch, honest load-error
 //! banner, bottom status bar, and Diagnostics drawer dispatch.
 
+use crate::paint_blocking::paint_blocking_tab;
 use crate::paint_chapter::paint_chapter_tab;
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_export::paint_export_tab;
@@ -72,6 +73,9 @@ pub fn render_to_buffer(
             }
             WorkbenchTab::Characters => {
                 paint_sheets_tab(state, controls, fs, swash, buf, width, height, content_rect)
+            }
+            WorkbenchTab::Blocking => {
+                paint_blocking_tab(state, controls, fs, swash, buf, width, height, content_rect)
             }
             WorkbenchTab::Sound => {
                 paint_sound_tab(state, controls, fs, swash, buf, width, height, content_rect)
@@ -233,9 +237,13 @@ fn paint_header(
         color_from_argb(title_color),
     );
 
-    let mut tx = if state.is_demo { 174.0 } else { 126.0 };
-    let tab_w = if width < 1320 { 108.0 } else { 118.0 };
+    let mut tx = if state.is_demo { 166.0 } else { 118.0 };
+    let compact = width < 1340;
     for tab in WorkbenchTab::ALL {
+        let lbl = i18n.t(tab.label_key());
+        let min_w = if compact { 76.0 } else { 86.0 };
+        let max_w = if compact { 104.0 } else { 116.0 };
+        let tab_w = (controls.width(fs, lbl) + 18.0).clamp(min_w, max_w);
         controls.tab_button(
             fs,
             swash,
@@ -243,7 +251,7 @@ fn paint_header(
             width,
             height,
             [tx, 9.0, tx + tab_w, (header_h - 8) as f32],
-            i18n.t(tab.label_key()),
+            lbl,
             state.active_tab == tab && !state.missing_project,
             SURFACE_ALT,
             SURFACE,
@@ -255,21 +263,21 @@ fn paint_header(
             }),
             Action::SelectTab(tab as usize),
         );
-        tx += tab_w + 5.0;
+        tx += tab_w + 4.0;
     }
 
-    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme (fits cleanly at 1280px)
-    let theme_w = 64.0;
-    let diag_w = 82.0;
-    let lang_w = 64.0;
-    let open_w = 62.0;
-    let imp_w = 88.0;
+    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme (fits cleanly at 1280px+)
+    let theme_w = 60.0;
+    let diag_w = 78.0;
+    let lang_w = 58.0;
+    let open_w = 58.0;
+    let imp_w = 84.0;
 
-    let theme_x = (width as f32 - theme_w - 12.0).max(tx + 240.0);
-    let diag_x = theme_x - diag_w - 6.0;
-    let lang_x = diag_x - lang_w - 6.0;
-    let open_x = lang_x - open_w - 6.0;
-    let imp_x = open_x - imp_w - 6.0;
+    let theme_x = (width as f32 - theme_w - 10.0).max(tx + 220.0);
+    let diag_x = theme_x - diag_w - 5.0;
+    let lang_x = diag_x - lang_w - 5.0;
+    let open_x = lang_x - open_w - 5.0;
+    let imp_x = open_x - imp_w - 5.0;
 
     if let Some(_bg_lbl) = state.active_bg_job_label() {
         let cancel_w = 100.0;

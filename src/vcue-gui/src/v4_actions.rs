@@ -250,6 +250,9 @@ impl WorkbenchState {
                 self.active_tab = WorkbenchTab::from_index(idx);
                 if self.active_tab == WorkbenchTab::Characters {
                     self.refresh_selected_sheet_views();
+                } else if self.active_tab == WorkbenchTab::Blocking {
+                    self.refresh_blocking_eval();
+                    self.ensure_blender_probed();
                 } else if self.active_tab == WorkbenchTab::Video {
                     self.candidate_files = scan_candidate_videos(&self.workspace_dir);
                     self.ensure_proxy_frame_sync(self.playhead_frame);
@@ -462,6 +465,9 @@ impl WorkbenchState {
             Action::Quit => return self.action_quit(false),
             Action::ForceQuit => return self.action_quit(true),
             Action::QueueRepair(_) | Action::CancelRepair(_, _) | Action::AcceptCue(_) => {}
+            other => {
+                let _ = self.apply_blocking_action(other);
+            }
         }
         false
     }

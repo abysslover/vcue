@@ -723,9 +723,10 @@ fn full_pre_gpu_3tier_workflow_audio_prefilter_sheets_mock_repair_and_dry_run_qu
     let specs = [
         (WorkbenchTab::Chapter, false, "tab1_chapter.png"),
         (WorkbenchTab::Characters, false, "tab2_sheets.png"),
-        (WorkbenchTab::Sound, false, "tab3_sound.png"),
-        (WorkbenchTab::Video, false, "tab4_video.png"),
-        (WorkbenchTab::Export, false, "tab5_export.png"),
+        (WorkbenchTab::Blocking, false, "tab3_blocking.png"),
+        (WorkbenchTab::Sound, false, "tab4_sound.png"),
+        (WorkbenchTab::Video, false, "tab5_video.png"),
+        (WorkbenchTab::Export, false, "tab6_export.png"),
         (WorkbenchTab::Video, true, "diag_drawer.png"),
     ];
     for (tab, diag, fname) in specs {

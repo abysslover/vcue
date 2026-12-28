@@ -50,23 +50,6 @@ fn paint_dialogue_lines(
     bounds: Rect,
 ) {
     let i18n = &state.i18n;
-    let cnt_s = state.project.lines.len().to_string();
-    let title = i18n.tf("audio.count_title", &[("count", &cnt_s)]);
-    controls.text_styled(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        bounds[0] + 12.0,
-        bounds[1] + 10.0,
-        (bounds[0] + 290.0) as i32,
-        &title,
-        true,
-        98,
-        color_from_argb(TEXT_PRIMARY),
-    );
-
     // Top action toolbar from right to left (generous widths + concise labels, fits cleanly at 1280px+)
     let next_w = 128.0;
     let spk_w = 144.0;
@@ -83,6 +66,23 @@ fn paint_dialogue_lines(
     let wav_x = gen_x - wav_w - 5.0;
     let del_x = wav_x - del_w - 5.0;
     let add_x = del_x - add_w - 5.0;
+
+    let cnt_s = state.project.lines.len().to_string();
+    let title = i18n.tf("audio.count_title", &[("count", &cnt_s)]);
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        bounds[0] + 12.0,
+        bounds[1] + 10.0,
+        (add_x - 8.0).max(bounds[0] + 120.0) as i32,
+        &title,
+        true,
+        96,
+        color_from_argb(TEXT_PRIMARY),
+    );
 
     controls.button(
         fs,
@@ -237,12 +237,16 @@ fn paint_dialogue_lines(
         }
     }
 
-    let list_bottom = if state.project.lines.len() > 3 {
+    let row_h = 78.0;
+    let row_gap = 7.0;
+    let avail_h = (bounds[3] - 32.0 - y).max(row_h);
+    let visible_rows = ((avail_h / (row_h + row_gap)).floor() as usize).max(1);
+    let need_scroll = state.project.lines.len() > visible_rows;
+    let list_bottom = if need_scroll {
         bounds[3] - 32.0
     } else {
         bounds[3] - 8.0
     };
-    let row_h = 74.0;
     let start = state.line_scroll.min(state.project.lines.len().saturating_sub(1));
 
     for (idx, line) in state.project.lines.iter().enumerate().skip(start) {
@@ -263,6 +267,9 @@ fn paint_dialogue_lines(
             if selected { 2 } else { 1 },
             if selected { ACCENT_BLUE } else { BORDER },
         );
+        if selected {
+            rect(buf, width, height, rx0, ry0, 4, rh, ACCENT_BLUE);
+        }
 
         let wave_w = ((row[2] - row[0]) * 0.24).clamp(150.0, 260.0);
         let btn_col_w = 122.0;
@@ -442,10 +449,10 @@ fn paint_dialogue_lines(
         let wave_rect: Rect = [row[2] - wave_w - 8.0, row[1] + 10.0, row[2] - 8.0, row[3] - 10.0];
         paint_real_wav_bars(state, controls, fs, swash, buf, width, height, wave_rect, preview);
 
-        y += row_h + 7.0;
+        y += row_h + row_gap;
     }
 
-    if state.project.lines.len() > 3 {
+    if need_scroll {
         let sy = bounds[3] - 28.0;
         controls.button(
             fs, swash, buf, width, height,

@@ -16,6 +16,7 @@ png = "0.18"
 serde_json = "1"
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 vcue-audio = { path = "../../components/audio" }
+vcue-block = { path = "../../components/block" }
 vcue-check = { path = "../../components/check" }
 vcue-core = { path = "../vcue-core" }
 vcue-gui-primitives = { path = "../../components/gui-primitives" }

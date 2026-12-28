@@ -1,11 +1,11 @@
 //! Unified single-binary `vcue` entrypoint.
-//! - Default (no args, `vcue web`, or `[--root <dir>] [--port <port>] [--lang <code>] [--no-open] [--demo]`):
+//! - Default (no args, `--native`, or `[--root <dir>] [--tab 0..5] [--lang <code>] [--demo] [--diag]`):
+//!   launches the pure-Rust native `winit` + `softbuffer` + `cosmic-text` desktop workbench.
+//! - `--web` or `web` (with optional `[--root <dir>] [--port <port>] [--lang <code>] [--no-open] [--demo]`):
 //!   launches the Local Web Studio server on `127.0.0.1:18195` (auto-fallback if busy), prints
 //!   the studio URL, and opens the default browser via detached `xdg-open` unless `--no-open`
 //!   or `VCUE_NO_OPEN=1` is set.
-//! - `--native [--root <dir>] [--tab 0..4] [--lang <code>] [--demo] [--diag]`:
-//!   launches the legacy native `winit` + `softbuffer` + `cosmic-text` desktop window.
-//! - `--render-frame <path.png> [--tab 0..4] [--width W] [--height H] [--root <dir>] [--demo] [--diag] [--json]`:
+//! - `--render-frame <path.png> [--tab 0..5] [--width W] [--height H] [--root <dir>] [--demo] [--diag] [--json]`:
 //!   renders an offscreen PNG of the native workbench without X11/Wayland and reports live RSS.
 //! - `<subcmd> ...`: delegates directly to `vcue_core::run_cli`.
 
@@ -43,92 +43,96 @@ enum LaunchMode {
     Native(NativeLaunchArgs),
 }
 
-/// Parse studio launch arguments into either default Local Web Studio mode or legacy `--native`
-/// desktop window mode. Returns `None` for `--render-frame` and all CLI subcommands.
+/// Parse studio launch arguments into either default pure-Rust native desktop GUI mode or
+/// opt-in `--web` / `web` Local Web Studio mode. Returns `None` for `--render-frame` and all
+/// CLI subcommands.
 fn parse_launch_mode(args: &[String]) -> Option<LaunchMode> {
-    if args.iter().any(|a| a == "--native") {
+    let want_web =
+        args.first().map(String::as_str) == Some("web") || args.iter().any(|a| a == "--web");
+    if want_web {
         let mut root: Option<PathBuf> = None;
-        let mut tab_idx: usize = 0;
-        let mut demo = false;
-        let mut diag = false;
+        let mut port: u16 = DEFAULT_WEB_PORT;
         let mut lang: Option<String> = None;
-        let mut i = 0usize;
+        let mut no_open = false;
+        let mut demo = false;
+        let mut i = if args.first().map(String::as_str) == Some("web") {
+            1
+        } else {
+            0
+        };
         while i < args.len() {
             match args[i].as_str() {
-                "--native" => i += 1,
-                "--demo" => {
-                    demo = true;
+                "--web" => i += 1,
+                "--no-open" => {
+                    no_open = true;
                     i += 1;
                 }
-                "--diag" => {
-                    diag = true;
+                "--demo" => {
+                    demo = true;
                     i += 1;
                 }
                 "--root" if i + 1 < args.len() => {
                     root = Some(PathBuf::from(&args[i + 1]));
                     i += 2;
                 }
-                "--lang" if i + 1 < args.len() => {
-                    lang = Some(args[i + 1].clone());
+                "--port" if i + 1 < args.len() => {
+                    port = args[i + 1].parse::<u16>().ok()?;
                     i += 2;
                 }
-                "--tab" if i + 1 < args.len() => {
-                    tab_idx = args[i + 1].parse::<usize>().ok()?;
+                "--lang" if i + 1 < args.len() => {
+                    lang = Some(args[i + 1].clone());
                     i += 2;
                 }
                 _ => return None,
             }
         }
-        return Some(LaunchMode::Native(NativeLaunchArgs {
+        return Some(LaunchMode::Web(WebLaunchArgs {
             root,
-            tab_idx,
-            demo,
-            diag,
+            port,
             lang,
+            no_open,
+            demo,
         }));
     }
 
     let mut root: Option<PathBuf> = None;
-    let mut port: u16 = DEFAULT_WEB_PORT;
-    let mut lang: Option<String> = None;
-    let mut no_open = false;
+    let mut tab_idx: usize = 0;
     let mut demo = false;
-    let mut i = if args.first().map(String::as_str) == Some("web") {
-        1
-    } else {
-        0
-    };
+    let mut diag = false;
+    let mut lang: Option<String> = None;
+    let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--no-open" => {
-                no_open = true;
-                i += 1;
-            }
+            "--native" => i += 1,
             "--demo" => {
                 demo = true;
+                i += 1;
+            }
+            "--diag" => {
+                diag = true;
                 i += 1;
             }
             "--root" if i + 1 < args.len() => {
                 root = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--port" if i + 1 < args.len() => {
-                port = args[i + 1].parse::<u16>().ok()?;
-                i += 2;
-            }
             "--lang" if i + 1 < args.len() => {
                 lang = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--tab" if i + 1 < args.len() => {
+                tab_idx = args[i + 1].parse::<usize>().ok()?;
                 i += 2;
             }
             _ => return None,
         }
     }
-    Some(LaunchMode::Web(WebLaunchArgs {
+    Some(LaunchMode::Native(NativeLaunchArgs {
         root,
-        port,
-        lang,
-        no_open,
+        tab_idx,
         demo,
+        diag,
+        lang,
     }))
 }
 
@@ -171,7 +175,7 @@ fn run_web_studio(launch: WebLaunchArgs) -> i32 {
     };
     let url = format!("{}/", handle.url());
     println!("VCUE Web Studio: {url}");
-    println!("Press Ctrl+C to stop. (Use `vcue --native` for the legacy desktop window.)");
+    println!("Press Ctrl+C to stop. (Run `vcue` with no flags for the native desktop window.)");
 
     if should_open_browser(launch.no_open) {
         open_browser_detached(&url);
@@ -343,14 +347,76 @@ mod tests {
     }
 
     #[test]
-    fn default_and_web_launch_args_parse_cleanly() {
+    fn default_and_native_launch_args_parse_cleanly() {
         assert_eq!(
             parse_launch_mode(&sv(&[])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
+                root: None,
+                tab_idx: 0,
+                demo: false,
+                diag: false,
+                lang: None,
+            }))
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "--root", "ws_dir", "--tab", "2", "--lang", "ko", "--demo", "--diag"
+            ])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
+                root: Some(PathBuf::from("ws_dir")),
+                tab_idx: 2,
+                demo: true,
+                diag: true,
+                lang: Some("ko".to_string()),
+            }))
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&["--native"])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
+                root: None,
+                tab_idx: 0,
+                demo: false,
+                diag: false,
+                lang: None,
+            }))
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "--native", "--demo", "--tab", "5", "--diag", "--lang", "en"
+            ])),
+            Some(LaunchMode::Native(NativeLaunchArgs {
+                root: None,
+                tab_idx: 5,
+                demo: true,
+                diag: true,
+                lang: Some("en".to_string()),
+            }))
+        );
+        assert_eq!(parse_launch_mode(&sv(&["--tab", "bad"])), None);
+        assert_eq!(parse_launch_mode(&sv(&["--native", "--tab", "bad"])), None);
+    }
+
+    #[test]
+    fn web_launch_args_parse_flag_and_subcommand() {
+        assert_eq!(
+            parse_launch_mode(&sv(&["--web"])),
             Some(LaunchMode::Web(WebLaunchArgs {
                 root: None,
                 port: DEFAULT_WEB_PORT,
                 lang: None,
                 no_open: false,
+                demo: false,
+            }))
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "--web", "--root", "my_ws", "--port", "19002", "--no-open", "--lang", "en"
+            ])),
+            Some(LaunchMode::Web(WebLaunchArgs {
+                root: Some(PathBuf::from("my_ws")),
+                port: 19002,
+                lang: Some("en".to_string()),
+                no_open: true,
                 demo: false,
             }))
         );
@@ -375,55 +441,13 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse_launch_mode(&sv(&["--root", "my_ws", "--no-open"])),
-            Some(LaunchMode::Web(WebLaunchArgs {
-                root: Some(PathBuf::from("my_ws")),
-                port: DEFAULT_WEB_PORT,
-                lang: None,
-                no_open: true,
-                demo: false,
-            }))
-        );
-        assert_eq!(parse_launch_mode(&sv(&["--port", "not_a_port"])), None);
-    }
-
-    #[test]
-    fn native_launch_args_parse_root_tab_demo_diag_and_lang() {
-        assert_eq!(
-            parse_launch_mode(&sv(&["--native"])),
-            Some(LaunchMode::Native(NativeLaunchArgs {
-                root: None,
-                tab_idx: 0,
-                demo: false,
-                diag: false,
-                lang: None,
-            }))
+            parse_launch_mode(&sv(&["--web", "--port", "not_a_port"])),
+            None
         );
         assert_eq!(
-            parse_launch_mode(&sv(&[
-                "--native", "--demo", "--tab", "4", "--diag", "--lang", "ko"
-            ])),
-            Some(LaunchMode::Native(NativeLaunchArgs {
-                root: None,
-                tab_idx: 4,
-                demo: true,
-                diag: true,
-                lang: Some("ko".to_string()),
-            }))
+            parse_launch_mode(&sv(&["web", "--port", "not_a_port"])),
+            None
         );
-        assert_eq!(
-            parse_launch_mode(&sv(&[
-                "--native", "--root", "ws_dir", "--tab", "3", "--lang", "en"
-            ])),
-            Some(LaunchMode::Native(NativeLaunchArgs {
-                root: Some(PathBuf::from("ws_dir")),
-                tab_idx: 3,
-                demo: false,
-                diag: false,
-                lang: Some("en".to_string()),
-            }))
-        );
-        assert_eq!(parse_launch_mode(&sv(&["--native", "--tab", "bad"])), None);
     }
 
     #[test]

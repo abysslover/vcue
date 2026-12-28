@@ -46,7 +46,7 @@ fn cand(s: &S, needle: &str) -> usize {
 }
 
 fn setup_shot2_repair(s: &mut S) {
-    s.apply_action(A::SelectTab(3));
+    s.apply_action(A::SelectTab(WorkbenchTab::Video as usize));
     s.apply_action(A::SelectShot(1));
     s.apply_action(A::ScrubFrame(36));
     s.apply_action(A::MarkHere);

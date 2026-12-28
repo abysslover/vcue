@@ -7,6 +7,10 @@
 mod bg_poll;
 pub mod bg_worker;
 pub mod paint;
+mod paint_blocking;
+mod paint_blocking_center;
+mod paint_blocking_right;
+mod paint_blocking_stage;
 mod paint_chapter;
 mod paint_chapter_detail;
 mod paint_diag;
@@ -20,6 +24,7 @@ mod paint_welcome;
 pub mod state;
 mod state_types;
 mod v4_actions;
+mod v4_blocking_actions;
 mod v4_demo;
 mod v4_import_ui;
 mod v4_media_actions;
@@ -83,6 +88,11 @@ pub fn render_frame_to_png(
 ) -> Result<RenderReport, String> {
     let w = width.clamp(640, 2560) as usize;
     let h = height.clamp(420, 1600) as usize;
+
+    if state.active_tab == WorkbenchTab::Blocking {
+        state.refresh_blocking_eval();
+        state.ensure_blender_probed();
+    }
 
     let mut controls = Controls::default();
     let mut swash = SwashCache::new();

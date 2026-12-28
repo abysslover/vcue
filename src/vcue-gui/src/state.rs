@@ -4,7 +4,7 @@
 
 use crate::bg_worker::{ActiveBgJob, ProxyPrefetcher};
 pub use crate::state_types::{
-    ClusterJobView, ExportSummary, LineAudioPreview, SeamLoopMode, WorkbenchTab,
+    BlockingUiState, ClusterJobView, ExportSummary, LineAudioPreview, SeamLoopMode, WorkbenchTab,
 };
 use crate::v4_demo::{
     demo_cluster, demo_history, demo_jobs, demo_project, empty_cluster, empty_project,
@@ -114,6 +114,7 @@ pub struct WorkbenchState {
     pub status_line: String,
     pub limits: Limits,
     pub rss_kib: u64,
+    pub blocking_ui: BlockingUiState,
 }
 
 impl Drop for WorkbenchState {
@@ -336,13 +337,16 @@ impl WorkbenchState {
             status_line,
             limits: Limits::default(),
             rss_kib: 0,
+            blocking_ui: BlockingUiState::new(None),
         };
+        state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
         if state.project_loaded {
             state.refresh_change_impact();
             let restored_frame = state.history.playhead_frame;
             state.sync_shot_context(Some(restored_frame));
             state.refresh_selected_sheet_views();
+            state.refresh_blocking_eval();
         }
         state
     }
@@ -458,8 +462,11 @@ impl WorkbenchState {
             status_line,
             limits: Limits::default(),
             rss_kib: 0,
+            blocking_ui: BlockingUiState::new(None),
         };
+        state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.sync_shot_context(Some(restored_frame));
+        state.refresh_blocking_eval();
         state
     }
 
@@ -734,6 +741,7 @@ impl WorkbenchState {
 
         self.ensure_proxy_frame_sync(self.playhead_frame);
         self.refresh_shot_audio_player();
+        self.refresh_blocking_eval();
     }
 
     /// Load bounded thumbnails ONLY for the currently selected character sheet.

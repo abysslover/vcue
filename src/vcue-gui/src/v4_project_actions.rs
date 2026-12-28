@@ -226,6 +226,8 @@ impl WorkbenchState {
         self.shot_scroll = 0;
         self.line_scroll = 0;
         self.candidate_scroll = 0;
+        self.blocking_ui.shot_scroll = 0;
+        self.blocking_ui.blender_probed = false;
         self.dirty = false;
         self.note_non_text_mutation();
 
@@ -729,7 +731,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_next_workflow_step(&mut self) {
-        let next = ((self.active_tab as usize) + 1).min(4);
+        let next = ((self.active_tab as usize) + 1).min(5);
         self.apply_action(vcue_gui_primitives::controls::Action::SelectTab(next));
     }
 

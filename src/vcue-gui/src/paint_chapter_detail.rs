@@ -354,28 +354,37 @@ pub(crate) fn paint_chapter_shot_inspector(
                 let unassign_x = rx + rw - btn_w;
                 let plus_x = unassign_x - nudge_w - 4.0;
                 let minus_x = plus_x - nudge_w - 4.0;
-                let text_clip = (minus_x - 6.0).max(rx + 60.0);
-                controls.text_styled(
+                let text_w = (minus_x - rx - 14.0).max(80.0);
+                let (_, meas_h) = controls.measure_wrapped(fs, &text, false, 82, text_w);
+                let row_h = (meas_h + 10.0).clamp(28.0, 44.0);
+                if ry + row_h > right[3] - 96.0 {
+                    break;
+                }
+                rect(buf, width, height, rx as i32, ry as i32, rw as i32, row_h as i32, 0xFF14_1B26);
+                rect_border(buf, width, height, rx as i32, ry as i32, rw as i32, row_h as i32, 1, BORDER);
+                controls.text_wrapped(
                     fs,
                     swash,
                     buf,
                     width,
                     height,
                     rx + 6.0,
-                    ry + 3.0,
-                    text_clip as i32,
+                    ry + 4.0,
+                    text_w,
+                    ry + row_h - 2.0,
                     &text,
                     false,
                     82,
                     color_from_argb(TEXT_PRIMARY),
                 );
+                let by = ry + ((row_h - 22.0) * 0.5).max(2.0);
                 controls.button(
                     fs,
                     swash,
                     buf,
                     width,
                     height,
-                    [minus_x, ry, minus_x + nudge_w, ry + 23.0],
+                    [minus_x, by, minus_x + nudge_w, by + 22.0],
                     "-6f",
                     SURFACE_ALT,
                     color_from_argb(TEXT_PRIMARY),
@@ -387,7 +396,7 @@ pub(crate) fn paint_chapter_shot_inspector(
                     buf,
                     width,
                     height,
-                    [plus_x, ry, plus_x + nudge_w, ry + 23.0],
+                    [plus_x, by, plus_x + nudge_w, by + 22.0],
                     "+6f",
                     SURFACE_ALT,
                     color_from_argb(TEXT_PRIMARY),
@@ -399,13 +408,13 @@ pub(crate) fn paint_chapter_shot_inspector(
                     buf,
                     width,
                     height,
-                    [unassign_x, ry, rx + rw, ry + 23.0],
+                    [unassign_x, by, rx + rw - 3.0, by + 22.0],
                     i18n.t("audio.unassign"),
                     SURFACE_ALT,
                     color_from_argb(TEXT_PRIMARY),
                     Action::ToggleLineShotAssignment(line_idx),
                 );
-                ry += 27.0;
+                ry += row_h + 4.0;
             }
         }
     }
@@ -537,7 +546,7 @@ pub(crate) fn paint_chapter_shot_inspector(
         if let Some(StaleStatus::NeedsRefresh { reasons }) = impact.shot_statuses.get(&shot.id) {
             if let Some(first) = reasons.first() {
                 let localized_reason = state.localize_impact_reason(first);
-                controls.text_styled(
+                controls.text_wrapped(
                     fs,
                     swash,
                     buf,
@@ -545,7 +554,8 @@ pub(crate) fn paint_chapter_shot_inspector(
                     height,
                     rx,
                     ry + 18.0,
-                    (rx + rw) as i32,
+                    rw,
+                    right[3] - 6.0,
                     &localized_reason,
                     false,
                     78,

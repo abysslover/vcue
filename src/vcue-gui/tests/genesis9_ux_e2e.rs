@@ -350,6 +350,8 @@ fn full_shot_line_character_crud_inline_edit_and_undo_redo() {
 fn folder_navigable_file_and_project_browser() {
     let _g = serial_guard();
     let root = temp_dir("picker_nav");
+    let cfg = temp_dir("picker_nav_cfg");
+    std::env::set_var(CONFIG_DIR_ENV, &cfg);
     let sub_plans = root.join("my_plans");
     let sub_proj = root.join("existing_proj");
     fs::create_dir_all(&sub_plans).expect("create sub_plans");
@@ -412,7 +414,9 @@ fn folder_navigable_file_and_project_browser() {
     assert_eq!(s.project.shots.len(), 1);
     assert_eq!(s.project.chapter.title, "Existing Project");
 
+    std::env::remove_var(CONFIG_DIR_ENV);
     let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&cfg);
 }
 
 #[test]

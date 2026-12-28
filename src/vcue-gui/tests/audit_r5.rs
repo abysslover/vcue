@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vcue_core::v4_sample::create_gen09_sample_project;
-use vcue_gui::{SeamLoopMode, WorkbenchState as S};
+use vcue_gui::{SeamLoopMode, WorkbenchState as S, WorkbenchTab};
 use vcue_gui_primitives::controls::{Action as A, FilePickerKind as K, TextInputTarget as T};
 use vcue_model::{
     sha256_file, ProjectHistoryV4, ProjectV4, QualityTier, SeamReviewProgress, ShotTierStatus,
@@ -56,7 +56,7 @@ fn cand(s: &S, needle: &str) -> usize {
 
 fn setup_shot2(s: &mut S) {
     for a in [
-        A::SelectTab(3),
+        A::SelectTab(WorkbenchTab::Video as usize),
         A::SelectShot(1),
         A::ScrubFrame(36),
         A::MarkHere,
@@ -114,7 +114,7 @@ fn adopt_cand(s: &mut S, needle: &str) -> String {
 }
 
 fn focus_line0(s: &mut S) {
-    s.apply_action(A::SelectTab(2));
+    s.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
     s.apply_action(A::SelectLine(0));
     s.apply_action(A::FocusTextInput(T::ActiveLineText));
 }

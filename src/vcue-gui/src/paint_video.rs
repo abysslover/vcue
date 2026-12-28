@@ -75,16 +75,52 @@ fn paint_preview_and_timeline(
 
     let next_w = 124.0;
     let imp_w = 104.0;
-    let right_limit = bounds[2] - next_w - imp_w - 22.0;
+    let shots = state.ordered_shots();
+    let base_right_limit = bounds[2] - next_w - imp_w - 22.0;
+    let bw = 110.0;
+    let tab_step = bw + 4.0;
+    let fit_without_scroll = (((base_right_limit - lx) / tab_step).floor() as usize).max(1);
+    let need_scroll = shots.len() > fit_without_scroll;
 
     let mut sx = lx;
-    for (idx, shot) in state.ordered_shots().iter().enumerate() {
+    let mut tabs_right_limit = base_right_limit;
+    if need_scroll {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [sx, y, sx + 26.0, y + 26.0],
+            "<",
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ScrollShotList(-1),
+        );
+        sx += 30.0;
+        tabs_right_limit = base_right_limit - 30.0;
+    }
+
+    let max_visible = (((tabs_right_limit - sx) / tab_step).floor() as usize).max(1);
+    let start_idx = if need_scroll {
+        let sc = state.shot_scroll.min(shots.len().saturating_sub(1));
+        if state.selected_shot < sc {
+            state.selected_shot
+        } else if state.selected_shot >= sc + max_visible {
+            state.selected_shot.saturating_sub(max_visible - 1)
+        } else {
+            sc
+        }
+    } else {
+        0
+    };
+
+    for (idx, shot) in shots.iter().enumerate().skip(start_idx) {
         let active = idx == state.selected_shot;
-        let bw = 128.0;
-        if sx + bw > right_limit {
+        if sx + bw > tabs_right_limit {
             break;
         }
-        let short_title = truncate_ellipsis(&shot.title, 14);
+        let short_title = truncate_ellipsis(&format!("#{} {}", idx + 1, shot.title), 13);
         controls.button(
             fs,
             swash,
@@ -97,7 +133,21 @@ fn paint_preview_and_timeline(
             color_from_argb(TEXT_PRIMARY),
             Action::SelectShot(idx),
         );
-        sx += bw + 5.0;
+        sx += tab_step;
+    }
+    if need_scroll {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [tabs_right_limit + 2.0, y, tabs_right_limit + 28.0, y + 26.0],
+            ">",
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ScrollShotList(1),
+        );
     }
     controls.button(
         fs,

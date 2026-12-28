@@ -187,6 +187,7 @@ impl WorkbenchState {
             TextInputTarget::ShotPrompt => "Editing visual prompt (Enter/Esc to finish)",
             TextInputTarget::LineSpeaker => "Editing speaker name (Enter/Esc to finish)",
             TextInputTarget::CharacterName => "Editing character name (Enter/Esc to finish)",
+            TextInputTarget::BlenderBinPath => "Editing Blender binary path (Enter/Esc to save)",
         };
         self.status_line = label.to_string();
     }
@@ -195,6 +196,10 @@ impl WorkbenchState {
         let was = self.focused_text_input.take();
         self.ime_preedit = None;
         self.text_edit_session_gen = None;
+        if was == Some(TextInputTarget::BlenderBinPath) {
+            self.action_save_blender_bin_path();
+            return;
+        }
         if was.is_some() && !self.is_demo && self.project_loaded && self.dirty {
             let _ = self.persist_workspace();
             self.refresh_change_impact();
@@ -282,6 +287,9 @@ impl WorkbenchState {
             TextInputTarget::RepairInstruction => {
                 self.repair_instruction.push_str(&text);
                 self.dirty = true;
+            }
+            TextInputTarget::BlenderBinPath => {
+                self.blocking_ui.blender_bin_input.push_str(&text);
             }
         }
     }
@@ -372,6 +380,9 @@ impl WorkbenchState {
             TextInputTarget::RepairInstruction => {
                 self.repair_instruction.pop();
                 self.dirty = true;
+            }
+            TextInputTarget::BlenderBinPath => {
+                self.blocking_ui.blender_bin_input.pop();
             }
         }
     }

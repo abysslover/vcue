@@ -28,6 +28,9 @@ enum TimelineDrag {
     Scrub,
     DefectStart,
     DefectEnd,
+    StageChar(usize),
+    StageCamera,
+    StageTarget,
 }
 
 struct VcueApp {
@@ -211,6 +214,39 @@ impl ApplicationHandler for VcueApp {
                             }
                         }
                     }
+                    TimelineDrag::StageChar(idx) => {
+                        if let Some((x_cm, z_cm)) =
+                            self.controls.stage_world_cm_at(self.cursor_x, self.cursor_y)
+                        {
+                            self.state
+                                .apply_action(Action::MoveBlockingCharTo(idx, x_cm, z_cm));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                    TimelineDrag::StageCamera => {
+                        if let Some((x_cm, z_cm)) =
+                            self.controls.stage_world_cm_at(self.cursor_x, self.cursor_y)
+                        {
+                            self.state
+                                .apply_action(Action::MoveBlockingCameraTo(x_cm, z_cm));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
+                    TimelineDrag::StageTarget => {
+                        if let Some((x_cm, z_cm)) =
+                            self.controls.stage_world_cm_at(self.cursor_x, self.cursor_y)
+                        {
+                            self.state
+                                .apply_action(Action::MoveBlockingTargetTo(x_cm, z_cm));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -224,6 +260,8 @@ impl ApplicationHandler for VcueApp {
                         Some(Action::ScrollPicker(step * 3))
                     } else if self.state.active_tab == WorkbenchTab::Chapter {
                         Some(Action::ScrollShotList(step))
+                    } else if self.state.active_tab == WorkbenchTab::Blocking {
+                        Some(Action::ScrollBlockingShots(step))
                     } else if self.state.active_tab == WorkbenchTab::Sound {
                         Some(Action::ScrollLineList(step))
                     } else if self.state.active_tab == WorkbenchTab::Video {
@@ -244,7 +282,19 @@ impl ApplicationHandler for VcueApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                let was_stage = matches!(
+                    self.drag_mode,
+                    TimelineDrag::StageChar(_)
+                        | TimelineDrag::StageCamera
+                        | TimelineDrag::StageTarget
+                );
                 self.drag_mode = TimelineDrag::None;
+                if was_stage {
+                    self.state.apply_action(Action::CommitBlockingDrag);
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -256,6 +306,9 @@ impl ApplicationHandler for VcueApp {
                         Action::ScrubFrame(_) => TimelineDrag::Scrub,
                         Action::DragDefectStart(_) => TimelineDrag::DefectStart,
                         Action::DragDefectEnd(_) => TimelineDrag::DefectEnd,
+                        Action::SelectStageHandle(0, idx) => TimelineDrag::StageChar(idx),
+                        Action::SelectStageHandle(1, _) => TimelineDrag::StageCamera,
+                        Action::SelectStageHandle(2, _) => TimelineDrag::StageTarget,
                         _ => TimelineDrag::None,
                     };
                     if !matches!(action, Action::FocusTextInput(_))
@@ -314,6 +367,7 @@ impl ApplicationHandler for VcueApp {
                     Key::Character("3") => Some(Action::SelectTab(2)),
                     Key::Character("4") => Some(Action::SelectTab(3)),
                     Key::Character("5") => Some(Action::SelectTab(4)),
+                    Key::Character("6") => Some(Action::SelectTab(5)),
                     Key::Character("d") | Key::Character("D") => Some(Action::ToggleDiagnostics),
                     Key::Character("m") | Key::Character("M") => Some(Action::MarkHere),
                     Key::Character("z") | Key::Character("Z") | Key::Character("\u{1a}") => {

@@ -3,9 +3,11 @@
 
 use crate::state::ClusterJobView;
 use vcue_model::{
-    sha256_bytes, BgmRegion, Chapter, ComputeClusterConfig, ComputeNode, FileRef, FourViews,
-    GpuRole, GpuSlot, Line, ProjectHistoryV4, ProjectV4, QualityTier, Recipe, Repair, RepairAfter,
-    Sheet, Shot, ShotAnchor, ShotLineRef, Take, TakeOrigin, SCHEMA_CLUSTER, SCHEMA_PROJECT_V4,
+    sha256_bytes, BgmRegion, CameraRig, Chapter, CharacterPlacement, ComputeClusterConfig,
+    ComputeNode, FileRef, FourViews, GpuRole, GpuSlot, GuidanceMode, LightingRig, Line,
+    PosePreset, ProjectHistoryV4, ProjectV4, QualityTier, Recipe, Repair, RepairAfter, Sheet,
+    Shot, ShotAnchor, ShotBlocking, ShotLineRef, SpatialElement, SpatialElementKind, SpatialSet,
+    Take, TakeOrigin, SCHEMA_CLUSTER, SCHEMA_PROJECT_V4,
 };
 
 fn fref(path: &str, sha: &str) -> FileRef {
@@ -33,7 +35,84 @@ pub(crate) fn empty_project() -> ProjectV4 {
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets: Vec::new(),
-        sets: Vec::new(),
+        sets: vec![
+            SpatialSet {
+                id: "set_era1_E_stone_altar".to_string(),
+                name: "Stone Altar & Valley".to_string(),
+                description: "Field-stone altar overlooking post-flood Ararat ridge".to_string(),
+                ground_y: 0.0,
+                elements: vec![
+                    SpatialElement {
+                        id: "stone_altar".to_string(),
+                        name: "Field-Stone Altar".to_string(),
+                        kind: SpatialElementKind::Altar,
+                        position: [0.0, 0.0, -3.5],
+                        size: [2.2, 1.1, 1.4],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Natural stone altar".to_string(),
+                    },
+                    SpatialElement {
+                        id: "valley_ridge".to_string(),
+                        name: "Valley Ridge".to_string(),
+                        kind: SpatialElementKind::Landmark,
+                        position: [0.0, 0.0, -14.0],
+                        size: [16.0, 4.2, 3.5],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Distant horizon landmark".to_string(),
+                    },
+                ],
+            },
+            SpatialSet {
+                id: "set_era1_F_noah_vineyard".to_string(),
+                name: "Noah's Vineyard & Shelter".to_string(),
+                description: "Hillside vineyard with timber shelter and zero-exposure interior".to_string(),
+                ground_y: 0.0,
+                elements: vec![
+                    SpatialElement {
+                        id: "shelter_main".to_string(),
+                        name: "Timber Shelter".to_string(),
+                        kind: SpatialElementKind::Shelter,
+                        position: [0.0, 0.0, -4.2],
+                        size: [5.0, 3.0, 4.0],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Exterior timber shelter".to_string(),
+                    },
+                    SpatialElement {
+                        id: "shelter_doorway".to_string(),
+                        name: "Shelter Doorway".to_string(),
+                        kind: SpatialElementKind::Doorway,
+                        position: [0.0, 0.0, -2.2],
+                        size: [1.6, 2.2, 0.3],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Wide doorway opening".to_string(),
+                    },
+                    SpatialElement {
+                        id: "shelter_interior_hidden".to_string(),
+                        name: "Hidden Interior Volume".to_string(),
+                        kind: SpatialElementKind::OcclusionVolume,
+                        position: [0.0, 0.0, -5.0],
+                        size: [3.0, 1.6, 1.8],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: true,
+                        notes: "Zero-exposure interior volume".to_string(),
+                    },
+                    SpatialElement {
+                        id: "vineyard_prop".to_string(),
+                        name: "Vineyard Trellis".to_string(),
+                        kind: SpatialElementKind::Prop,
+                        position: [-3.2, 0.0, -1.5],
+                        size: [2.2, 1.4, 0.8],
+                        yaw_deg: 15.0,
+                        is_hidden_volume: false,
+                        notes: "Grapevines and vessels".to_string(),
+                    },
+                ],
+            },
+        ],
     }
 }
 
@@ -240,7 +319,20 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 sheet_ids: vec!["sheet_noah_elder".to_string()],
                 selected_take_id: Some("t1_base".to_string()),
                 approved_take_id: Some("t1_base".to_string()),
-                blocking: None,
+                blocking: Some(ShotBlocking {
+                    mode: GuidanceMode::Stage3D,
+                    set_id: Some("set_era1_E_stone_altar".to_string()),
+                    characters: vec![CharacterPlacement {
+                        character_id: "sheet_noah_elder".to_string(),
+                        label: "노아".to_string(),
+                        start_pos: [0.0, 0.0, 0.2],
+                        end_pos: [0.0, 0.0, -0.4],
+                        start_pose: PosePreset::Standing,
+                        end_pose: PosePreset::Standing,
+                        ..CharacterPlacement::default()
+                    }],
+                    ..ShotBlocking::default()
+                }),
             },
             Shot {
                 id: "s2".to_string(),
@@ -255,7 +347,35 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 sheet_ids: vec!["sheet_noah_elder".to_string()],
                 selected_take_id: Some("t2_base".to_string()),
                 approved_take_id: None,
-                blocking: None,
+                blocking: Some(ShotBlocking {
+                    mode: GuidanceMode::Stage3D,
+                    set_id: Some("set_era1_E_stone_altar".to_string()),
+                    characters: vec![CharacterPlacement {
+                        character_id: "sheet_noah_elder".to_string(),
+                        label: "노아".to_string(),
+                        start_pos: [0.0, 0.0, 0.0],
+                        start_yaw_deg: 165.0,
+                        start_pose: PosePreset::LookingUp,
+                        end_pos: [0.0, 0.0, 0.0],
+                        end_yaw_deg: 165.0,
+                        end_pose: PosePreset::LookingUp,
+                        ..CharacterPlacement::default()
+                    }],
+                    camera: CameraRig {
+                        start_pos: [0.0, 1.6, 5.0],
+                        start_look_at: [0.0, 3.0, -5.0],
+                        end_pos: [0.0, 1.6, 5.0],
+                        end_look_at: [0.0, 3.0, -5.0],
+                        focal_mm: 16.0,
+                    },
+                    lighting: LightingRig {
+                        sun_azimuth_deg: 180.0,
+                        sun_elevation_deg: 12.0,
+                        mood: "post-rain rainbow breaking through storm clouds".to_string(),
+                        rainbow_arc: true,
+                    },
+                    ..ShotBlocking::default()
+                }),
             },
             Shot {
                 id: "s3".to_string(),
@@ -267,7 +387,22 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 sheet_ids: vec!["sheet_shem_adult".to_string()],
                 selected_take_id: Some("t3_base".to_string()),
                 approved_take_id: Some("t3_base".to_string()),
-                blocking: None,
+                blocking: Some(ShotBlocking {
+                    mode: GuidanceMode::Blender3D,
+                    set_id: Some("set_era1_F_noah_vineyard".to_string()),
+                    characters: vec![CharacterPlacement {
+                        character_id: "sheet_shem_adult".to_string(),
+                        label: "셈".to_string(),
+                        start_pos: [0.0, 0.0, 0.8],
+                        start_yaw_deg: 0.0,
+                        start_pose: PosePreset::WalkingBackwardCloak,
+                        end_pos: [0.0, 0.0, -0.8],
+                        end_yaw_deg: 0.0,
+                        end_pose: PosePreset::WalkingBackwardCloak,
+                        ..CharacterPlacement::default()
+                    }],
+                    ..ShotBlocking::default()
+                }),
             },
             Shot {
                 id: "s4".to_string(),
@@ -285,7 +420,11 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 ],
                 selected_take_id: Some("t4_base".to_string()),
                 approved_take_id: Some("t4_base".to_string()),
-                blocking: None,
+                blocking: Some(ShotBlocking {
+                    mode: GuidanceMode::Animatic2D,
+                    set_id: Some("set_era1_E_stone_altar".to_string()),
+                    ..ShotBlocking::default()
+                }),
             },
         ],
         takes: vec![
@@ -451,7 +590,84 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 locked: false,
             },
         ],
-        sets: Vec::new(),
+        sets: vec![
+            SpatialSet {
+                id: "set_era1_E_stone_altar".to_string(),
+                name: "Stone Altar & Valley".to_string(),
+                description: "Field-stone altar overlooking post-flood Ararat ridge".to_string(),
+                ground_y: 0.0,
+                elements: vec![
+                    SpatialElement {
+                        id: "stone_altar".to_string(),
+                        name: "Field-Stone Altar".to_string(),
+                        kind: SpatialElementKind::Altar,
+                        position: [0.0, 0.0, -3.5],
+                        size: [2.2, 1.1, 1.4],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Natural stone altar".to_string(),
+                    },
+                    SpatialElement {
+                        id: "valley_ridge".to_string(),
+                        name: "Valley Ridge".to_string(),
+                        kind: SpatialElementKind::Landmark,
+                        position: [0.0, 0.0, -14.0],
+                        size: [16.0, 4.2, 3.5],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Distant horizon landmark".to_string(),
+                    },
+                ],
+            },
+            SpatialSet {
+                id: "set_era1_F_noah_vineyard".to_string(),
+                name: "Noah's Vineyard & Shelter".to_string(),
+                description: "Hillside vineyard with timber shelter and zero-exposure interior".to_string(),
+                ground_y: 0.0,
+                elements: vec![
+                    SpatialElement {
+                        id: "shelter_main".to_string(),
+                        name: "Timber Shelter".to_string(),
+                        kind: SpatialElementKind::Shelter,
+                        position: [0.0, 0.0, -4.2],
+                        size: [5.0, 3.0, 4.0],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Exterior timber shelter".to_string(),
+                    },
+                    SpatialElement {
+                        id: "shelter_doorway".to_string(),
+                        name: "Shelter Doorway".to_string(),
+                        kind: SpatialElementKind::Doorway,
+                        position: [0.0, 0.0, -2.2],
+                        size: [1.6, 2.2, 0.3],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: false,
+                        notes: "Wide doorway opening".to_string(),
+                    },
+                    SpatialElement {
+                        id: "shelter_interior_hidden".to_string(),
+                        name: "Hidden Interior Volume".to_string(),
+                        kind: SpatialElementKind::OcclusionVolume,
+                        position: [0.0, 0.0, -5.0],
+                        size: [3.0, 1.6, 1.8],
+                        yaw_deg: 0.0,
+                        is_hidden_volume: true,
+                        notes: "Zero-exposure interior volume".to_string(),
+                    },
+                    SpatialElement {
+                        id: "vineyard_prop".to_string(),
+                        name: "Vineyard Trellis".to_string(),
+                        kind: SpatialElementKind::Prop,
+                        position: [-3.2, 0.0, -1.5],
+                        size: [2.2, 1.4, 0.8],
+                        yaw_deg: 15.0,
+                        is_hidden_volume: false,
+                        notes: "Grapevines and vessels".to_string(),
+                    },
+                ],
+            },
+        ],
     }
 }
 

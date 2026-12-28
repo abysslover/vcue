@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_core::v4_sample::create_gen09_sample_project;
 use vcue_core::{export_v4_chapter, validate_chapter_line_timings};
-use vcue_gui::WorkbenchState as S;
+use vcue_gui::{WorkbenchState as S, WorkbenchTab};
 use vcue_gui_primitives::controls::{Action as A, FilePickerKind as K, TextInputTarget as T};
 use vcue_model::{sha256_file, ProjectV4, ShotLineRef, ShotTierStatus, PROJECT_V4_FILENAME};
 
@@ -68,7 +68,7 @@ fn pick_name(s: &mut S, kind: K, needle: &str) {
 }
 
 fn focus_line0(s: &mut S) {
-    s.apply_action(A::SelectTab(2));
+    s.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
     s.apply_action(A::SelectLine(0));
     s.apply_action(A::FocusTextInput(T::ActiveLineText));
 }
@@ -128,7 +128,7 @@ fn c1_multiline_assign_auto_offset_and_overlap_or_overflow_blocked_in_final() {
 
     // Attach real WAVs to all 3 lines -> total duration overflows shot0
     for (i, name) in ["v1.wav", "v2.wav", "v3.wav"].iter().enumerate() {
-        s.apply_action(A::SelectTab(2));
+        s.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
         s.apply_action(A::SelectLine(i));
         pick_name(&mut s, K::VoiceWav, name);
     }
@@ -177,7 +177,7 @@ fn c2_external_same_name_voice_preserves_original_wav() {
     assert_ne!(orig_sha, ext_sha);
 
     let mut s = open_ws(&d);
-    s.apply_action(A::SelectTab(2));
+    s.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
     s.apply_action(A::SelectLine(0));
     pick_matching(&mut s, K::VoiceWav, |p| p == ext_wav);
 
@@ -324,7 +324,7 @@ fn c9_external_same_name_video_twice_preserves_first_and_undo_exports_cleanly() 
     // 1st external import of ../clip.mp4 (bytes of shot1_base.mp4)
     fs::copy(d.join("media/shot1_base.mp4"), &ext_clip).expect("copy first clip");
     let mut s = open_ws(&d);
-    s.apply_action(A::SelectTab(3));
+    s.apply_action(A::SelectTab(WorkbenchTab::Video as usize));
     s.apply_action(A::SelectShot(1));
     pick_matching(&mut s, K::VideoMp4, |p| p == ext_clip);
     let t1 = sel(&s);

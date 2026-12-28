@@ -21,6 +21,8 @@ pub enum FilePickerKind {
     PlanMarkdown,
     ProjectFolder,
     EpisodeFolder,
+    BlockingKeyframe,
+    BlockingClipMp4,
 }
 
 /// Editable text field target for native IME / text input.
@@ -32,6 +34,7 @@ pub enum TextInputTarget {
     ShotPrompt,
     LineSpeaker,
     CharacterName,
+    BlenderBinPath,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +134,30 @@ pub enum Action {
     ConfirmPickerFolder,
     NextWorkflowStep,
     OpenDemoMode,
+    SetBlockingMode(u8),
+    AssignBlockingSet(Option<String>),
+    SetBlockingEditEnd(bool),
+    SelectBlockingChar(usize),
+    SelectStageHandle(u8, usize),
+    MoveBlockingCharTo(usize, i32, i32),
+    MoveBlockingCameraTo(i32, i32),
+    MoveBlockingTargetTo(i32, i32),
+    MoveSelectedBlockingEntityTo(i32, i32),
+    CommitBlockingDrag,
+    NudgeBlockingCharYaw(usize, i32),
+    CycleBlockingCharPose(usize),
+    AddBlockingChar,
+    RemoveBlockingChar(usize),
+    NudgeBlockingFocal(i32),
+    ToggleBlockingRainbow,
+    ToggleBlockingPanZoom,
+    RemoveBlockingKeyframe(usize),
+    RenderBlockingAnimatic2D,
+    ScrollBlockingShots(i32),
+    SaveBlenderBinPath,
+    RenderBlenderPasses,
+    OpenInBlender,
+    ReimportBlenderPasses,
     Quit,
     ForceQuit,
 }
@@ -150,10 +177,21 @@ pub struct ScrubZone {
     pub total_frames: u32,
 }
 
+/// Interactive top-down 3D stage canvas region mapping pointer `(x, y)` to world `(x_m, z_m)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageZone {
+    pub rect: Rect,
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_z: f32,
+    pub max_z: f32,
+}
+
 #[derive(Default)]
 pub struct Controls {
     pub hits: Vec<Hit>,
     pub scrub_zones: Vec<ScrubZone>,
+    pub stage_zones: Vec<StageZone>,
     labels: HashMap<(String, bool, u16), (Buffer, f32)>,
     wrapped: HashMap<(String, bool, u16, u16), (Buffer, usize, f32)>,
     pub scale: f32,
@@ -166,6 +204,7 @@ impl Controls {
     pub fn begin(&mut self, scale: f32, font_px: f32) {
         self.hits.clear();
         self.scrub_zones.clear();
+        self.stage_zones.clear();
         let fp = if font_px <= 0.0 { FONT_PX } else { font_px };
         let sc = if scale <= 0.0 { 1.0 } else { scale };
         let metrics_changed =
@@ -496,7 +535,30 @@ impl Controls {
         Some((frac * max_frame as f32).round() as u32)
     }
 
-    /// Resolve click at `(x, y)`; explicit controls drawn last (topmost) win, then scrub zones.
+    /// Register an interactive top-down 3D stage canvas mapping `(px, py)` -> world `(x_m, z_m)`.
+    pub fn stage_zone(&mut self, rect: Rect, min_x: f32, max_x: f32, min_z: f32, max_z: f32) {
+        self.stage_zones.push(StageZone {
+            rect,
+            min_x,
+            max_x,
+            min_z,
+            max_z,
+        });
+    }
+
+    /// Map pointer `(x, y)` to clamped world `(x_cm, z_cm)` using the topmost stage zone.
+    pub fn stage_world_cm_at(&self, x: f32, y: f32) -> Option<(i32, i32)> {
+        let z = self.stage_zones.last()?;
+        let w = (z.rect[2] - z.rect[0]).max(1.0);
+        let h = (z.rect[3] - z.rect[1]).max(1.0);
+        let fx = ((x - z.rect[0]) / w).clamp(0.0, 1.0);
+        let fz = ((y - z.rect[1]) / h).clamp(0.0, 1.0);
+        let wx = z.min_x + fx * (z.max_x - z.min_x);
+        let wz = z.min_z + fz * (z.max_z - z.min_z);
+        Some(((wx * 100.0).round() as i32, (wz * 100.0).round() as i32))
+    }
+
+    /// Resolve click at `(x, y)`; explicit controls drawn last (topmost) win, then scrub/stage zones.
     pub fn hit_at(&self, x: f32, y: f32) -> Option<Action> {
         if let Some(hit) = self
             .hits
@@ -506,7 +568,8 @@ impl Controls {
         {
             return Some(hit.action.clone());
         }
-        self.scrub_zones
+        if let Some(act) = self
+            .scrub_zones
             .iter()
             .rev()
             .find(|z| x >= z.rect[0] && x < z.rect[2] && y >= z.rect[1] && y < z.rect[3])
@@ -516,6 +579,25 @@ impl Controls {
                 let max_frame = z.total_frames.saturating_sub(1);
                 let frame = (frac * max_frame as f32).round() as u32;
                 Action::ScrubFrame(frame)
+            })
+        {
+            return Some(act);
+        }
+        self.stage_zones
+            .iter()
+            .rev()
+            .find(|z| x >= z.rect[0] && x < z.rect[2] && y >= z.rect[1] && y < z.rect[3])
+            .map(|z| {
+                let w = (z.rect[2] - z.rect[0]).max(1.0);
+                let h = (z.rect[3] - z.rect[1]).max(1.0);
+                let fx = ((x - z.rect[0]) / w).clamp(0.0, 1.0);
+                let fz = ((y - z.rect[1]) / h).clamp(0.0, 1.0);
+                let wx = z.min_x + fx * (z.max_x - z.min_x);
+                let wz = z.min_z + fz * (z.max_z - z.min_z);
+                Action::MoveSelectedBlockingEntityTo(
+                    (wx * 100.0).round() as i32,
+                    (wz * 100.0).round() as i32,
+                )
             })
     }
 }

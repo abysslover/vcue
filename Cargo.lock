@@ -1758,6 +1758,7 @@ dependencies = [
  "serde_json",
  "softbuffer",
  "vcue-audio",
+ "vcue-block",
  "vcue-check",
  "vcue-core",
  "vcue-gui-primitives",

@@ -58,7 +58,7 @@ fn cand(s: &S, needle: &str) -> usize {
 
 fn setup_shot2_repair(s: &mut S) {
     for a in [
-        A::SelectTab(3),
+        A::SelectTab(WorkbenchTab::Video as usize),
         A::SelectShot(1),
         A::ScrubFrame(36),
         A::MarkHere,
@@ -119,7 +119,7 @@ fn p1_no_lost_edit_during_bg_splice() {
     assert_eq!(s.project.shots[0].quality_tier, QualityTier::Draft);
 
     // 3) Edit line 0 text via IME actions
-    s.apply_action(A::SelectTab(2));
+    s.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
     s.apply_action(A::SelectLine(0));
     let orig_text = s.project.lines[0].text.clone();
     s.apply_action(A::FocusTextInput(TextInputTarget::ActiveLineText));
@@ -461,7 +461,7 @@ fn p8_export_blocks_missing_voice_text_change_and_swapped_video_sha() {
     // 2. Text change with old audio triggers NeedsRefresh & stale_line_count >= 1
     let d2 = temp_ws("p8_text");
     let mut s2 = open_ws(&d2);
-    s2.apply_action(A::SelectTab(2));
+    s2.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
     s2.apply_action(A::SelectLine(0));
     s2.apply_action(A::FocusTextInput(TextInputTarget::ActiveLineText));
     s2.apply_action(A::CommitText(" 완전히 다른 대사".into()));
@@ -569,7 +569,7 @@ fn q5_text_edit_undo_and_redo_preserve_prior_approval() {
     assert!(approved_before.is_some());
 
     let orig_text = s.project.lines[0].text.clone();
-    s.apply_action(A::SelectTab(2));
+    s.apply_action(A::SelectTab(WorkbenchTab::Sound as usize));
     s.apply_action(A::SelectLine(0));
     s.apply_action(A::FocusTextInput(TextInputTarget::ActiveLineText));
     s.apply_action(A::CommitText(" 추가".into()));
@@ -597,7 +597,7 @@ fn q6_anchor_requires_pick_and_extracts_from_base_take() {
     let _g = serial_guard();
     let d = temp_ws("q6");
     let mut s = open_ws(&d);
-    s.apply_action(A::SelectTab(3));
+    s.apply_action(A::SelectTab(WorkbenchTab::Video as usize));
     s.apply_action(A::SelectShot(1));
     s.apply_action(A::ScrubFrame(36));
     s.apply_action(A::MarkHere);

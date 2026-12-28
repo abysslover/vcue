@@ -2,20 +2,24 @@
 //! to keep every Rust source file well under the 800-line limit).
 
 use std::path::PathBuf;
+use vcue_block::SpatialEvalReport;
+use vcue_core::BlenderDiscoveryInfo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkbenchTab {
     Chapter = 0,
     Characters = 1,
-    Sound = 2,
-    Video = 3,
-    Export = 4,
+    Blocking = 2,
+    Sound = 3,
+    Video = 4,
+    Export = 5,
 }
 
 impl WorkbenchTab {
-    pub const ALL: [WorkbenchTab; 5] = [
+    pub const ALL: [WorkbenchTab; 6] = [
         WorkbenchTab::Chapter,
         WorkbenchTab::Characters,
+        WorkbenchTab::Blocking,
         WorkbenchTab::Sound,
         WorkbenchTab::Video,
         WorkbenchTab::Export,
@@ -25,8 +29,9 @@ impl WorkbenchTab {
         match idx {
             0 => Self::Chapter,
             1 => Self::Characters,
-            2 => Self::Sound,
-            3 => Self::Video,
+            2 => Self::Blocking,
+            3 => Self::Sound,
+            4 => Self::Video,
             _ => Self::Export,
         }
     }
@@ -35,9 +40,10 @@ impl WorkbenchTab {
         match self {
             Self::Chapter => "1. Plan",
             Self::Characters => "2. Characters",
-            Self::Sound => "3. Audio",
-            Self::Video => "4. Video",
-            Self::Export => "5. Export",
+            Self::Blocking => "3. Blocking",
+            Self::Sound => "4. Audio",
+            Self::Video => "5. Video",
+            Self::Export => "6. Export",
         }
     }
 
@@ -45,9 +51,59 @@ impl WorkbenchTab {
         match self {
             Self::Chapter => "header.tab.plan",
             Self::Characters => "header.tab.characters",
-            Self::Sound => "header.tab.audio",
-            Self::Video => "header.tab.video",
-            Self::Export => "header.tab.export",
+            Self::Blocking => "header.tab.blocking",
+            Self::Sound => "header.tab.web_audio",
+            Self::Video => "header.tab.web_video",
+            Self::Export => "header.tab.web_export",
+        }
+    }
+}
+
+/// UI state and cached spatial evaluation for Tab 3 (`3. Blocking`).
+#[derive(Clone, Debug)]
+pub struct BlockingUiState {
+    pub edit_end: bool,
+    pub selected_char: usize,
+    /// `0` = character(`selected_char`), `1` = camera, `2` = camera look-at target.
+    pub selected_handle_kind: u8,
+    pub dragging: bool,
+    pub drag_undo_pushed: bool,
+    pub shot_scroll: usize,
+    pub blender_bin_input: String,
+    pub blender_probed: bool,
+    pub blender_info: BlenderDiscoveryInfo,
+    pub eval_cache: SpatialEvalReport,
+    pub all_evals: Vec<SpatialEvalReport>,
+}
+
+impl BlockingUiState {
+    pub fn new(configured_blender: Option<&str>) -> Self {
+        let cfg = configured_blender
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        Self {
+            edit_end: false,
+            selected_char: 0,
+            selected_handle_kind: 0,
+            dragging: false,
+            drag_undo_pushed: false,
+            shot_scroll: 0,
+            blender_bin_input: cfg.clone().unwrap_or_default(),
+            blender_probed: false,
+            blender_info: BlenderDiscoveryInfo {
+                found: false,
+                path: None,
+                version: None,
+                configured: cfg,
+            },
+            eval_cache: SpatialEvalReport {
+                all_passed: true,
+                checks: Vec::new(),
+                routed_views: Vec::new(),
+                prompt_spatial_hint: String::new(),
+            },
+            all_evals: Vec::new(),
         }
     }
 }

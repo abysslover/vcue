@@ -42,6 +42,8 @@ impl FilePickerState {
             FilePickerKind::VideoMp4 => "picker.title.video",
             FilePickerKind::CandidateMp4 => "picker.title.candidate",
             FilePickerKind::KeyframePng => "picker.title.keyframe",
+            FilePickerKind::BlockingKeyframe => "picker.title.blocking_kf",
+            FilePickerKind::BlockingClipMp4 => "picker.title.blocking_clip",
         }
     }
 
@@ -58,8 +60,11 @@ fn extensions_for(kind: FilePickerKind) -> &'static [&'static str] {
         FilePickerKind::Script => &["txt", "md"],
         FilePickerKind::PlanMarkdown => &["md"],
         FilePickerKind::VoiceWav => &["wav"],
-        FilePickerKind::VideoMp4 | FilePickerKind::CandidateMp4 => &["mp4"],
+        FilePickerKind::VideoMp4
+        | FilePickerKind::CandidateMp4
+        | FilePickerKind::BlockingClipMp4 => &["mp4"],
         FilePickerKind::KeyframePng => &["png"],
+        FilePickerKind::BlockingKeyframe => &["png", "jpg", "jpeg"],
         FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => &[],
     }
 }
@@ -128,6 +133,12 @@ pub(crate) fn scan_picker_files(workspace_dir: &Path, kind: FilePickerKind) -> V
         FilePickerKind::CandidateMp4 => &["media/candidates", "candidates", "inbox", "media"],
         FilePickerKind::KeyframePng => {
             &["keyframes", "keyframes/mock", "media/candidates", "media/keyframes", "inbox"]
+        }
+        FilePickerKind::BlockingKeyframe => {
+            &["blocking/keyframes", "keyframes", "media/keyframes", "inbox", ""]
+        }
+        FilePickerKind::BlockingClipMp4 => {
+            &["blocking/animatic", "media", "inbox", ""]
         }
         FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => &[],
     };
@@ -299,22 +310,38 @@ fn remembered_dir_if_exists(opt: Option<&str>) -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
+fn remembered_plan_dir(last_dir: Option<&str>, last_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(d) = remembered_dir_if_exists(last_dir) {
+        return Some(d);
+    }
+    let raw = last_path?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parent = Path::new(raw).parent()?;
+    parent.is_dir().then(|| parent.to_path_buf())
+}
+
 impl WorkbenchState {
     pub(crate) fn action_open_file_picker(&mut self, kind: FilePickerKind) {
         let remembered = match kind {
-            FilePickerKind::PlanMarkdown => {
-                remembered_dir_if_exists(self.prefs.last_plan_dir.as_deref())
-            }
-            FilePickerKind::Script if self.missing_project => {
-                remembered_dir_if_exists(self.prefs.last_plan_dir.as_deref())
-            }
+            FilePickerKind::PlanMarkdown => remembered_plan_dir(
+                self.prefs.last_plan_dir.as_deref(),
+                self.prefs.last_plan_path.as_deref(),
+            ),
+            FilePickerKind::Script if self.missing_project => remembered_plan_dir(
+                self.prefs.last_plan_dir.as_deref(),
+                self.prefs.last_plan_path.as_deref(),
+            ),
             FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => {
                 remembered_dir_if_exists(self.prefs.last_project_dir.as_deref())
             }
             FilePickerKind::VoiceWav
             | FilePickerKind::VideoMp4
             | FilePickerKind::CandidateMp4
-            | FilePickerKind::KeyframePng => {
+            | FilePickerKind::KeyframePng
+            | FilePickerKind::BlockingKeyframe
+            | FilePickerKind::BlockingClipMp4 => {
                 remembered_dir_if_exists(self.prefs.last_media_dir.as_deref())
             }
             FilePickerKind::Script => None,
@@ -420,7 +447,20 @@ impl WorkbenchState {
         };
         let kind = fp.kind;
         let start_dir = fp.current_dir.to_string_lossy().into_owned();
-        let zenity_flag = if start_dir.ends_with('/') {
+        let zenity_flag = if kind == FilePickerKind::PlanMarkdown {
+            if let Some(lp) = self
+                .prefs
+                .last_plan_path
+                .as_deref()
+                .filter(|p| Path::new(p).is_file())
+            {
+                format!("--filename={lp}")
+            } else if start_dir.ends_with('/') {
+                format!("--filename={start_dir}")
+            } else {
+                format!("--filename={start_dir}/")
+            }
+        } else if start_dir.ends_with('/') {
             format!("--filename={start_dir}")
         } else {
             format!("--filename={start_dir}/")
@@ -435,8 +475,11 @@ impl WorkbenchState {
                 FilePickerKind::Script => "*.txt *.md",
                 FilePickerKind::PlanMarkdown => "*.md",
                 FilePickerKind::VoiceWav => "*.wav",
-                FilePickerKind::VideoMp4 | FilePickerKind::CandidateMp4 => "*.mp4",
+                FilePickerKind::VideoMp4
+                | FilePickerKind::CandidateMp4
+                | FilePickerKind::BlockingClipMp4 => "*.mp4",
                 FilePickerKind::KeyframePng => "*.png",
+                FilePickerKind::BlockingKeyframe => "*.png *.jpg *.jpeg",
                 FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => "*",
             };
             Command::new("zenity")
@@ -487,6 +530,8 @@ impl WorkbenchState {
             FilePickerKind::VideoMp4 => self.import_video_mp4_file(src),
             FilePickerKind::CandidateMp4 => self.import_candidate_mp4_file(src),
             FilePickerKind::KeyframePng => self.import_keyframe_png_file(src),
+            FilePickerKind::BlockingKeyframe => self.import_blocking_keyframe_file(src),
+            FilePickerKind::BlockingClipMp4 => self.import_blocking_clip_file(src),
             FilePickerKind::PlanMarkdown => self.import_markdown_plan_file(src),
             FilePickerKind::ProjectFolder => self.reload_workspace_dir(src),
             FilePickerKind::EpisodeFolder => self.import_episode_folder(src),

@@ -119,6 +119,18 @@ pub(crate) fn paint_sheets_tab(
                 if selected { 2 } else { 1 },
                 if selected { ACCENT_BLUE } else { BORDER },
             );
+            if selected {
+                rect(
+                    buf,
+                    width,
+                    height,
+                    card[0] as i32,
+                    card[1] as i32,
+                    4,
+                    card_h as i32,
+                    ACCENT_BLUE,
+                );
+            }
 
             controls.text_styled(
                 fs,
@@ -171,7 +183,7 @@ pub(crate) fn paint_sheets_tab(
         }
     }
 
-    // Right panel always shows Next: Audio -> even if no sheets exist
+    // Right panel always shows Next: Blocking -> even if no sheets exist
     let rx = right[0] + 14.0;
     let rw = (right[2] - right[0] - 28.0).max(160.0);
     controls.button(
@@ -181,7 +193,7 @@ pub(crate) fn paint_sheets_tab(
         width,
         height,
         [rx, right[3] - 42.0, rx + rw, right[3] - 12.0],
-        i18n.t("stepper.next_audio"),
+        i18n.t("stepper.next_blocking"),
         STATUS_PASS,
         color_from_argb(0xFF0A_0D12),
         Action::NextWorkflowStep,
@@ -270,7 +282,7 @@ pub(crate) fn paint_sheets_tab(
     }
 
     let canvas_top = cy + 34.0;
-    let forbid_h = 104.0;
+    let forbid_h = 116.0;
     let canvas_bottom = (center[3] - forbid_h - 14.0).max(canvas_top + 120.0);
     let ch = (canvas_bottom - canvas_top).max(100.0);
     let cell_w = (cw - 10.0) * 0.5;
@@ -365,8 +377,8 @@ pub(crate) fn paint_sheets_tab(
         controls.target(cell, Action::SelectViewAngle(idx));
     }
 
-    // Appearance / Wardrobe notes + Forbidden elements
-    let fy = canvas_bottom + 10.0;
+    // Appearance / Wardrobe notes + Forbidden elements (measured wrapping, zero overlap)
+    let mut fy = canvas_bottom + 10.0;
     controls.text_styled(
         fs,
         swash,
@@ -381,25 +393,29 @@ pub(crate) fn paint_sheets_tab(
         86,
         color_from_argb(TEXT_PRIMARY),
     );
+    fy += 18.0;
     let notes_line = if sheet.outfit.is_empty() {
         "-".to_string()
     } else {
         sheet.outfit.clone()
     };
-    controls.text_styled(
+    let notes_max_y = (center[3] - 48.0).max(fy + 18.0);
+    let notes_h = controls.text_wrapped(
         fs,
         swash,
         buf,
         width,
         height,
         cx0,
-        fy + 20.0,
-        (center[2] - 12.0) as i32,
+        fy,
+        cw,
+        notes_max_y,
         &notes_line,
         false,
         84,
         color_from_argb(TEXT_MUTED),
     );
+    fy += notes_h.min(notes_max_y - fy) + 6.0;
     controls.text_styled(
         fs,
         swash,
@@ -407,13 +423,14 @@ pub(crate) fn paint_sheets_tab(
         width,
         height,
         cx0,
-        fy + 44.0,
+        fy,
         (center[2] - 12.0) as i32,
         i18n.t("characters.forbid_title"),
         true,
         86,
         color_from_argb(STATUS_FAIL),
     );
+    fy += 18.0;
     let forbid_text = if sheet.forbid.is_empty() {
         i18n.t("characters.forbid_empty").to_string()
     } else {
@@ -426,7 +443,7 @@ pub(crate) fn paint_sheets_tab(
         width,
         height,
         cx0,
-        fy + 64.0,
+        fy,
         cw,
         center[3] - 8.0,
         &forbid_text,
