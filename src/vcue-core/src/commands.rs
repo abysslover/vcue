@@ -747,7 +747,16 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
                     } else {
                         json!(v)
                     };
-                    kv.insert(key, parsed);
+                    match kv.get_mut(&key) {
+                        Some(Value::Array(arr)) => arr.push(parsed),
+                        Some(prev) => {
+                            let old = prev.take();
+                            *prev = Value::Array(vec![old, parsed]);
+                        }
+                        None => {
+                            kv.insert(key, parsed);
+                        }
+                    }
                     i += 1;
                 } else {
                     kv.insert(key, json!(true));

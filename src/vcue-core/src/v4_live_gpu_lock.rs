@@ -11,8 +11,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_audio::read_wav_header;
 use vcue_job::{
-    canonicalize_path_best_effort, validate_approved_live_endpoint, validate_downloaded_media,
-    ExpectedMediaKind, LiveComfyAdapter, LiveGpuTimeouts,
+    canonicalize_path_best_effort, resolve_live_gpu_endpoint, validate_approved_live_endpoint,
+    validate_downloaded_media, ExpectedMediaKind, LiveCancelOutcome, LiveComfyAdapter,
+    LiveGpuTimeouts,
 };
 use vcue_model::{load_json, save_json_atomic, FileRef};
 use vcue_splice::{check_cancelled, find_ffmpeg_bin, probe_video_info_cancellable};
@@ -522,4 +523,60 @@ pub(crate) fn check_server_still_knows_job(
         Some(_) => Ok(ServerJobPresence::ConfirmedPresent),
         None => Ok(ServerJobPresence::ConfirmedAbsent),
     }
+}
+
+/// Structured result returned by [`cancel_active_live_gpu_job`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveGpuCancelReport {
+    pub had_active_job: bool,
+    pub prompt_id: Option<String>,
+    pub outcome: Option<LiveCancelOutcome>,
+    #[serde(default)]
+    pub active_record_cleared: bool,
+}
+
+/// Cancels any active live GPU job recorded in `work/live_gpu_active.json` using targeted
+/// `/queue` delete (when pending) or `/interrupt {"prompt_id": ...}` (ONLY when our `prompt_id`
+/// is running), then clears `work/live_gpu_active.json` ONLY when the server confirms removal.
+pub fn cancel_active_live_gpu_job(
+    workspace_dir: &Path,
+    approved_endpoint: &str,
+    timeouts: LiveGpuTimeouts,
+) -> Result<LiveGpuCancelReport, String> {
+    let Some(active) = read_active_live_gpu_job(workspace_dir)? else {
+        return Ok(LiveGpuCancelReport {
+            had_active_job: false,
+            prompt_id: None,
+            outcome: None,
+            active_record_cleared: false,
+        });
+    };
+    let effective_approved = resolve_live_gpu_endpoint(approved_endpoint, approved_endpoint)
+        .map_err(|e| e.to_string())?;
+    let (outcome, confirmed_gone) = if active.is_submission_confirmed() {
+        LiveComfyAdapter::cancel_prompt_and_verify_cleared(
+            &active.endpoint,
+            &effective_approved,
+            &active.prompt_id,
+            timeouts,
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        LiveComfyAdapter::cancel_prompt_after_inflight_post(
+            &active.endpoint,
+            &effective_approved,
+            &active.prompt_id,
+            timeouts,
+        )
+        .map_err(|e| e.to_string())?
+    };
+    if confirmed_gone {
+        clear_active_live_gpu_job(workspace_dir);
+    }
+    Ok(LiveGpuCancelReport {
+        had_active_job: true,
+        prompt_id: Some(active.prompt_id),
+        outcome: Some(outcome),
+        active_record_cleared: confirmed_gone,
+    })
 }

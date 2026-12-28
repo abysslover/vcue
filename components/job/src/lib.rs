@@ -6,6 +6,7 @@ pub mod comfyui_adapter;
 pub mod comfyui_guards;
 mod comfyui_http;
 pub mod crypto;
+pub mod film_graph_builder;
 pub mod http;
 pub mod media;
 pub mod model_dispatch;
@@ -27,6 +28,13 @@ pub use comfyui_guards::{
     validate_no_reserved_gpu, validate_payload_no_forbidden_episode, ExpectedMediaKind,
     LiveGpuOptInTicket, LiveGpuTimeouts, VerifiedMediaOutput, DEFAULT_LIVE_GPU_MAX_WAIT_SECS,
     ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, MAX_LIVE_GPU_DOWNLOAD_BYTES, STANDARD_COMFYUI_NODES,
+};
+pub use film_graph_builder::{
+    build_film_graph, is_valid_h3_frame_count, normalize_graph_for_comparison,
+    validate_compiled_comfy_graph, validate_film_graph_spec, FilmGraphSpec,
+    DEFAULT_FILM_FILENAME_PREFIX, FL2VA_LORA_4STEP, FL2VA_LORA_8STEP, FL2VA_UNET, H3_AUDIO_VAE,
+    H3_CLIP_NAME, H3_VIDEO_VAE, MAX_FILM_REF_IMAGES, REF2VA_LORA_4STEP, REF2VA_LORA_8STEP,
+    REF2VA_UNET,
 };
 pub use model_dispatch::{
     plan_production_phase, prepare_gpu_job_ticket, BatchProductionPlan, ComfyUiPayloadBuilder,

@@ -462,3 +462,44 @@ fn approved_endpoint_policy_validates_loopback_and_permanently_blocks_18191() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cluster_validate_gpu_allowed_enforces_node_and_slot_allow_flags() {
+    let cfg: ComputeClusterConfig = serde_json::from_str(
+        r#"{
+          "schema": "vcue.cluster/v1",
+          "default_node": "gpu1",
+          "nodes": [
+            {
+              "id": "gpu1",
+              "host": "127.0.0.1",
+              "via": "ssh_tunnel",
+              "allow": false,
+              "why_not": "draining",
+              "gpus": [
+                {"index": 0, "name": "H100", "vram_gb": 80, "role": "general", "allow": true, "port": 28194}
+              ]
+            },
+            {
+              "id": "gpu2",
+              "host": "127.0.0.1",
+              "via": "ssh_tunnel",
+              "allow": true,
+              "gpus": [
+                {"index": 0, "name": "H100", "vram_gb": 80, "role": "general", "allow": true, "port": 28195},
+                {"index": 1, "name": "H100", "vram_gb": 80, "role": "general", "allow": false, "port": 28196}
+              ]
+            }
+          ],
+          "never_gpus": ["reserved-llm:gpu7"]
+        }"#,
+    )
+    .expect("valid cluster config");
+
+    assert!(cfg.validate_gpu_allowed("gpu1", 0).unwrap_err().contains("allow=false"));
+    assert!(cfg.validate_gpu_allowed("gpu2", 1).unwrap_err().contains("allow=false"));
+    assert!(cfg.validate_gpu_allowed("unknown", 0).is_err());
+    assert!(cfg.validate_gpu_allowed("gpu2", 9).is_err());
+    assert!(cfg.validate_gpu_allowed("reserved-llm", 7).is_err());
+    assert!(cfg.validate_gpu_allowed("gpu2", 0).is_ok());
+}

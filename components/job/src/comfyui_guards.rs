@@ -654,12 +654,9 @@ pub fn check_workspace_catalog_and_cluster(
         let cluster: ComputeClusterConfig = load_json(&cluster_path).map_err(|e| {
             JobError::ServerRefused(format!("invalid {}: {e}", cluster_path.display()))
         })?;
-        if cluster.is_forbidden_gpu(node_id, gpu_index) {
-            return Err(JobError::ServerRefused(format!(
-                "forbidden GPU '{node_id}:gpu{gpu_index}' blocked by {}",
-                cluster_path.display()
-            )));
-        }
+        cluster
+            .validate_gpu_allowed(node_id, gpu_index)
+            .map_err(JobError::ServerRefused)?;
     }
     Ok(())
 }

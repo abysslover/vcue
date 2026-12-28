@@ -23,6 +23,7 @@ mod v4_import_blocking;
 pub mod v4_keyframe_ops;
 pub mod v4_lico_bridge;
 pub mod v4_live_gpu;
+mod v4_live_gpu_film;
 mod v4_live_gpu_lock;
 mod v4_live_gpu_workflow;
 pub mod v4_pipeline;
@@ -80,11 +81,12 @@ pub use v4_keyframe_ops::{
     validate_shot_ready_for_video_tier,
 };
 pub use v4_live_gpu::{
-    cancel_active_live_gpu_job, discard_active_live_gpu_record, inspect_active_live_gpu_job,
-    is_load_image_wired_in_workflow, submit_single_live_gpu_job, validate_live_media_file,
-    validate_workflow_template_requirement, ActiveLiveGpuJob, LiveGpuCancelReport,
-    LiveGpuRenderMode, LiveGpuSubmitReport, ProbedLiveMedia, SingleLiveGpuJobRequest,
-    LIVE_GPU_ACTIVE_REL_PATH, LIVE_GPU_SUBMISSION_CONFIRMED, LIVE_GPU_SUBMISSION_UNCERTAIN,
+    cancel_active_live_gpu_job, discard_active_live_gpu_record, dry_run_single_live_gpu_job,
+    inspect_active_live_gpu_job, is_load_image_wired_in_workflow, submit_single_live_gpu_job,
+    validate_live_media_file, validate_workflow_template_requirement, ActiveLiveGpuJob,
+    LiveGpuCancelReport, LiveGpuDryRunReport, LiveGpuFilmInputs, LiveGpuRenderMode,
+    LiveGpuSubmitReport, ProbedLiveMedia, SingleLiveGpuJobRequest, LIVE_GPU_ACTIVE_REL_PATH,
+    LIVE_GPU_SUBMISSION_CONFIRMED, LIVE_GPU_SUBMISSION_UNCERTAIN,
 };
 pub use v4_pipeline::{
     prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,

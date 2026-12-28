@@ -1,23 +1,20 @@
 //! CLI handler for `vcue live-gpu-shot` enforcing single-click confirmation,
-//! `allow_live_gpu`, reserved GPU policy, single approved endpoint policy (permanently
-//! blocking `:18191`), and production external workflow template requirements.
+//! `allow_live_gpu`, reserved GPU & `vcue_cluster.json` `allow: false` checks, single approved
+//! endpoint policy (permanently blocking `:18191`), MiniMax H3 film graph builder inputs, and
+//! full `--dry-run` graph output.
 
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::v4_live_gpu::{
-    discard_active_live_gpu_record, inspect_active_live_gpu_job, submit_single_live_gpu_job,
-    LiveGpuRenderMode, SingleLiveGpuJobRequest,
+    discard_active_live_gpu_record, dry_run_single_live_gpu_job, inspect_active_live_gpu_job,
+    submit_single_live_gpu_job, LiveGpuFilmInputs, LiveGpuRenderMode, SingleLiveGpuJobRequest,
 };
-use crate::v4_live_gpu_workflow::{
-    resolve_workflow_template_path, validate_workflow_template_requirement,
-};
-use crate::v4_pipeline_backends::load_or_default_catalog;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
-use vcue_job::{resolve_live_gpu_endpoint, validate_no_reserved_gpu};
-use vcue_model::{ComputeClusterConfig, QualityTier};
+use vcue_job::MAX_FILM_REF_IMAGES;
+use vcue_model::QualityTier;
 
 fn parse_tier_arg(raw: &str) -> Result<QualityTier, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -28,6 +25,90 @@ fn parse_tier_arg(raw: &str) -> Result<QualityTier, String> {
             "invalid tier '{other}': expected draft|standard|highlight"
         )),
     }
+}
+
+fn parse_optional_path_arg(args: &Value, key: &str, flag: &str) -> Result<Option<PathBuf>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    let s = match val {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(format!("flag {flag} requires a file path")),
+    };
+    if s.is_empty() {
+        return Err(format!("flag {flag} requires a non-empty file path"));
+    }
+    Ok(Some(PathBuf::from(s)))
+}
+
+fn parse_ref_paths_arg(args: &Value) -> Result<Vec<PathBuf>, String> {
+    let Some(val) = args.get("ref") else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("flag --ref requires a non-empty file path".to_string());
+            }
+            out.push(PathBuf::from(trimmed));
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                let s = match item {
+                    Value::String(s) => s.trim().to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => return Err("each --ref flag requires a file path".to_string()),
+                };
+                if s.is_empty() {
+                    return Err("each --ref flag requires a non-empty file path".to_string());
+                }
+                out.push(PathBuf::from(s));
+            }
+        }
+        _ => return Err("flag --ref requires a file path".to_string()),
+    }
+    if out.len() > MAX_FILM_REF_IMAGES {
+        return Err(format!(
+            "too many --ref images: {} provided, maximum is {MAX_FILM_REF_IMAGES}",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+fn parse_optional_u64_arg(args: &Value, key: &str, flag: &str) -> Result<Option<u64>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    if let Some(n) = val.as_u64() {
+        return Ok(Some(n));
+    }
+    if let Some(s) = val.as_str() {
+        return s
+            .trim()
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| format!("invalid integer for {flag}: '{s}'"));
+    }
+    Err(format!("flag {flag} requires a non-negative integer"))
+}
+
+fn parse_optional_string_arg(args: &Value, key: &str, flag: &str) -> Result<Option<String>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    let s = match val {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(format!("flag {flag} requires a string value")),
+    };
+    if s.is_empty() {
+        return Err(format!("flag {flag} requires a non-empty value"));
+    }
+    Ok(Some(s))
 }
 
 pub(crate) fn cmd_live_gpu_shot(
@@ -82,6 +163,7 @@ pub(crate) fn cmd_live_gpu_shot(
             Err(e) => CommandOutcome::err("live-gpu-shot", 1, false, e),
         };
     }
+
     let Some(shot_id) = args
         .get("shot")
         .and_then(|v| v.as_str())
@@ -103,25 +185,124 @@ pub(crate) fn cmd_live_gpu_shot(
         None => QualityTier::Draft,
     };
 
-    let mut req = SingleLiveGpuJobRequest::draft_shot(shot_id).with_explicit_user_click();
-    req.tier = tier;
-    if let Some(g) = args
-        .get("guidance")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req.mode = LiveGpuRenderMode::GuidedI2vOrV2v {
-            guidance_path: PathBuf::from(g),
-        };
+    let prompt_file = match parse_optional_path_arg(args, "prompt_file", "--prompt-file") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let seed = match parse_optional_u64_arg(args, "seed", "--seed") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let first_frame = match parse_optional_path_arg(args, "first", "--first") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let last_frame = match parse_optional_path_arg(args, "last", "--last") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let ref_images = match parse_ref_paths_arg(args) {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let guide_video = match parse_optional_path_arg(args, "guide_video", "--guide-video") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let voice_audio = match parse_optional_path_arg(args, "voice", "--voice") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let node_opt = match parse_optional_string_arg(args, "node", "--node") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let gpu_opt = match parse_optional_u64_arg(args, "gpu", "--gpu") {
+        Ok(Some(v)) => match u32::try_from(v) {
+            Ok(idx) => Some(idx),
+            Err(_) => {
+                return CommandOutcome::err(
+                    "live-gpu-shot",
+                    2,
+                    opts.dry_run,
+                    format!("--gpu value out of range: {v}"),
+                )
+            }
+        },
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let film_builder_flag = args
+        .get("film_builder")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let workflow_template = match parse_optional_path_arg(args, "workflow_template", "--workflow-template") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+
+    let has_film_media_flags = first_frame.is_some()
+        || last_frame.is_some()
+        || !ref_images.is_empty()
+        || guide_video.is_some()
+        || voice_audio.is_some();
+    if workflow_template.is_some() && has_film_media_flags {
+        return CommandOutcome::err(
+            "live-gpu-shot",
+            2,
+            opts.dry_run,
+            "--workflow-template cannot be combined with film graph builder flags (--first/--last/--ref/--guide-video/--voice)",
+        );
     }
-    if let Some(tpl) = args
-        .get("workflow_template")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req.workflow_template_path = Some(PathBuf::from(tpl));
+
+    let use_film_builder = workflow_template.is_none()
+        && (has_film_media_flags
+            || film_builder_flag
+            || prompt_file.is_some()
+            || seed.is_some());
+
+    let mut req = if use_film_builder {
+        SingleLiveGpuJobRequest::film_shot(
+            shot_id,
+            LiveGpuFilmInputs {
+                prompt_file: prompt_file.clone(),
+                first_frame,
+                last_frame,
+                ref_images,
+                guide_video,
+                voice_audio,
+            },
+        )
+        .with_explicit_user_click()
+    } else {
+        SingleLiveGpuJobRequest::draft_shot(shot_id).with_explicit_user_click()
+    };
+
+    req.tier = tier;
+    req.seed = seed;
+    if prompt_file.is_some() {
+        req.prompt_file = prompt_file;
+    }
+    if let Some(node) = node_opt {
+        req.target_node_id = node;
+    }
+    if let Some(gpu_idx) = gpu_opt {
+        req.target_gpu_index = gpu_idx;
+    }
+    if !use_film_builder {
+        if let Some(g) = args
+            .get("guidance")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req.mode = LiveGpuRenderMode::GuidedI2vOrV2v {
+                guidance_path: PathBuf::from(g),
+            };
+        }
+    }
+    if let Some(tpl) = workflow_template {
+        req.workflow_template_path = Some(tpl);
     }
     if let Some(secs) = args.get("max_wait_secs").and_then(|v| v.as_u64()) {
         req.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400));
@@ -136,51 +317,47 @@ pub(crate) fn cmd_live_gpu_shot(
     }
 
     if opts.dry_run {
-        let catalog = match load_or_default_catalog(root) {
-            Ok(c) => c,
-            Err(e) => return CommandOutcome::err("live-gpu-shot", 1, true, e),
+        return match dry_run_single_live_gpu_job(root, &req) {
+            Ok(report) => {
+                let graph_pretty = serde_json::to_string_pretty(&report.workflow)
+                    .unwrap_or_else(|_| "{}".to_string());
+                let human = format!(
+                    "live-gpu-shot (dry-run): shot={} tier={} target={}:gpu{} endpoint={} {}x{} {}f {}steps seed={}\n{}",
+                    report.shot_id,
+                    report.tier.as_str(),
+                    report.node_id,
+                    report.gpu_index,
+                    report.endpoint,
+                    report.width,
+                    report.height,
+                    report.frames,
+                    report.steps,
+                    report.seed,
+                    graph_pretty
+                );
+                let data = json!({
+                    "status": "dry_run",
+                    "shot_id": report.shot_id,
+                    "tier": report.tier.as_str(),
+                    "node_id": report.node_id,
+                    "gpu_index": report.gpu_index,
+                    "endpoint": report.endpoint,
+                    "max_wait_secs": req.timeouts.max_wait.as_secs(),
+                    "allow_live_gpu": report.allow_live_gpu,
+                    "width": report.width,
+                    "height": report.height,
+                    "steps": report.steps,
+                    "frames": report.frames,
+                    "seed": report.seed,
+                    "prompt": report.prompt,
+                    "workflow_sha": report.workflow_sha,
+                    "inputs": report.inputs,
+                    "workflow": report.workflow,
+                });
+                CommandOutcome::ok("live-gpu-shot", true, data, human)
+            }
+            Err(e) => CommandOutcome::err("live-gpu-shot", 1, true, e),
         };
-        if !catalog.allow_live_gpu {
-            return CommandOutcome::err(
-                "live-gpu-shot",
-                1,
-                true,
-                "live GPU submission refused: ModelCatalog.allow_live_gpu is false",
-            );
-        }
-        let gpu_key = ComputeClusterConfig::gpu_key(&req.target_node_id, req.target_gpu_index);
-        if let Err(e) = validate_no_reserved_gpu(
-            &req.target_node_id,
-            req.target_gpu_index,
-            &gpu_key,
-            req.target_gpu_role,
-        ) {
-            return CommandOutcome::err("live-gpu-shot", 1, true, e.to_string());
-        }
-        let resolved_ep = match resolve_live_gpu_endpoint(&req.target_endpoint, &req.approved_endpoint) {
-            Ok(ep) => ep,
-            Err(e) => return CommandOutcome::err("live-gpu-shot", 1, true, e.to_string()),
-        };
-        let tpl_opt = resolve_workflow_template_path(root, req.workflow_template_path.as_deref());
-        let require_tpl = cfg!(not(feature = "test-loopback")) || req.require_external_workflow_template;
-        if let Err(e) = validate_workflow_template_requirement(tpl_opt.as_deref(), require_tpl) {
-            return CommandOutcome::err("live-gpu-shot", 1, true, e);
-        }
-        let data = json!({
-            "status": "dry_run",
-            "shot_id": shot_id,
-            "tier": tier.as_str(),
-            "endpoint": resolved_ep,
-            "max_wait_secs": req.timeouts.max_wait.as_secs(),
-            "allow_live_gpu": catalog.allow_live_gpu,
-        });
-        let human = format!(
-            "live-gpu-shot (dry-run): shot={} tier={} endpoint={}",
-            shot_id,
-            tier.as_str(),
-            resolved_ep
-        );
-        return CommandOutcome::ok("live-gpu-shot", true, data, human);
     }
 
     let cancel = Arc::new(AtomicBool::new(false));

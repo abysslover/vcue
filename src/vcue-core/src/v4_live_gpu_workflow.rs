@@ -15,9 +15,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_job::crypto::canonical_json;
 use vcue_job::{
-    validate_downloaded_media, validate_no_forbidden_episode, validate_payload_no_forbidden_episode,
-    ComfyUiPayloadBuilder, ComfyUiPayloadRequest, ExpectedMediaKind, LiveComfyAdapter,
-    LiveGpuTimeouts, ModelProfile,
+    validate_compiled_comfy_graph, validate_downloaded_media, validate_no_forbidden_episode,
+    validate_payload_no_forbidden_episode, ComfyUiPayloadBuilder, ComfyUiPayloadRequest,
+    ExpectedMediaKind, LiveComfyAdapter, LiveGpuTimeouts, ModelProfile,
 };
 use vcue_model::{sha256_bytes, sha256_file, FileRef, ProjectV4, QualityTier, Shot};
 use vcue_splice::{find_ffmpeg_bin, run_command_cancellable};
@@ -212,6 +212,7 @@ pub(crate) fn prepare_and_upload_live_workflow(
     profile: &ModelProfile,
     tier: QualityTier,
     prompt_override: Option<&str>,
+    prompt_file_ref: Option<FileRef>,
     negative_prompt_extra: &[String],
     seed_opt: Option<u64>,
     guidance_abs: Option<&Path>,
@@ -223,6 +224,39 @@ pub(crate) fn prepare_and_upload_live_workflow(
     cancel: &AtomicBool,
 ) -> Result<PreparedLiveWorkflow, String> {
     validate_workflow_template_requirement(template_abs, require_external_template)?;
+    let prompt = compute_effective_prompt(shot, prompt_override);
+    if prompt.trim().is_empty() {
+        return Err("live GPU workflow refused: prompt must not be empty".to_string());
+    }
+    let sheet_abs_opt = first_referenced_sheet_png(workspace_dir, project, shot);
+    if let Some(tpl_path) = template_abs {
+        // Pre-validate template JSON & placeholders BEFORE uploading any media to ComfyUI.
+        let raw = fs::read_to_string(tpl_path)
+            .map_err(|e| format!("read workflow template {}: {e}", tpl_path.display()))?;
+        let mut dry_tpl: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse workflow template JSON {}: {e}", tpl_path.display()))?;
+        if !dry_tpl.is_object() {
+            return Err("workflow template root must be a JSON object".to_string());
+        }
+        let dry_ctx = TemplateVars {
+            prompt: &prompt,
+            negative_prompt: "",
+            seed: seed_opt.unwrap_or(1),
+            width: profile.width.max(64),
+            height: profile.height.max(64),
+            frames: shot.duration_frames.max(1),
+            fps: profile.fps.max(1),
+            steps: profile.steps.max(1),
+            model: &profile.model_id,
+            guidance_image: if guidance_abs.is_some() { "dry_guidance.png" } else { "" },
+            guidance_video: if guidance_abs.is_some() { "dry_guidance.mp4" } else { "" },
+            sheet_image: if sheet_abs_opt.is_some() { "dry_sheet.png" } else { "" },
+            filename_prefix: "vcue_dry",
+        };
+        substitute_template_value(&mut dry_tpl, &dry_ctx);
+        validate_compiled_comfy_graph(&dry_tpl).map_err(|e| e.to_string())?;
+    }
+
     let mut uploaded_files = Vec::new();
     let mut guidance_image_remote: Option<String> = None;
     let mut guidance_video_remote: Option<String> = None;
@@ -312,6 +346,9 @@ pub(crate) fn prepare_and_upload_live_workflow(
 
     // 3. Assemble prompt, negative prompt, seed, and inputs
     let mut inputs = collect_shot_recipe_inputs(project, &shot.id);
+    if let Some(pf) = prompt_file_ref {
+        inputs.push(pf);
+    }
     if let Some(ref gref) = guidance_uploaded {
         inputs.push(gref.clone());
     }
@@ -323,6 +360,9 @@ pub(crate) fn prepare_and_upload_live_workflow(
         }
     }
     let prompt = compute_effective_prompt(shot, prompt_override);
+    if prompt.trim().is_empty() {
+        return Err("live GPU workflow refused: prompt must not be empty".to_string());
+    }
     let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
     let model_name = std::env::var(ENV_VCUE_COMFYUI_CHECKPOINT)
         .ok()
@@ -357,6 +397,7 @@ pub(crate) fn prepare_and_upload_live_workflow(
             filename_prefix: &filename_prefix,
         };
         substitute_template_value(&mut tpl_val, &ctx);
+        validate_compiled_comfy_graph(&tpl_val).map_err(|e| e.to_string())?;
         tpl_val
     } else {
         let payload_req = ComfyUiPayloadRequest {
@@ -571,4 +612,121 @@ pub(crate) fn validate_and_hash_guidance(
         },
         is_mp4,
     ))
+}
+
+/// Compiles and validates a template or standard workflow without uploading any files (for `--dry-run`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_non_film_dry_run_workflow(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot: &Shot,
+    profile: &ModelProfile,
+    tier: QualityTier,
+    prompt: &str,
+    prompt_file_ref: Option<FileRef>,
+    negative_prompt_extra: &[String],
+    seed_opt: Option<u64>,
+    guidance_abs: Option<&Path>,
+    template_abs: Option<&Path>,
+) -> Result<PreparedLiveWorkflow, String> {
+    if prompt.trim().is_empty() {
+        return Err("live GPU workflow refused: prompt must not be empty".to_string());
+    }
+    let mut guidance_image_remote: Option<String> = None;
+    let mut guidance_video_remote: Option<String> = None;
+    let guidance_ref = if let Some(g_abs) = guidance_abs {
+        let (g_ref, is_mp4) = validate_and_hash_guidance(workspace_dir, g_abs)?;
+        let stem = content_addressed_stem(g_abs, &g_ref.sha256);
+        if is_mp4 {
+            guidance_video_remote = Some(format!("{stem}.mp4"));
+            guidance_image_remote = Some(format!("{stem}_f0.png"));
+        } else {
+            guidance_image_remote = Some(format!("{stem}.png"));
+        }
+        Some(g_ref)
+    } else {
+        None
+    };
+    let sheet_image_remote = first_referenced_sheet_png(workspace_dir, project, shot)
+        .and_then(|p| sha256_file(&p).ok().map(|s| format!("{}.png", content_addressed_stem(&p, &s))));
+
+    let mut inputs = collect_shot_recipe_inputs(project, &shot.id);
+    if let Some(pf) = prompt_file_ref {
+        inputs.push(pf);
+    }
+    if let Some(ref g) = guidance_ref {
+        inputs.push(g.clone());
+    }
+    let mut negative_prompt = collect_shot_negative_prompts(project, &shot.id);
+    for extra in negative_prompt_extra {
+        let clean = extra.replace('\u{00B7}', " ");
+        if !clean.trim().is_empty() && !negative_prompt.contains(&clean) {
+            negative_prompt.push(clean);
+        }
+    }
+    let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
+    let model_name = std::env::var(ENV_VCUE_COMFYUI_CHECKPOINT)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| profile.model_id.clone());
+    let filename_prefix = format!("vcue_{}_{}", slugify_id(&shot.id), tier.as_str());
+    let frames = shot.duration_frames.max(1);
+
+    let workflow = if let Some(tpl_path) = template_abs {
+        let raw = fs::read_to_string(tpl_path)
+            .map_err(|e| format!("read workflow template {}: {e}", tpl_path.display()))?;
+        let mut tpl_val: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse workflow template JSON {}: {e}", tpl_path.display()))?;
+        if !tpl_val.is_object() {
+            return Err("workflow template root must be a JSON object".to_string());
+        }
+        let ctx = TemplateVars {
+            prompt,
+            negative_prompt: &negative_prompt.join(", "),
+            seed,
+            width: profile.width.max(64),
+            height: profile.height.max(64),
+            frames,
+            fps: profile.fps.max(1),
+            steps: profile.steps.max(1),
+            model: &model_name,
+            guidance_image: guidance_image_remote.as_deref().unwrap_or(""),
+            guidance_video: guidance_video_remote.as_deref().unwrap_or(""),
+            sheet_image: sheet_image_remote.as_deref().unwrap_or(""),
+            filename_prefix: &filename_prefix,
+        };
+        substitute_template_value(&mut tpl_val, &ctx);
+        validate_compiled_comfy_graph(&tpl_val).map_err(|e| e.to_string())?;
+        tpl_val
+    } else {
+        let payload_req = ComfyUiPayloadRequest {
+            shot_id: Some(shot.id.clone()),
+            prompt: prompt.to_string(),
+            negative_prompt,
+            seed,
+            frame_count: frames,
+            inputs: inputs.clone(),
+        };
+        ComfyUiPayloadBuilder::build_payload(profile, &payload_req)
+            .map_err(|e| format!("build ComfyUI workflow payload: {e}"))?
+    };
+
+    let canon_payload = canonical_json(&workflow);
+    validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
+    let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
+    let guidance_used = if guidance_ref.is_some() && is_load_image_wired_in_workflow(&workflow) {
+        guidance_ref
+    } else {
+        None
+    };
+    Ok(PreparedLiveWorkflow {
+        workflow,
+        payload_sha256,
+        prompt: prompt.to_string(),
+        seed,
+        inputs,
+        guidance_used,
+        uploaded_files: Vec::new(),
+    })
 }

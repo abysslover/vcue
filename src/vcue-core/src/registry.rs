@@ -186,7 +186,7 @@ pub fn all_commands() -> Vec<CommandSpec> {
         spec(
             "live-gpu-shot",
             "Submit strictly ONE explicit user-confirmed live ComfyUI GPU job for a single shot",
-            "vcue live-gpu-shot --root <dir> (--shot <id> [--tier draft|standard|highlight] [--guidance <path>] [--workflow-template <path>] [--max-wait-secs <n>] | --discard-active) --confirm-single-click [--json] [--dry-run]",
+            "vcue live-gpu-shot --root <dir> (--shot <id> [--tier draft|standard|highlight] [--prompt-file <path>] [--seed <n>] [--first <img.png>] [--last <img.png>] [--ref <img.png>]... [--guide-video <mp4>] [--voice <wav>] [--node <id>] [--gpu <n>] [--guidance <path>] [--workflow-template <path>] [--max-wait-secs <n>] | --discard-active) --confirm-single-click [--json] [--dry-run]",
             &["vcue-model", "vcue-job", "vcue-splice"],
         ),
         spec(

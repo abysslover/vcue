@@ -17,6 +17,9 @@
 //!   render survive 100%, and frame-count mismatch protection keeps `selected_take_id` &
 //!   `approved_take_id` safe.
 
+use crate::v4_live_gpu_film::{
+    collect_film_guard_paths, prepare_film_workflow, resolve_request_prompt,
+};
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
     read_active_live_gpu_job, validate_resume_request_matches, write_active_live_gpu_job,
@@ -24,8 +27,7 @@ use crate::v4_live_gpu_lock::{
     SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
 };
 use crate::v4_live_gpu_workflow::{
-    collect_all_shot_guard_paths, compute_effective_prompt, prepare_and_upload_live_workflow,
-    resolve_workflow_template_path,
+    collect_all_shot_guard_paths, prepare_and_upload_live_workflow, resolve_workflow_template_path,
 };
 use crate::v4_pipeline_backends::{
     load_or_default_catalog, resolve_workspace_path, slugify_id,
@@ -42,17 +44,21 @@ use vcue_job::crypto::{uuid_v5, VCUE_JOB_NAMESPACE};
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
     resolve_live_gpu_endpoint, validate_no_forbidden_episode, validate_no_reserved_gpu,
-    ExpectedMediaKind, LiveCancelOutcome, LiveComfyAdapter, LiveComfySubmitRequest,
-    LiveGpuTimeouts, LivePollError, LivePromptSubmitError, ModelStage,
+    ExpectedMediaKind, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError,
+    LivePromptSubmitError, ModelStage,
 };
 use vcue_model::{
     load_json, sha256_file, ComputeClusterConfig, FileRef, GpuRole, QualityTier, Recipe, Take,
     TakeOrigin,
 };
 
+pub use crate::v4_live_gpu_film::{
+    dry_run_single_live_gpu_job, LiveGpuDryRunReport, LiveGpuFilmInputs,
+};
 pub use crate::v4_live_gpu_lock::{
-    discard_active_live_gpu_record, read_active_live_gpu_job as inspect_active_live_gpu_job,
-    validate_live_media_file, LiveGpuActiveJob as ActiveLiveGpuJob, ProbedLiveMedia,
+    cancel_active_live_gpu_job, discard_active_live_gpu_record,
+    read_active_live_gpu_job as inspect_active_live_gpu_job, validate_live_media_file,
+    LiveGpuActiveJob as ActiveLiveGpuJob, LiveGpuCancelReport, ProbedLiveMedia,
     LIVE_GPU_ACTIVE_REL_PATH, SUBMISSION_STATE_CONFIRMED as LIVE_GPU_SUBMISSION_CONFIRMED,
     SUBMISSION_STATE_UNCERTAIN as LIVE_GPU_SUBMISSION_UNCERTAIN,
 };
@@ -68,6 +74,8 @@ pub enum LiveGpuRenderMode {
     ShotVideo,
     /// Single-shot 2D animatic (MP4) or keyframe (PNG) guided I2V/V2V video generation.
     GuidedI2vOrV2v { guidance_path: PathBuf },
+    /// MiniMax H3 film graph builder (`comfy.py::film()`) with dynamic inputs.
+    FilmGraph(LiveGpuFilmInputs),
 }
 
 impl LiveGpuRenderMode {
@@ -75,6 +83,7 @@ impl LiveGpuRenderMode {
         match self {
             Self::ShotVideo => "shot_video",
             Self::GuidedI2vOrV2v { .. } => "guided_i2v_or_v2v",
+            Self::FilmGraph(_) => "film_graph",
         }
     }
 }
@@ -86,6 +95,7 @@ pub struct SingleLiveGpuJobRequest {
     pub tier: QualityTier,
     pub mode: LiveGpuRenderMode,
     pub prompt_override: Option<String>,
+    pub prompt_file: Option<PathBuf>,
     pub negative_prompt_extra: Vec<String>,
     pub seed: Option<u64>,
     pub workflow_template_path: Option<PathBuf>,
@@ -110,6 +120,7 @@ impl SingleLiveGpuJobRequest {
             tier: QualityTier::Draft,
             mode: LiveGpuRenderMode::ShotVideo,
             prompt_override: None,
+            prompt_file: None,
             negative_prompt_extra: Vec::new(),
             seed: None,
             workflow_template_path: None,
@@ -131,6 +142,15 @@ impl SingleLiveGpuJobRequest {
         req.mode = LiveGpuRenderMode::GuidedI2vOrV2v {
             guidance_path: guidance_path.into(),
         };
+        req
+    }
+
+    /// Creates a safe default request for a MiniMax H3 `film()` graph builder render.
+    pub fn film_shot(shot_id: impl Into<String>, film: LiveGpuFilmInputs) -> Self {
+        let mut req = Self::draft_shot(shot_id);
+        req.prompt_file = film.prompt_file.clone();
+        req.mode = LiveGpuRenderMode::FilmGraph(film);
+        req.require_external_workflow_template = false;
         req
     }
 
@@ -172,16 +192,6 @@ pub struct LiveGpuSubmitReport {
     pub tier: QualityTier,
 }
 
-/// Structured result returned by [`cancel_active_live_gpu_job`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LiveGpuCancelReport {
-    pub had_active_job: bool,
-    pub prompt_id: Option<String>,
-    pub outcome: Option<LiveCancelOutcome>,
-    #[serde(default)]
-    pub active_record_cleared: bool,
-}
-
 fn parse_tier_str(raw: &str) -> Option<QualityTier> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "draft" => Some(QualityTier::Draft),
@@ -189,55 +199,6 @@ fn parse_tier_str(raw: &str) -> Option<QualityTier> {
         "highlight" => Some(QualityTier::Highlight),
         _ => None,
     }
-}
-
-/// Cancels any active live GPU job recorded in `work/live_gpu_active.json` using targeted
-/// `/queue` delete (when pending) or `/interrupt {"prompt_id": ...}` (ONLY when our `prompt_id`
-/// is running), then clears `work/live_gpu_active.json` ONLY when the server confirms removal.
-/// For `"submission_uncertain"` records not yet listed in `/queue`, sends targeted delete +
-/// interrupt and KEEPS `work/live_gpu_active.json` so a late-arriving `POST /prompt` cannot
-/// become orphaned (`h1`).
-pub fn cancel_active_live_gpu_job(
-    workspace_dir: &Path,
-    approved_endpoint: &str,
-    timeouts: LiveGpuTimeouts,
-) -> Result<LiveGpuCancelReport, String> {
-    let Some(active) = read_active_live_gpu_job(workspace_dir)? else {
-        return Ok(LiveGpuCancelReport {
-            had_active_job: false,
-            prompt_id: None,
-            outcome: None,
-            active_record_cleared: false,
-        });
-    };
-    let effective_approved = resolve_live_gpu_endpoint(approved_endpoint, approved_endpoint)
-        .map_err(|e| e.to_string())?;
-    let (outcome, confirmed_gone) = if active.is_submission_confirmed() {
-        LiveComfyAdapter::cancel_prompt_and_verify_cleared(
-            &active.endpoint,
-            &effective_approved,
-            &active.prompt_id,
-            timeouts,
-        )
-        .map_err(|e| e.to_string())?
-    } else {
-        LiveComfyAdapter::cancel_prompt_after_inflight_post(
-            &active.endpoint,
-            &effective_approved,
-            &active.prompt_id,
-            timeouts,
-        )
-        .map_err(|e| e.to_string())?
-    };
-    if confirmed_gone {
-        clear_active_live_gpu_job(workspace_dir);
-    }
-    Ok(LiveGpuCancelReport {
-        had_active_job: true,
-        prompt_id: Some(active.prompt_id),
-        outcome: Some(outcome),
-        active_record_cleared: confirmed_gone,
-    })
 }
 
 /// Executes strictly ONE explicit user-clicked live ComfyUI GPU job for a single shot.
@@ -281,11 +242,7 @@ pub fn submit_single_live_gpu_job(
     if cluster_path.is_file() {
         let cluster: ComputeClusterConfig = load_json(&cluster_path)
             .map_err(|e| format!("invalid {}: {e}", cluster_path.display()))?;
-        if cluster.is_forbidden_gpu(&req.target_node_id, req.target_gpu_index) {
-            return Err(format!(
-                "forbidden reserved/disabled GPU '{gpu_key}' blocked by vcue_cluster.json"
-            ));
-        }
+        cluster.validate_gpu_allowed(&req.target_node_id, req.target_gpu_index)?;
     }
 
     // 3. Single approved loopback endpoint validation BEFORE socket open (permanently blocks :18191)
@@ -301,24 +258,35 @@ pub fn submit_single_live_gpu_job(
         .clone();
 
     let guidance_abs_opt = match &req.mode {
-        LiveGpuRenderMode::ShotVideo => None,
         LiveGpuRenderMode::GuidedI2vOrV2v { guidance_path } => {
             let rel_or_abs = guidance_path.to_string_lossy();
             Some(resolve_workspace_path(workspace_dir, &rel_or_abs))
         }
+        _ => None,
     };
     let template_abs_opt =
         resolve_workflow_template_path(workspace_dir, req.workflow_template_path.as_deref());
+    let is_film_mode = matches!(req.mode, LiveGpuRenderMode::FilmGraph(_));
     let require_external_template =
-        cfg!(not(feature = "test-loopback")) || req.require_external_workflow_template;
+        !is_film_mode && (cfg!(not(feature = "test-loopback")) || req.require_external_workflow_template);
 
-    let guard_paths = collect_all_shot_guard_paths(
+    let (incoming_prompt, prompt_file_ref) =
+        resolve_request_prompt(workspace_dir, &shot_ro, req)?;
+
+    let mut guard_paths = collect_all_shot_guard_paths(
         workspace_dir,
         &project_ro,
         &shot_ro,
         guidance_abs_opt.as_deref(),
         template_abs_opt.as_deref(),
     );
+    if let Some(ref pf) = req.prompt_file {
+        guard_paths.push(pf.clone());
+        guard_paths.push(resolve_workspace_path(workspace_dir, &pf.to_string_lossy()));
+    }
+    if let LiveGpuRenderMode::FilmGraph(ref film) = req.mode {
+        guard_paths.extend(collect_film_guard_paths(workspace_dir, film));
+    }
     let path_refs: Vec<&Path> = guard_paths.iter().map(PathBuf::as_path).collect();
     let episode_tag = req.episode_id.as_deref().unwrap_or("");
     let prompt_override_tag = req.prompt_override.as_deref().unwrap_or("");
@@ -332,25 +300,21 @@ pub fn submit_single_live_gpu_job(
             shot_ro.title.as_str(),
             shot_ro.direction.as_str(),
             prompt_override_tag,
+            incoming_prompt.as_str(),
         ],
     )
     .map_err(|e| e.to_string())?;
 
-    // P1-1: Production builds require a real external workflow template JSON BEFORE any socket/lock
-    validate_workflow_template_requirement(template_abs_opt.as_deref(), require_external_template)?;
+    if !is_film_mode {
+        validate_workflow_template_requirement(template_abs_opt.as_deref(), require_external_template)?;
+    }
 
     let profile = catalog
         .profile(ModelStage::VideoShot, req.tier)
         .ok_or_else(|| format!("missing VideoShot model profile for tier '{}'", req.tier.as_str()))?;
 
-    // 5. Acquire exclusive non-blocking per-workspace live GPU lock (refuses concurrent clicks!)
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
 
-    // 6. Check persistent work/live_gpu_active.json (P0-A + P1-3):
-    //    - NEVER clear on uncertain /queue or /history errors (fail-closed!)
-    //    - On resume, verify (shot_id, tier, prompt, mode_kind, endpoint) match and preserve
-    //      the ORIGINAL prompt/tier/seed/workflow_sha!
-    let incoming_prompt = compute_effective_prompt(&shot_ro, req.prompt_override.as_deref());
     let incoming_tier = req.tier.as_str();
     let incoming_mode_kind = req.mode.kind_str();
 
@@ -434,23 +398,43 @@ pub fn submit_single_live_gpu_job(
             prev.uploaded_files,
         )
     } else {
-        let prepared = prepare_and_upload_live_workflow(
-            workspace_dir,
-            &project_ro,
-            &shot_ro,
-            profile,
-            req.tier,
-            req.prompt_override.as_deref(),
-            &req.negative_prompt_extra,
-            req.seed,
-            guidance_abs_opt.as_deref(),
-            template_abs_opt.as_deref(),
-            require_external_template,
-            &effective_endpoint,
-            &effective_endpoint,
-            req.timeouts,
-            &cancel,
-        )?;
+        let prepared = match &req.mode {
+            LiveGpuRenderMode::FilmGraph(film) => prepare_film_workflow(
+                workspace_dir,
+                &project_ro,
+                &shot_ro,
+                profile,
+                req.tier,
+                incoming_prompt.clone(),
+                prompt_file_ref.clone(),
+                req.seed,
+                film,
+                Some((
+                    &effective_endpoint,
+                    &effective_endpoint,
+                    req.timeouts,
+                    &cancel,
+                )),
+            )?,
+            _ => prepare_and_upload_live_workflow(
+                workspace_dir,
+                &project_ro,
+                &shot_ro,
+                profile,
+                req.tier,
+                Some(incoming_prompt.as_str()),
+                prompt_file_ref,
+                &req.negative_prompt_extra,
+                req.seed,
+                guidance_abs_opt.as_deref(),
+                template_abs_opt.as_deref(),
+                require_external_template,
+                &effective_endpoint,
+                &effective_endpoint,
+                req.timeouts,
+                &cancel,
+            )?,
+        };
 
         let client_prompt_id = uuid_v5(
             &VCUE_JOB_NAMESPACE,

@@ -540,6 +540,49 @@ impl ComputeClusterConfig {
         }
         false
     }
+
+    /// Validates that `(node_id, gpu_index)` is BOTH not forbidden AND explicitly enabled
+    /// (`node.allow == true` and `slot.allow == true`) in this cluster configuration.
+    pub fn validate_gpu_allowed(&self, node_id: &str, gpu_index: u32) -> Result<(), String> {
+        let key = Self::gpu_key(node_id, gpu_index);
+        if self.is_forbidden_gpu(node_id, gpu_index) {
+            return Err(format!(
+                "forbidden reserved/blocked GPU '{key}' blocked by vcue_cluster.json"
+            ));
+        }
+        let node = self.node(node_id).ok_or_else(|| {
+            format!("unknown compute node '{node_id}' in vcue_cluster.json")
+        })?;
+        if !node.allow {
+            let why = node
+                .why_not
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("node allow=false");
+            return Err(format!(
+                "compute node '{node_id}' is disabled (allow=false) in vcue_cluster.json: {why}"
+            ));
+        }
+        let slot = node
+            .gpus
+            .iter()
+            .find(|g| g.index == gpu_index)
+            .ok_or_else(|| {
+                format!("GPU slot '{key}' not declared in vcue_cluster.json")
+            })?;
+        if slot.role == GpuRole::ReservedLlm {
+            return Err(format!(
+                "forbidden reserved GPU '{key}' (role reserved_llm) blocked by vcue_cluster.json"
+            ));
+        }
+        if !slot.allow {
+            return Err(format!(
+                "GPU '{key}' is disabled (allow=false) in vcue_cluster.json"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl TryFrom<ComputeClusterConfigRaw> for ComputeClusterConfig {
