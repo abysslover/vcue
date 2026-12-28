@@ -1,19 +1,19 @@
 {
   "component": "vcue-audio",
-  "content_hash": "2a195091b0960175e9fc5a9af51174feb539243649b8efdbc4ab4fc57969603f",
+  "content_hash": "8f6ee6df820bcd40a05338580e733d3cf0841aabc48656f55841f3e2b9a0750f",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 38.5,
-    "wall_s": 4.22
+    "peak_mib": 85.6,
+    "wall_s": 4.09
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "d46c53d8f07d66ae5d1f92e9a74d89afc99b489dbf6511f705b0e840466b4133"
+        "surface_hash": "d2e30864606bdeb280c3516d6efef507a719c84c59373c858106c71b492882af"
       }
     ],
     "files": [
@@ -55,7 +55,7 @@
       ],
       [
         "src/sync.rs",
-        "5840a9af931d634a3d24f6b279b8fe85256bf1329e1465f5e849c2da7a1ee438"
+        "05a84832479c46177a5f13ec60e36a73f88db911c4429043696df399905f2fc0"
       ],
       [
         "src/wav.rs",
@@ -67,15 +67,15 @@
       ],
       [
         "tests/bgm_deterministic_mix.rs",
-        "60738a7c331329402ad096ac6b4736763109f767b459a3eb07c75775bff953da"
+        "a865ab86f7fe012f729b63c64877413e89bf49c77e56e531b675b9d14c1c8fb5"
       ],
       [
         "tests/contract.rs",
-        "51a849482c40aa12538ee494271a27eac6aa96fbda986e09d03cc8efafb6c97c"
+        "c32b58526c7a1251043cbcf973fce200ddc9d8280e5f4b9a46111c3652141262"
       ],
       [
         "tests/playback_and_prefilter.rs",
-        "3ee099fc442fe0ddb40104865bc06687882c97c4fdb86c4d8b75b9fe6ceecfeb"
+        "249bc28737edfcc02c9af7147ef00578d668928cf67696ca77d92af55d039f5c"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -85,10 +85,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 18
+    "passed": 19
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "4b4f58dc3a82318bea2cc4a86c103144b21163421cdd78dd14164fd2032063a4",
+  "surface_hash": "164e36eb17bba20a83ab65b28fb9e09a9e16fb82bb8ddfa0029f1777dcec5881",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

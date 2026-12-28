@@ -1,13 +1,13 @@
 {
   "component": "vcue-gui-primitives",
-  "content_hash": "85dd0bd37758af14135dc2475d30c474e6035eaca63748051c3d54d7868760d2",
+  "content_hash": "c304a555d6c698d8225b7e4c4895fe43fd954ac60ad47746f56f84356cd493ab",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 14.8,
-    "wall_s": 0.54
+    "peak_mib": 14.0,
+    "wall_s": 0.31
   },
   "inputs": {
     "dependencies": [],
@@ -22,7 +22,7 @@
       ],
       [
         "src/controls.rs",
-        "b1d395869e897ca23e33c292667b51f2fb64858fbdad082b0dacd246a4429cca"
+        "81f1fedee5bc9c60e5def6a4d07354344aa9d1c5d2f4dd1de820e59fd4741b47"
       ],
       [
         "src/i18n.rs",
@@ -71,7 +71,7 @@
     "passed": 16
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "df82c0be39322a17bcf82030abbbd76dced5fc49865d70500b9e9453a637170e",
+  "surface_hash": "a3e5688ca5b925d38093ea6d9803f07447e06824bdba353af50f00495162efc9",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
