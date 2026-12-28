@@ -1,5 +1,6 @@
 /target/
 /private/
+/src/third_party/
 /start_agent.sh
 *.mp4
 *.mkv

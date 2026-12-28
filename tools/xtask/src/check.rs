@@ -169,6 +169,7 @@ fn walk_repo_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
             if name == "target"
                 || name == ".git"
                 || name == ".lico"
+                || name == "third_party"
                 || name == "node_modules"
                 || (dir == root && name == "private")
             {
