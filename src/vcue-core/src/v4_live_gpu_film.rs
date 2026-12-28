@@ -272,9 +272,17 @@ pub(crate) fn prepare_film_workflow(
     prompt: String,
     prompt_file_ref: Option<FileRef>,
     seed_opt: Option<u64>,
+    steps_override: Option<u32>,
     film: &LiveGpuFilmInputs,
     upload: Option<(&str, &str, LiveGpuTimeouts, &AtomicBool)>,
 ) -> Result<PreparedLiveWorkflow, String> {
+    if let Some(s) = steps_override {
+        if s != 4 && s != 8 {
+            return Err(format!(
+                "film graph refused: invalid --steps {s} (expected 4 or 8)"
+            ));
+        }
+    }
     if prompt.trim().is_empty() {
         return Err("film graph refused: prompt must not be empty".to_string());
     }
@@ -408,8 +416,9 @@ pub(crate) fn prepare_film_workflow(
         None => None,
     };
 
-    // 3. Build exact MiniMax H3 graph from ModelProfile dims/steps + inputs
+    // 3. Build exact MiniMax H3 graph from ModelProfile dims/steps (with optional --steps 4|8 override)
     let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
+    let effective_steps = steps_override.unwrap_or(profile.steps);
     let filename_prefix = format!("vcue_{}_{}", slugify_id(&shot.id), tier.as_str());
     let spec = FilmGraphSpec {
         prompt: prompt.clone(),
@@ -417,7 +426,7 @@ pub(crate) fn prepare_film_workflow(
         width: profile.width,
         height: profile.height,
         frames,
-        steps: profile.steps,
+        steps: effective_steps,
         first_image: first_remote,
         last_image: last_remote,
         guide_video: guide_remote,
@@ -582,6 +591,7 @@ pub fn dry_run_single_live_gpu_job(
             prompt_text,
             prompt_file_ref,
             req.seed,
+            req.steps_override,
             film,
             None,
         )?,
@@ -615,7 +625,7 @@ pub fn dry_run_single_live_gpu_job(
         seed: prepared.seed,
         width: profile.width,
         height: profile.height,
-        steps: profile.steps,
+        steps: req.steps_override.unwrap_or(profile.steps),
         frames: shot_ro.duration_frames,
         allow_live_gpu: catalog.allow_live_gpu,
         workflow_sha: prepared.payload_sha256,

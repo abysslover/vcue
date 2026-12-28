@@ -98,6 +98,7 @@ pub struct SingleLiveGpuJobRequest {
     pub prompt_file: Option<PathBuf>,
     pub negative_prompt_extra: Vec<String>,
     pub seed: Option<u64>,
+    pub steps_override: Option<u32>,
     pub workflow_template_path: Option<PathBuf>,
     pub require_external_workflow_template: bool,
     pub target_endpoint: String,
@@ -123,6 +124,7 @@ impl SingleLiveGpuJobRequest {
             prompt_file: None,
             negative_prompt_extra: Vec::new(),
             seed: None,
+            steps_override: None,
             workflow_template_path: None,
             require_external_workflow_template: cfg!(not(feature = "test-loopback")),
             target_endpoint: String::new(),
@@ -408,6 +410,7 @@ pub fn submit_single_live_gpu_job(
                 incoming_prompt.clone(),
                 prompt_file_ref.clone(),
                 req.seed,
+                req.steps_override,
                 film,
                 Some((
                     &effective_endpoint,

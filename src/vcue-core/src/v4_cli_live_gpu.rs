@@ -193,6 +193,20 @@ pub(crate) fn cmd_live_gpu_shot(
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     };
+    let steps_override = match parse_optional_u64_arg(args, "steps", "--steps") {
+        Ok(Some(4)) => Some(4u32),
+        Ok(Some(8)) => Some(8u32),
+        Ok(Some(other)) => {
+            return CommandOutcome::err(
+                "live-gpu-shot",
+                2,
+                opts.dry_run,
+                format!("invalid --steps '{other}': expected 4 or 8"),
+            )
+        }
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
     let first_frame = match parse_optional_path_arg(args, "first", "--first") {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
@@ -259,7 +273,8 @@ pub(crate) fn cmd_live_gpu_shot(
         && (has_film_media_flags
             || film_builder_flag
             || prompt_file.is_some()
-            || seed.is_some());
+            || seed.is_some()
+            || steps_override.is_some());
 
     let mut req = if use_film_builder {
         SingleLiveGpuJobRequest::film_shot(
@@ -280,6 +295,7 @@ pub(crate) fn cmd_live_gpu_shot(
 
     req.tier = tier;
     req.seed = seed;
+    req.steps_override = steps_override;
     if prompt_file.is_some() {
         req.prompt_file = prompt_file;
     }

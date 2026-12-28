@@ -432,8 +432,44 @@ fn live_gpu_shot_film_builder_e2e_uploads_recipe_dry_run_and_title_preservation(
     assert_eq!(dry_out.data["workflow"]["97"]["inputs"]["positive"], json!(["81", 0]));
     assert_eq!(dry_out.data["workflow"]["11"]["inputs"]["noise_seed"], 40);
     assert_eq!(dry_out.data["workflow"]["10"]["inputs"]["steps"], 4);
+    assert_eq!(dry_out.data["workflow"]["2"]["inputs"]["lora_name"], REF2VA_LORA_4STEP);
     assert_eq!(srv.st.lock().unwrap().uploads.len(), 0);
     assert_eq!(srv.st.lock().unwrap().prompts.len(), 0);
+
+    // 1b. --steps 8 overrides 4-step profile and switches LoRA (Ref2VA & FL2VA); invalid --steps refused
+    let mut args_8 = args.clone();
+    args_8["steps"] = json!(8);
+    let dry_8 = dispatch("live-gpu-shot", &args_8, &dry_opts);
+    assert!(dry_8.ok, "dry-run --steps 8 failed: {}", dry_8.human_text);
+    assert_eq!(dry_8.data["steps"], 8);
+    assert_eq!(dry_8.data["workflow"]["10"]["inputs"]["steps"], 8);
+    assert_eq!(dry_8.data["workflow"]["2"]["inputs"]["lora_name"], REF2VA_LORA_8STEP);
+
+    let dry_fl8 = dispatch(
+        "live-gpu-shot",
+        &json!({
+            "shot": SAMPLE_SHOT1_ID,
+            "prompt_file": prompt_p.display().to_string(),
+            "seed": 41,
+            "steps": 8,
+            "first": first_p.display().to_string(),
+            "node": "gpu1",
+            "gpu": 0,
+            "endpoint": srv.url(),
+            "confirm_single_click": true
+        }),
+        &dry_opts,
+    );
+    assert!(dry_fl8.ok, "dry-run FL2VA --steps 8 failed: {}", dry_fl8.human_text);
+    assert_eq!(dry_fl8.data["workflow"]["1"]["inputs"]["unet_name"], FL2VA_UNET);
+    assert_eq!(dry_fl8.data["workflow"]["2"]["inputs"]["lora_name"], FL2VA_LORA_8STEP);
+    assert_eq!(dry_fl8.data["workflow"]["10"]["inputs"]["steps"], 8);
+
+    let mut args_bad_steps = args.clone();
+    args_bad_steps["steps"] = json!(6);
+    let bad_steps = dispatch("live-gpu-shot", &args_bad_steps, &dry_opts);
+    assert!(!bad_steps.ok);
+    assert_eq!(bad_steps.exit_code, 2);
 
     // 2. Live execution via fake server: 5 unique uploads (first==ref0 deduped, last, ref_b, guide, voice) + 1 /prompt
     let live_opts = DispatchOptions {
