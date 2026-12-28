@@ -15,7 +15,9 @@ use crate::state_helpers::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use vcue_core::{
     discover_blender, evaluate_all_shots_blocking, load_v4_workspace_recovering_history,
     pose_presets_catalog, save_v4_workspace_pair, validate_chapter_line_timings,
@@ -28,6 +30,7 @@ use vcue_memguard::{Level, Limits};
 use vcue_model::{
     audit_project_tiers_with_history, load_json, ChangeImpactReport, ChapterTierSummary,
     ComputeClusterConfig, ProjectHistoryV4, ProjectV4, StaleStatus, PROJECT_V4_FILENAME,
+    REMARKS_V1_FILENAME,
 };
 use vcue_splice::read_process_rss_kib;
 
@@ -107,6 +110,27 @@ pub struct WebStudioState {
     pub blender_info: BlenderDiscoveryInfo,
     pub status_message: String,
     pub limits: Limits,
+    pub project_mtime_ms: u64,
+    pub remarks_mtime_ms: u64,
+    pub project_rev: u64,
+    pub remarks_rev: u64,
+    project_disk_sig: (u64, u32, u64),
+    remarks_disk_sig: (u64, u32, u64),
+}
+
+fn read_file_disk_sig(path: &Path) -> ((u64, u32, u64), u64) {
+    let Ok(meta) = fs::metadata(path) else {
+        return ((0, 0, 0), 0);
+    };
+    let len = meta.len();
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let mtime_ms = secs.saturating_mul(1000).saturating_add(u64::from(nanos / 1_000_000));
+    ((secs, nanos, len), mtime_ms)
 }
 
 impl WebStudioState {
@@ -137,6 +161,12 @@ impl WebStudioState {
             blender_info,
             status_message: String::new(),
             limits: Limits::default(),
+            project_mtime_ms: 0,
+            remarks_mtime_ms: 0,
+            project_rev: 0,
+            remarks_rev: 0,
+            project_disk_sig: (0, 0, 0),
+            remarks_disk_sig: (0, 0, 0),
         };
         state.reload_workspace_dir(&dir);
         state
@@ -190,6 +220,7 @@ impl WebStudioState {
         self.jobs = load_real_jobs(&dir);
         self.refresh_blender_info();
         self.refresh_derived();
+        self.sync_disk_markers(true);
 
         if project_loaded {
             self.record_recent_project(&dir);
@@ -233,6 +264,87 @@ impl WebStudioState {
             return Err(self.i18n.t("status.save_blocked").to_string());
         }
         save_v4_workspace_pair(&self.workspace_dir, &self.project, &self.history)
+    }
+
+    pub fn sync_disk_markers(&mut self, bump_rev: bool) {
+        let (p_sig, p_ms) = read_file_disk_sig(&self.workspace_dir.join(PROJECT_V4_FILENAME));
+        let (r_sig, r_ms) = read_file_disk_sig(&self.workspace_dir.join(REMARKS_V1_FILENAME));
+        if p_sig != self.project_disk_sig || bump_rev {
+            self.project_disk_sig = p_sig;
+            self.project_mtime_ms = if p_ms > 0 {
+                p_ms.max(self.project_mtime_ms)
+            } else {
+                0
+            };
+            self.project_rev = self.project_rev.saturating_add(1);
+        }
+        if r_sig != self.remarks_disk_sig || bump_rev {
+            self.remarks_disk_sig = r_sig;
+            self.remarks_mtime_ms = if r_ms > 0 {
+                r_ms.max(self.remarks_mtime_ms)
+            } else {
+                0
+            };
+            self.remarks_rev = self.remarks_rev.saturating_add(1);
+        }
+    }
+
+    /// Lightweight `fs::metadata` check for external edits to `vcue_project.json` or
+    /// `vcue_remarks.json` (zero allocation when unchanged). Reloads project/history cleanly
+    /// if `vcue_project.json` changed on disk. Returns `(project_changed, remarks_changed)`.
+    pub fn check_and_reload_external_changes(&mut self) -> (bool, bool) {
+        if self.is_demo {
+            return (false, false);
+        }
+        let mut project_changed = false;
+        let mut remarks_changed = false;
+
+        let proj_path = self.workspace_dir.join(PROJECT_V4_FILENAME);
+        let (p_sig, p_ms) = read_file_disk_sig(&proj_path);
+        if p_sig != self.project_disk_sig {
+            self.project_disk_sig = p_sig;
+            self.project_mtime_ms = if p_ms > 0 {
+                p_ms.max(self.project_mtime_ms.saturating_add(1))
+            } else {
+                0
+            };
+            self.project_rev = self.project_rev.saturating_add(1);
+            project_changed = true;
+            if p_sig != (0, 0, 0) {
+                if let Ok((p, mut h, hist_warn)) =
+                    load_v4_workspace_recovering_history(&self.workspace_dir)
+                {
+                    let mut errs = Vec::new();
+                    if let Some(w) = hist_warn {
+                        errs.push(w);
+                    }
+                    if let Some(note) = h.interrupted_job_note.take() {
+                        errs.push(self.i18n.tf("status.interrupted_job", &[("note", &note)]));
+                    }
+                    self.project = p;
+                    self.history = h;
+                    self.project_loaded = true;
+                    self.missing_project = false;
+                    self.base_load_errors = errs;
+                    self.refresh_derived();
+                }
+            }
+        }
+
+        let rem_path = self.workspace_dir.join(REMARKS_V1_FILENAME);
+        let (r_sig, r_ms) = read_file_disk_sig(&rem_path);
+        if r_sig != self.remarks_disk_sig {
+            self.remarks_disk_sig = r_sig;
+            self.remarks_mtime_ms = if r_ms > 0 {
+                r_ms.max(self.remarks_mtime_ms.saturating_add(1))
+            } else {
+                0
+            };
+            self.remarks_rev = self.remarks_rev.saturating_add(1);
+            remarks_changed = true;
+        }
+
+        (project_changed, remarks_changed)
     }
 
     pub fn refresh_derived(&mut self) {
@@ -565,6 +677,10 @@ impl WebStudioState {
             "rss_mib": rss_mib,
             "mem_level": mem_level,
             "status_message": self.status_message,
+            "project_rev": self.project_rev,
+            "remarks_rev": self.remarks_rev,
+            "project_mtime_ms": self.project_mtime_ms,
+            "remarks_mtime_ms": self.remarks_mtime_ms,
         })
     }
 

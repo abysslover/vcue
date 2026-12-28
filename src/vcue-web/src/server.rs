@@ -8,6 +8,7 @@ use crate::api_keyframe;
 use crate::api_media_repair;
 use crate::api_project;
 use crate::api_remarks;
+use crate::api_watch;
 use crate::http::{read_http_request, verify_localhost_security, HttpRequest, HttpResponse};
 use crate::state::WebStudioState;
 use crate::ui_assets;
@@ -197,6 +198,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
     // Media streaming (with strict canonicalized workspace traversal guard + 206 Range support)
     if method == "GET" && req.raw_path.starts_with("/api/media/") {
         return api_media_repair::handle_media_get(req, state);
+    }
+
+    // V10 Unified Watch & zero-refresh version poller routes
+    if let Some(resp) = api_watch::try_route(method, req, state) {
+        return resp;
     }
 
     // Project, filesystem, language, theme, undo/redo routes

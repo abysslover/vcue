@@ -1,13 +1,17 @@
-//! REST API endpoints for V8 Director Remarks (`vcue_remarks.json`):
-//! - `GET  /api/remarks` (optional `?since=<seq|id|ts>&open_only=1`)
-//! - `POST /api/remarks/add`
+//! REST API endpoints for V8/V10 Director Remarks (`vcue_remarks.json`):
+//! - `GET  /api/remarks` (optional `?since=<seq|id|ts>&open_only=1`, includes `lico_session`)
+//! - `POST /api/remarks/lico-session`
+//! - `POST /api/remarks/add` (auto-fills `video_path` & dispatches background Lico send)
 //! - `POST /api/remarks/reply`
 
 use crate::http::{HttpRequest, HttpResponse};
 use crate::state::WebStudioState;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use vcue_core::{add_remark, list_remarks, reply_remark};
+use vcue_core::{
+    add_remark, get_remarks_lico_session, list_remarks, reply_remark, set_remarks_lico_session,
+    spawn_lico_remark_send, update_remark_lico_state,
+};
 use vcue_model::{RemarkContext, RemarkStatus};
 
 pub fn try_route(
@@ -17,6 +21,7 @@ pub fn try_route(
 ) -> Option<HttpResponse> {
     match (method, req.path.as_str()) {
         ("GET", "/api/remarks") => Some(handle_list_remarks(req, state)),
+        ("POST", "/api/remarks/lico-session") => Some(handle_set_lico_session(req, state)),
         ("POST", "/api/remarks/add") => Some(handle_add_remark(req, state)),
         ("POST", "/api/remarks/reply") => Some(handle_reply_remark(req, state)),
         _ => None,
@@ -60,6 +65,7 @@ fn handle_list_remarks(
     let since = req.query_param("since").map(str::trim).filter(|s| !s.is_empty());
     let open_only = parse_bool_query(req.query_param("open_only"));
 
+    let lico_session = get_remarks_lico_session(&ws).ok().flatten();
     match list_remarks(&ws, since, open_only) {
         Ok(remarks) => {
             let open_count = remarks
@@ -72,9 +78,42 @@ fn handle_list_remarks(
                 "count": remarks.len(),
                 "open_count": open_count,
                 "replied_count": replied_count,
+                "lico_session": lico_session,
                 "remarks": remarks,
             }))
         }
+        Err(e) => HttpResponse::bad_request(e),
+    }
+}
+
+fn handle_set_lico_session(
+    req: &HttpRequest,
+    state: &Arc<Mutex<WebStudioState>>,
+) -> HttpResponse {
+    let body = match req.json_body() {
+        Ok(b) => b,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    let raw_session = body
+        .get("session")
+        .or_else(|| body.get("lico_session"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (ws, is_demo) = {
+        let st = lock_state(state);
+        (st.workspace_dir.clone(), st.is_demo)
+    };
+    if is_demo {
+        return HttpResponse::bad_request("cannot configure Lico session in demo mode");
+    }
+
+    match set_remarks_lico_session(&ws, raw_session) {
+        Ok(saved) => HttpResponse::ok_json(&json!({
+            "ok": true,
+            "lico_session": saved,
+        })),
         Err(e) => HttpResponse::bad_request(e),
     }
 }
@@ -92,7 +131,7 @@ fn handle_add_remark(
     };
 
     let ctx_src = body.get("context").unwrap_or(&body);
-    let context = RemarkContext {
+    let mut context = RemarkContext {
         tab: opt_str(ctx_src, &["tab"])
             .or_else(|| opt_str(&body, &["tab"]))
             .unwrap_or_else(|| "general".to_string()),
@@ -148,19 +187,44 @@ fn handle_add_remark(
             .and_then(Value::as_f64),
     };
 
-    let (ws, is_demo) = {
+    let (ws, is_demo, selected_video_path) = {
         let st = lock_state(state);
-        (st.workspace_dir.clone(), st.is_demo)
+        let auto_vid = if context.video_path.is_none() {
+            context.shot_id.as_deref().and_then(|sid| {
+                let shot = st.project.shot(sid)?;
+                let take_id = shot.selected_take_id.as_deref()?;
+                st.project.take(take_id).map(|t| t.video.path.clone())
+            })
+        } else {
+            None
+        };
+        (st.workspace_dir.clone(), st.is_demo, auto_vid)
     };
     if is_demo {
         return HttpResponse::bad_request("cannot persist remarks in demo mode");
     }
+    if context.video_path.is_none() {
+        context.video_path = selected_video_path;
+    }
 
     match add_remark(&ws, &text, context) {
-        Ok(remark) => HttpResponse::ok_json(&json!({
-            "ok": true,
-            "remark": remark,
-        })),
+        Ok(mut remark) => {
+            let mut lico_dispatched = false;
+            if let Ok(Some(session)) = get_remarks_lico_session(&ws) {
+                if let Ok(updated) =
+                    update_remark_lico_state(&ws, &remark.id, Some(&session), "sending", None)
+                {
+                    remark = updated;
+                }
+                spawn_lico_remark_send(ws.clone(), remark.id.clone(), session);
+                lico_dispatched = true;
+            }
+            HttpResponse::ok_json(&json!({
+                "ok": true,
+                "lico_dispatched": lico_dispatched,
+                "remark": remark,
+            }))
+        }
         Err(e) => HttpResponse::bad_request(e),
     }
 }

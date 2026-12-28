@@ -4,7 +4,7 @@
 pub const JS_CORE: &str = r#####"(function () {
   const S = {
     data: null,
-    activeTab: "plan",
+    activeTab: "watch",
     showStart: false,
     selectedShotIdx: 0,
     busy: false,
@@ -240,6 +240,7 @@ pub const JS_CORE: &str = r#####"(function () {
 
     const blockingActiveCount = shots.filter((sh) => sh.blocking && sh.blocking.mode && sh.blocking.mode !== "none").length;
     const tabs = [
+      { id: "watch", label: t("header.tab.watch", "0. Watch"), count: String(shots.length) },
       { id: "plan", label: t("header.tab.plan", "1. Plan"), count: String(shots.length) },
       { id: "characters", label: t("header.tab.characters", "2. Characters"), count: String(sheets.length) },
       { id: "blocking", label: t("header.tab.blocking", "3. Blocking"), count: blockingActiveCount + "/" + shots.length },
@@ -575,29 +576,39 @@ pub const JS_CORE: &str = r#####"(function () {
     const main = document.getElementById("studio-main");
     if (!main) return;
     if (S.showStart || !S.data.project_loaded) {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = renderStartScreen();
+    } else if (S.activeTab === "watch") {
+      main.innerHTML = window.VCUE.renderWatchTab();
+      if (window.VCUE.afterRenderWatchTab) window.VCUE.afterRenderWatchTab();
     } else if (S.activeTab === "plan") {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderPlanTab();
     } else if (S.activeTab === "characters") {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderCharactersTab();
     } else if (S.activeTab === "blocking") {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderBlockingTab();
       if (window.VCUE.afterRenderBlockingTab) window.VCUE.afterRenderBlockingTab();
     } else if (S.activeTab === "audio") {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderAudioTab();
     } else if (S.activeTab === "video") {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderVideoTab();
       window.VCUE.afterRenderVideoTab();
     } else if (S.activeTab === "export") {
+      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderExportTab();
     }
     renderModal();
   }
 
   async function handleCoreAction(act, el) {
-    const enterStudio = (res) => { if (res) { S.showStart = false; S.activeTab = "plan"; render(); } };
+    const enterStudio = (res) => { if (res) { S.showStart = false; S.activeTab = "watch"; if (window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData(); render(); } };
     switch (act) {
-      case "tab": S.activeTab = el.dataset.tab || "plan"; S.showStart = false; render(); return true;
+      case "tab": S.activeTab = el.dataset.tab || "watch"; S.showStart = false; if (S.activeTab === "watch" && window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData(); render(); return true;
       case "toggle-start": S.showStart = !S.showStart; render(); return true;
       case "close-start": S.showStart = false; render(); return true;
       case "set-lang": await apiPost("/api/lang", { code: el.dataset.code || "en" }); return true;
@@ -680,6 +691,7 @@ pub const JS_CORE: &str = r#####"(function () {
       ev.stopPropagation();
       const act = btn.dataset.act;
       if (await handleCoreAction(act, btn)) return;
+      if (window.VCUE.handleWatchAction && await window.VCUE.handleWatchAction(act, btn)) return;
       if (window.VCUE.handlePlanCharsAction && await window.VCUE.handlePlanCharsAction(act, btn)) return;
       if (window.VCUE.handleBlockingAction && await window.VCUE.handleBlockingAction(act, btn)) return;
       if (window.VCUE.handleFirstFrameAction && await window.VCUE.handleFirstFrameAction(act, btn)) return;
@@ -721,6 +733,7 @@ pub const JS_CORE: &str = r#####"(function () {
         if (nextInp) { nextInp.focus(); if (pos != null) nextInp.setSelectionRange(pos, pos); }
         return;
       }
+      if (window.VCUE.handleWatchInput) window.VCUE.handleWatchInput(act, el);
       if (window.VCUE.handleAudioVideoInput) window.VCUE.handleAudioVideoInput(act, el);
     });
 
@@ -736,10 +749,12 @@ pub const JS_CORE: &str = r#####"(function () {
         if ((k === "z" && ev.shiftKey) || k === "y") { ev.preventDefault(); await apiPost("/api/redo", {}); return; }
       }
       if (isEditableTarget(ev.target) || S.modal) return;
+      if (window.VCUE.handleWatchKeydown && window.VCUE.handleWatchKeydown(ev)) return;
       if (ev.key === "d" || ev.key === "D") { S.modal = { type: "diag" }; renderModal(); return; }
-      if (S.data && S.data.project_loaded && !S.showStart && ["1", "2", "3", "4", "5", "6"].includes(ev.key)) {
-        const map = { "1": "plan", "2": "characters", "3": "blocking", "4": "audio", "5": "video", "6": "export" };
+      if (S.data && S.data.project_loaded && !S.showStart && ["0", "1", "2", "3", "4", "5", "6"].includes(ev.key)) {
+        const map = { "0": "watch", "1": "plan", "2": "characters", "3": "blocking", "4": "audio", "5": "video", "6": "export" };
         S.activeTab = map[ev.key];
+        if (S.activeTab === "watch" && window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData();
         render();
       }
     });
@@ -760,10 +775,13 @@ pub const JS_CORE: &str = r#####"(function () {
     apiGet,
     apiPost,
     openPicker,
+    hydrateState,
+    renderHeader,
     render,
     boot: function () {
       bindGlobalEvents();
       refreshState();
+      if (window.VCUE.startVersionPoller) window.VCUE.startVersionPoller();
     }
   };
 })();

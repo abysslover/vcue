@@ -5,8 +5,9 @@
 //! `ui_js_audio_video.rs`) and assembled once via `OnceLock`.
 
 use crate::{
-    ui_css, ui_css_blocking, ui_js_audio_video, ui_js_bgm, ui_js_blocking, ui_js_blocking_stage,
-    ui_js_core, ui_js_first_frame, ui_js_plan_chars,
+    ui_css, ui_css_blocking, ui_css_watch, ui_js_audio_video, ui_js_bgm, ui_js_blocking,
+    ui_js_blocking_stage, ui_js_core, ui_js_first_frame, ui_js_plan_chars, ui_js_watch,
+    ui_js_watch_panels,
 };
 use std::sync::OnceLock;
 
@@ -48,11 +49,16 @@ pub fn render_app_css() -> &'static str {
     static CSS_BUNDLE: OnceLock<String> = OnceLock::new();
     CSS_BUNDLE
         .get_or_init(|| {
-            let cap = ui_css::STUDIO_CSS.len() + ui_css_blocking::BLOCKING_CSS.len() + 8;
+            let cap = ui_css::STUDIO_CSS.len()
+                + ui_css_blocking::BLOCKING_CSS.len()
+                + ui_css_watch::WATCH_CSS.len()
+                + 16;
             let mut out = String::with_capacity(cap);
             out.push_str(ui_css::STUDIO_CSS);
             out.push('\n');
             out.push_str(ui_css_blocking::BLOCKING_CSS);
+            out.push('\n');
+            out.push_str(ui_css_watch::WATCH_CSS);
             out
         })
         .as_str()
@@ -63,16 +69,22 @@ pub fn render_app_js() -> &'static str {
     JS_BUNDLE
         .get_or_init(|| {
             let cap = ui_js_core::JS_CORE.len()
+                + ui_js_watch_panels::JS_WATCH_PANELS.len()
+                + ui_js_watch::JS_WATCH.len()
                 + ui_js_plan_chars::JS_PLAN_CHARS.len()
                 + ui_js_blocking_stage::JS_BLOCKING_STAGE.len()
                 + ui_js_blocking::JS_BLOCKING.len()
                 + ui_js_first_frame::JS_FIRST_FRAME.len()
                 + ui_js_bgm::JS_BGM_CANDIDATES.len()
                 + ui_js_audio_video::JS_AUDIO_VIDEO.len()
-                + 128;
+                + 160;
             let mut out = String::with_capacity(cap);
             out.push_str("\"use strict\";\n");
             out.push_str(ui_js_core::JS_CORE);
+            out.push('\n');
+            out.push_str(ui_js_watch_panels::JS_WATCH_PANELS);
+            out.push('\n');
+            out.push_str(ui_js_watch::JS_WATCH);
             out.push('\n');
             out.push_str(ui_js_plan_chars::JS_PLAN_CHARS);
             out.push('\n');
@@ -103,9 +115,20 @@ mod tests {
         assert!(css.contains(".blender-gallery"));
         assert!(css.contains(".gate-chip"));
         assert!(css.contains(".ff-strip"));
+        assert!(css.contains(".watch-shell"));
+        assert!(css.contains(".watch-wave-canvas"));
+        assert!(css.contains(".btn-fixed-again"));
 
         let js = render_app_js();
         for needle in [
+            "0. Watch",
+            "header.tab.watch",
+            "renderWatchTab",
+            "afterRenderWatchTab",
+            "/api/v0/watch",
+            "/api/version",
+            "/api/remarks/lico-session",
+            "remarks.fixed_watch_again",
             "renderFirstFrameSection",
             "handleFirstFrameAction",
             "renderBgmCandidatesSection",
