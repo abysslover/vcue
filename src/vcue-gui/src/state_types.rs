@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
 use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
-use vcue_model::{ProjectV4, RemarkEntry};
+use vcue_model::{ProjectV4, RemarkAbout, RemarkEntry};
 use vcue_splice::RgbFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,10 +179,11 @@ pub struct BgmUiState {
     pub chapter_mix_path: Option<PathBuf>,
 }
 
-/// UI state for V8 Always-Visible Remarks dock bar and V14 Bulletin Board drawer.
+/// UI state for V8 Always-Visible Remarks dock bar and V14/V16 Bulletin Board drawer.
 #[derive(Clone, Debug, Default)]
 pub struct RemarksUiState {
     pub input_text: String,
+    pub selected_about: RemarkAbout,
     pub lico_session: Option<String>,
     pub lico_session_input: String,
     pub show_drawer: bool,
@@ -190,12 +191,14 @@ pub struct RemarksUiState {
     pub board_filter: u8,
     pub board_page: usize,
     pub expanded_remark: Option<usize>,
+    pub prior_frame_cache: Option<(String, RgbFrame)>,
     pub items: Vec<RemarkEntry>,
 }
 
 impl RemarksUiState {
     pub fn reset_for_workspace(&mut self) {
         self.input_text.clear();
+        self.selected_about = RemarkAbout::Video;
         self.lico_session = None;
         self.lico_session_input.clear();
         self.show_drawer = false;
@@ -203,6 +206,7 @@ impl RemarksUiState {
         self.board_filter = 0;
         self.board_page = 0;
         self.expanded_remark = None;
+        self.prior_frame_cache = None;
         self.items.clear();
     }
 }

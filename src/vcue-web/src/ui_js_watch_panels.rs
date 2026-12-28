@@ -247,6 +247,7 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
 
     const total = Math.max(1, totalFrames);
     for (const r of (W.remarks || [])) {
+      if (r && r.version_state && r.version_state !== "current") continue;
       const c = r.context || {};
       const g = c.range_start_global != null ? c.range_start_global : c.global_frame;
       if (g == null) continue;
@@ -331,12 +332,75 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     return html;
   }
 
+  function isPriorRemark(r) { return !!(r && r.version_state && r.version_state !== "current"); }
+
   function remarkBoardStatus(r) {
     const hasReply = !!(r && r.reply && String(r.reply).trim());
-    if (!hasReply) return "waiting";
+    if (!hasReply) {
+      if (r && (r.status === "done" || r.status === "wont_fix")) return "answered";
+      return "waiting";
+    }
     if (r.status === "open") return "in_progress";
     if (r.status === "done" && r.fixed_watch_again === true) return "fixed";
     return "answered";
+  }
+
+  function remarkAboutLabel(ab) {
+    if (ab === "voice") return t("remarks.about.voice", "Voice");
+    if (ab === "music") return t("remarks.about.music", "Music");
+    return t("remarks.about.video", "Video");
+  }
+
+  function renderPriorOldVideoHtml(r, fps) {
+    if (!r || !r.old_video_url) return "";
+    const f = (r.context && r.context.local_frame != null) ? Number(r.context.local_frame) : 0;
+    const seekSec = (Math.max(0, f) / Math.max(1, fps || 24)).toFixed(3);
+    return '<div class="rem-prior-old-wrap">' +
+      '<video class="rem-prior-old-video" src="' + esc(r.old_video_url) + '" preload="metadata" controls muted onloadedmetadata="try{this.currentTime=' + seekSec + ';}catch(_){}"></video>' +
+      '<span class="section-sub">' + esc(t("remarks.prior.old_frame_title", "Frame from that version")) + " (f" + f + ")</span>" +
+    "</div>";
+  }
+
+  function renderShotPriorBarHtml(W, activeShotId, fps) {
+    if (!activeShotId) return "";
+    const list = (W.remarks || []).slice().reverse().filter((r) => isPriorRemark(r) && r.context && r.context.shot_id === activeShotId);
+    if (!list.length) return "";
+    const hdr = tf("remarks.prior.shot_collapsed", { count: list.length }, "Prior version remarks: " + list.length);
+    let body = "";
+    if (W.shotPriorOpen) {
+      body = list.map((r) => {
+        const badge = r.version_state === "unknown"
+          ? t("remarks.version.unknown_badge", "Unknown Version")
+          : t("remarks.version.prior_badge", "Prior Version");
+        return '<div class="rem-prior-card">' +
+          renderPriorOldVideoHtml(r, fps) +
+          '<div class="rem-prior-body">' +
+            '<div class="row-between">' +
+              '<div class="row">' +
+                '<span class="mono"><strong>' + esc(r.id) + "</strong></span>" +
+                '<span class="rem-prior-badge">' + esc(badge) + "</span>" +
+                '<span class="pill">' + esc(remarkAboutLabel(r.about)) + "</span>" +
+                '<span class="watch-ctx-pill">' + esc(formatContextPill(r.context || {})) + "</span>" +
+              "</div>" +
+              '<div class="rem-prior-actions">' +
+                '<button class="btn btn-xs" data-act="watch-resolve-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.resolve", "Resolved")) + "</button>" +
+                '<button class="btn btn-xs btn-primary" data-act="watch-carry-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.still_here", "Still Here")) + "</button>" +
+                '<button class="btn btn-xs" data-act="watch-jump-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.watch_current_frame", "Watch current version frame")) + "</button>" +
+              "</div>" +
+            "</div>" +
+            '<div class="watch-remark-text">' + esc(r.text || "") + "</div>" +
+            (r.reply ? '<div class="watch-remark-reply">' + esc(tf("remarks.reply_prefix", { text: r.reply }, "Reply: " + r.reply)) + "</div>" : "") +
+          "</div>" +
+        "</div>";
+      }).join("");
+    }
+    return '<div class="rem-shot-prior-bar">' +
+      '<button class="rem-shot-prior-toggle" data-act="watch-toggle-shot-prior">' +
+        '<span>' + esc(hdr) + " (" + esc(activeShotId) + ")</span>" +
+        '<span>' + (W.shotPriorOpen ? "▴" : "▾") + "</span>" +
+      "</button>" +
+      body +
+    "</div>";
   }
 
   function remarkStatusLabel(st) {
@@ -386,21 +450,26 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
     "</aside>";
   }
 
-  function renderRemarksListHtml(W) {
+  function renderRemarksListHtml(W, activeShotId, fps) {
     const remarks = W.remarks || [];
     const defaultLicoSession = W.licoSession || "";
-    const counts = { all: remarks.length, waiting: 0, in_progress: 0, fixed: 0, answered: 0 };
-    for (const r of remarks) counts[remarkBoardStatus(r)]++;
+    const counts = { all: 0, waiting: 0, in_progress: 0, fixed: 0, answered: 0, prior: 0 };
+    for (const r of remarks) {
+      if (isPriorRemark(r)) counts.prior++;
+      else { counts.all++; counts[remarkBoardStatus(r)]++; }
+    }
 
+    const shotPriorHtml = renderShotPriorBarHtml(W, activeShotId, fps);
     const activeFilter = W.boardFilter || "all";
     const filterDefs = [
       ["all", t("remarks.board.filter.all", "All"), counts.all],
       ["waiting", t("remarks.board.status.waiting", "Waiting"), counts.waiting],
       ["in_progress", t("remarks.board.status.in_progress", "In Progress"), counts.in_progress],
       ["fixed", t("remarks.board.status.fixed", "Fixed"), counts.fixed],
-      ["answered", t("remarks.board.status.answered", "Answered"), counts.answered]
+      ["answered", t("remarks.board.status.answered", "Answered"), counts.answered],
+      ["prior", t("remarks.board.filter.prior", "Prior Version"), counts.prior]
     ];
-    const filtersHtml = '<div class="rem-board-filters">' +
+    const filtersHtml = shotPriorHtml + '<div class="rem-board-filters">' +
       filterDefs.map(([key, lbl, cnt]) =>
         '<button class="rem-board-filter' + (activeFilter === key ? " active" : "") + '" data-act="watch-board-filter" data-filter="' + key + '">' +
           esc(lbl) + " (" + cnt + ")</button>"
@@ -408,7 +477,11 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       '<span class="section-sub" style="margin-left:auto">' + esc(t("remarks.board.click_row_hint", "Click a row to expand")) + "</span>" +
     "</div>";
 
-    const ordered = remarks.slice().reverse().filter((r) => activeFilter === "all" || remarkBoardStatus(r) === activeFilter);
+    const ordered = remarks.slice().reverse().filter((r) => {
+      if (activeFilter === "prior") return isPriorRemark(r);
+      if (isPriorRemark(r)) return false;
+      return activeFilter === "all" || remarkBoardStatus(r) === activeFilter;
+    });
     if (!ordered.length) {
       return filtersHtml + '<div class="section-sub" style="padding:6px 2px">' + esc(t("remarks.empty", "No remarks yet.")) + "</div>";
     }
@@ -433,35 +506,44 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
           '<td class="rem-col-when">' + esc(fmtShortTime(r.created_at)) + "</td>" +
         "</tr>";
       if (expanded) {
+        const prior = isPriorRemark(r);
         const sess = r.lico_session || defaultLicoSession || "lico";
-        const isFixed = r.fixed_watch_again === true;
-        const btnLbl = isFixed
-          ? t("remarks.fixed_watch_again", "Fixed - Watch again")
-          : t("remarks.board.watch_spot", "Watch this spot");
+        const isFixed = !prior && r.fixed_watch_again === true;
+        const btnLbl = prior
+          ? t("remarks.prior.watch_current_frame", "Watch current version frame")
+          : (isFixed ? t("remarks.fixed_watch_again", "Fixed - Watch again") : t("remarks.board.watch_spot", "Watch this spot"));
         let licoPill = "";
-        if (r.lico_status === "sending") {
-          licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_sending", { session: sess }, "Sending...")) + "</span>";
-        } else if (r.lico_status === "replied") {
-          licoPill = '<span class="pill pill-ok">' + esc(tf("remarks.lico_replied", { session: sess }, "Replied")) + "</span>";
-        } else if (r.lico_status === "offline_saved") {
-          licoPill = '<span class="pill">' + esc(t("remarks.lico_offline", "Saved locally (Lico offline)")) + "</span>";
-        }
+        if (r.lico_status === "sending") licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_sending", { session: sess }, "Sending...")) + "</span>";
+        else if (r.lico_status === "replied") licoPill = '<span class="pill pill-ok">' + esc(tf("remarks.lico_replied", { session: sess }, "Replied")) + "</span>";
+        else if (r.lico_status === "offline_saved") licoPill = '<span class="pill">' + esc(t("remarks.lico_offline", "Saved locally (Lico offline)")) + "</span>";
+        const verPill = prior
+          ? '<span class="rem-prior-badge">' + esc(r.version_state === "unknown" ? t("remarks.version.unknown_badge", "Unknown Version") : t("remarks.version.prior_badge", "Prior Version")) + "</span>"
+          : "";
+        const priorBtns = prior
+          ? '<button class="btn btn-xs" data-act="watch-resolve-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.resolve", "Resolved")) + "</button>" +
+            '<button class="btn btn-xs btn-primary" data-act="watch-carry-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.still_here", "Still Here")) + "</button>"
+          : "";
         html +=
           '<tr class="rem-board-detail-row"><td colspan="5">' +
-            '<div class="rem-board-detail">' +
-              '<div class="row-between">' +
-                '<div class="row">' +
-                  '<span class="mono"><strong>' + esc(r.id) + "</strong></span>" +
-                  '<span class="watch-ctx-pill">' + esc(loc) + "</span>" +
-                  licoPill +
+            '<div class="' + (prior ? "rem-prior-card" : "rem-board-detail") + '">' +
+              (prior ? renderPriorOldVideoHtml(r, fps) : "") +
+              '<div class="rem-prior-body">' +
+                '<div class="row-between">' +
+                  '<div class="row">' +
+                    '<span class="mono"><strong>' + esc(r.id) + "</strong></span>" +
+                    '<span class="pill">' + esc(remarkAboutLabel(r.about)) + "</span>" +
+                    verPill +
+                    '<span class="watch-ctx-pill">' + esc(loc) + "</span>" +
+                    licoPill +
+                  "</div>" +
+                  '<div class="rem-prior-actions">' +
+                    priorBtns +
+                    '<button class="btn btn-xs ' + (isFixed ? "btn-fixed-again" : "btn-primary") + '" data-act="' + (isFixed ? "watch-fixed-again" : "watch-jump-remark") + '" data-remark-id="' + esc(r.id) + '">' + esc(btnLbl) + "</button>" +
+                  "</div>" +
                 "</div>" +
-                '<button class="btn btn-xs ' + (isFixed ? "btn-fixed-again" : "btn-primary") + '" data-act="' + (isFixed ? "watch-fixed-again" : "watch-jump-remark") + '" data-remark-id="' + esc(r.id) + '">' +
-                  esc(btnLbl) + "</button>" +
+                '<div class="watch-remark-text">' + esc(r.text || "") + "</div>" +
+                (r.reply ? '<div class="watch-remark-reply">' + esc(tf("remarks.reply_prefix", { text: r.reply }, "Reply: " + r.reply)) + "</div>" : "") +
               "</div>" +
-              '<div class="watch-remark-text">' + esc(r.text || "") + "</div>" +
-              (r.reply
-                ? '<div class="watch-remark-reply">' + esc(tf("remarks.reply_prefix", { text: r.reply }, "Reply: " + r.reply)) + "</div>"
-                : "") +
             "</div>" +
           "</td></tr>";
       }

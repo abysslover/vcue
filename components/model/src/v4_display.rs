@@ -1,7 +1,152 @@
 //! Display-name helpers for character reference sheets (V13) and bulletin-board status
 //! classification for director remarks (V14).
 
-use crate::{ProjectV4, RemarkEntry, RemarkStatus, Sheet};
+use crate::{ProjectV4, RemarkAbout, RemarkEntry, RemarkStatus, Sheet};
+
+/// Version alignment state of a remark against the active `ProjectV4` media (V16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemarkVersionState {
+    /// Belongs to the currently selected take / audio version.
+    Current,
+    /// Belongs to an earlier take / audio version (archived, never deleted).
+    PriorVersion,
+    /// Legacy remark lacking version metadata (`video_path`/`take_id`) while the shot has a take.
+    UnknownVersion,
+}
+
+impl RemarkVersionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::PriorVersion => "prior",
+            Self::UnknownVersion => "unknown",
+        }
+    }
+
+    pub fn is_current(self) -> bool {
+        self == Self::Current
+    }
+
+    pub fn is_prior(self) -> bool {
+        self != Self::Current
+    }
+}
+
+/// Collect sorted voice WAV paths attached to `shot_id` in `project`.
+pub fn current_shot_voice_paths(project: &ProjectV4, shot_id: &str) -> Vec<String> {
+    let Some(shot) = project.shot(shot_id) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = shot
+        .lines
+        .iter()
+        .filter_map(|lr| project.line(&lr.line_id))
+        .filter(|l| !l.subtitle_only)
+        .filter_map(|l| l.audio.as_ref().map(|a| a.path.trim().replace('\\', "/")))
+        .filter(|p| !p.is_empty())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Collect sorted active BGM audio paths for `project`.
+pub fn current_chapter_music_paths(project: &ProjectV4) -> Vec<String> {
+    let mut paths: Vec<String> = project
+        .chapter
+        .bgm_regions
+        .iter()
+        .map(|r| r.audio.path.trim().replace('\\', "/"))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if let Some(cand) = project.chapter.selected_bgm_candidate() {
+        let p = cand.audio.path.trim().replace('\\', "/");
+        if !p.is_empty() {
+            paths.push(p);
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn norm_rel_path(p: &str) -> String {
+    p.trim().replace('\\', "/")
+}
+
+/// Evaluate whether `entry` applies to the currently selected media version in `project` (V16).
+pub fn remark_version_state(project: &ProjectV4, entry: &RemarkEntry) -> RemarkVersionState {
+    match entry.effective_about() {
+        RemarkAbout::Video => {
+            let Some(sid) = entry.context.shot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                return RemarkVersionState::Current;
+            };
+            let cur_take = project
+                .shot(sid)
+                .and_then(|s| s.selected_take_id.as_deref())
+                .and_then(|tid| project.take(tid));
+
+            let saved_tid = entry.context.take_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let saved_vpath = entry.context.video_path.as_deref().map(norm_rel_path).filter(|s| !s.is_empty());
+
+            match (cur_take, saved_tid, saved_vpath) {
+                (Some(tk), Some(tid), _) => {
+                    if tk.id == tid {
+                        RemarkVersionState::Current
+                    } else {
+                        RemarkVersionState::PriorVersion
+                    }
+                }
+                (Some(tk), None, Some(vp)) => {
+                    if norm_rel_path(&tk.video.path) == vp {
+                        RemarkVersionState::Current
+                    } else {
+                        RemarkVersionState::PriorVersion
+                    }
+                }
+                (Some(_), None, None) => RemarkVersionState::UnknownVersion,
+                (None, Some(_), _) | (None, None, Some(_)) => RemarkVersionState::PriorVersion,
+                (None, None, None) => RemarkVersionState::Current,
+            }
+        }
+        RemarkAbout::Voice => {
+            let Some(ref saved) = entry.context.audio_paths else {
+                return RemarkVersionState::Current;
+            };
+            let Some(sid) = entry.context.shot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                return RemarkVersionState::Current;
+            };
+            let mut saved_norm: Vec<String> = saved.iter().map(|s| norm_rel_path(s)).filter(|s| !s.is_empty()).collect();
+            saved_norm.sort();
+            saved_norm.dedup();
+            let cur = current_shot_voice_paths(project, sid);
+            if saved_norm == cur {
+                RemarkVersionState::Current
+            } else {
+                RemarkVersionState::PriorVersion
+            }
+        }
+        RemarkAbout::Music => {
+            let Some(ref saved) = entry.context.audio_paths else {
+                return RemarkVersionState::Current;
+            };
+            let mut saved_norm: Vec<String> = saved.iter().map(|s| norm_rel_path(s)).filter(|s| !s.is_empty()).collect();
+            saved_norm.sort();
+            saved_norm.dedup();
+            let cur = current_chapter_music_paths(project);
+            if saved_norm == cur {
+                RemarkVersionState::Current
+            } else {
+                RemarkVersionState::PriorVersion
+            }
+        }
+    }
+}
+
+/// Returns `true` when `entry` belongs to the active media version in `project`.
+pub fn remark_is_current(project: &ProjectV4, entry: &RemarkEntry) -> bool {
+    remark_version_state(project, entry).is_current()
+}
 
 /// Bulletin-board status bucket derived from existing `RemarkEntry` fields (V14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +190,8 @@ impl RemarkBoardStatus {
     }
 }
 
-/// Filter selector for the V14 remarks bulletin board (`0=All, 1=Waiting, 2=InProgress, 3=Fixed, 4=Answered`).
+/// Filter selector for the V14/V16 remarks bulletin board
+/// (`0=All (Current), 1=Waiting, 2=InProgress, 3=Fixed, 4=Answered, 5=Prior Version`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RemarkBoardFilter {
     #[default]
@@ -54,6 +200,7 @@ pub enum RemarkBoardFilter {
     InProgress,
     Fixed,
     Answered,
+    Prior,
 }
 
 impl RemarkBoardFilter {
@@ -63,6 +210,7 @@ impl RemarkBoardFilter {
             2 => Self::InProgress,
             3 => Self::Fixed,
             4 => Self::Answered,
+            5 => Self::Prior,
             _ => Self::All,
         }
     }
@@ -74,6 +222,7 @@ impl RemarkBoardFilter {
             Self::InProgress => 2,
             Self::Fixed => 3,
             Self::Answered => 4,
+            Self::Prior => 5,
         }
     }
 
@@ -84,12 +233,27 @@ impl RemarkBoardFilter {
             Self::InProgress => status == RemarkBoardStatus::InProgress,
             Self::Fixed => status == RemarkBoardStatus::Fixed,
             Self::Answered => status == RemarkBoardStatus::Answered,
+            Self::Prior => false,
+        }
+    }
+
+    pub fn matches_entry(self, project: &ProjectV4, entry: &RemarkEntry) -> bool {
+        let ver = remark_version_state(project, entry);
+        match self {
+            Self::Prior => ver.is_prior(),
+            other => ver.is_current() && other.matches(remark_board_status(entry)),
         }
     }
 }
 
 /// Classify a remark into its V14 bulletin-board status bucket.
 pub fn remark_board_status(entry: &RemarkEntry) -> RemarkBoardStatus {
+    if entry.status == RemarkStatus::Done && entry.fixed_watch_again == Some(true) {
+        return RemarkBoardStatus::Fixed;
+    }
+    if entry.status == RemarkStatus::Done || entry.status == RemarkStatus::WontFix {
+        return RemarkBoardStatus::Answered;
+    }
     let has_reply = entry
         .reply
         .as_deref()
@@ -97,16 +261,14 @@ pub fn remark_board_status(entry: &RemarkEntry) -> RemarkBoardStatus {
         .is_some_and(|s| !s.is_empty());
     if !has_reply {
         RemarkBoardStatus::Waiting
-    } else if entry.status == RemarkStatus::Open {
-        RemarkBoardStatus::InProgress
-    } else if entry.status == RemarkStatus::Done && entry.fixed_watch_again == Some(true) {
-        RemarkBoardStatus::Fixed
     } else {
-        RemarkBoardStatus::Answered
+        RemarkBoardStatus::InProgress
     }
 }
 
-/// Counts of remarks in each V14 bulletin-board bucket (`all, waiting, in_progress, fixed, answered`).
+/// Counts of remarks in each V14/V16 bulletin-board bucket.
+/// `all`, `waiting`, `in_progress`, `fixed`, `answered` count current-version remarks;
+/// `prior` counts prior + unknown-version remarks; `unknown` is the unknown-version subset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RemarkBoardCounts {
     pub all: usize,
@@ -114,6 +276,8 @@ pub struct RemarkBoardCounts {
     pub in_progress: usize,
     pub fixed: usize,
     pub answered: usize,
+    pub prior: usize,
+    pub unknown: usize,
 }
 
 pub fn count_remark_board_statuses(entries: &[RemarkEntry]) -> RemarkBoardCounts {
@@ -127,6 +291,33 @@ pub fn count_remark_board_statuses(entries: &[RemarkEntry]) -> RemarkBoardCounts
             RemarkBoardStatus::InProgress => c.in_progress += 1,
             RemarkBoardStatus::Fixed => c.fixed += 1,
             RemarkBoardStatus::Answered => c.answered += 1,
+        }
+    }
+    c
+}
+
+/// Count current-version vs prior-version remarks against `project` (V16 canonical counter).
+pub fn count_remark_board_statuses_for_project(
+    project: &ProjectV4,
+    entries: &[RemarkEntry],
+) -> RemarkBoardCounts {
+    let mut c = RemarkBoardCounts::default();
+    for e in entries {
+        match remark_version_state(project, e) {
+            RemarkVersionState::Current => {
+                c.all += 1;
+                match remark_board_status(e) {
+                    RemarkBoardStatus::Waiting => c.waiting += 1,
+                    RemarkBoardStatus::InProgress => c.in_progress += 1,
+                    RemarkBoardStatus::Fixed => c.fixed += 1,
+                    RemarkBoardStatus::Answered => c.answered += 1,
+                }
+            }
+            RemarkVersionState::PriorVersion => c.prior += 1,
+            RemarkVersionState::UnknownVersion => {
+                c.prior += 1;
+                c.unknown += 1;
+            }
         }
     }
     c

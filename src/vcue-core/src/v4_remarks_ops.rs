@@ -1,17 +1,13 @@
-//! V8 Remarks core operations & `vcue remarks` CLI handler.
+//! V8/V10/V16 Remarks core operations (`vcue_remarks.json`).
 //!
 //! Always reloads the latest `vcue_remarks.json` from disk immediately before mutating and
 //! saves atomically so concurrent GUI submissions and CLI agent replies never clobber each other.
 
-use crate::cmd_helpers::is_flag_true;
-use crate::commands::{CommandOutcome, DispatchOptions};
-use crate::v4_lico_bridge::send_remark_to_lico_and_store_reply;
-use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_model::{
-    ProjectV4, RemarkContext, RemarkEntry, RemarkStatus, RemarksStore, PROJECT_V4_FILENAME,
-    REMARKS_V1_FILENAME,
+    current_chapter_music_paths, current_shot_voice_paths, ProjectV4, RemarkAbout, RemarkContext,
+    RemarkEntry, RemarkStatus, RemarksStore, PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
 };
 
 /// Pure-std UTC RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) using Howard Hinnant's civil-from-days.
@@ -52,12 +48,53 @@ pub fn load_remarks(workspace_dir: &Path) -> Result<RemarksStore, String> {
     RemarksStore::load(&path).map_err(|e| format!("failed to load {REMARKS_V1_FILENAME}: {e}"))
 }
 
+/// Stamp current media version metadata (`take_id`, `video_path`, `audio_paths`) onto `ctx`
+/// from `project` for V16 version-scoped remarks.
+pub fn populate_remark_context_version(
+    project: &ProjectV4,
+    ctx: &mut RemarkContext,
+    about: RemarkAbout,
+) {
+    if let Some(ref sid) = ctx.shot_id {
+        if let Some(shot) = project.shot(sid) {
+            if let Some(tid) = shot.selected_take_id.as_deref() {
+                if let Some(tk) = project.take(tid) {
+                    if ctx.take_id.is_none() {
+                        ctx.take_id = Some(tk.id.clone());
+                    }
+                    if ctx.video_path.is_none() {
+                        ctx.video_path = Some(tk.video.path.clone());
+                    }
+                }
+            }
+            if about == RemarkAbout::Voice && ctx.audio_paths.is_none() {
+                ctx.audio_paths = Some(current_shot_voice_paths(project, sid));
+            }
+        }
+    }
+    if about == RemarkAbout::Music && ctx.audio_paths.is_none() {
+        ctx.audio_paths = Some(current_chapter_music_paths(project));
+    }
+}
+
 /// Reload latest `vcue_remarks.json` from disk, append a new remark with monotonic `seq` +
 /// `rem_{seq:04}`, and save atomically.
 pub fn add_remark(
     workspace_dir: &Path,
     text: &str,
+    context: RemarkContext,
+) -> Result<RemarkEntry, String> {
+    add_remark_with_about(workspace_dir, text, context, None, None)
+}
+
+/// Append a new remark with explicit `about` target (`video|voice|music`) and optional
+/// `parent_remark_id` (used by V16 "Still Here" carry-forward).
+pub fn add_remark_with_about(
+    workspace_dir: &Path,
+    text: &str,
     mut context: RemarkContext,
+    about: Option<RemarkAbout>,
+    parent_remark_id: Option<String>,
 ) -> Result<RemarkEntry, String> {
     let clean_text = text.trim().replace('\u{00B7}', " ");
     if clean_text.is_empty() {
@@ -67,6 +104,19 @@ pub fn add_remark(
         context.tab = "general".to_string();
     } else {
         context.tab = context.tab.trim().to_string();
+    }
+    let eff_about = about.unwrap_or_else(|| {
+        if context.bgm_candidate_id.is_some() && context.shot_id.is_none() {
+            RemarkAbout::Music
+        } else {
+            RemarkAbout::Video
+        }
+    });
+    let proj_path = workspace_dir.join(PROJECT_V4_FILENAME);
+    if proj_path.is_file() {
+        if let Ok(project) = ProjectV4::load(&proj_path) {
+            populate_remark_context_version(&project, &mut context, eff_about);
+        }
     }
 
     let mut store = load_remarks(workspace_dir)?;
@@ -79,6 +129,8 @@ pub fn add_remark(
         text: clean_text,
         context,
         status: RemarkStatus::Open,
+        about: Some(eff_about),
+        parent_remark_id,
         reply: None,
         replied_at: None,
         lico_session: None,
@@ -152,6 +204,17 @@ pub fn reply_remark(
     reply_text: &str,
     status: RemarkStatus,
 ) -> Result<RemarkEntry, String> {
+    reply_remark_with_about(workspace_dir, id_or_seq, reply_text, status, None)
+}
+
+/// Reply to a remark and optionally reclassify its V16 `about` target (`video|voice|music`).
+pub fn reply_remark_with_about(
+    workspace_dir: &Path,
+    id_or_seq: &str,
+    reply_text: &str,
+    status: RemarkStatus,
+    about: Option<RemarkAbout>,
+) -> Result<RemarkEntry, String> {
     let target = id_or_seq.trim();
     if target.is_empty() {
         return Err("remark id or seq must not be empty".to_string());
@@ -178,6 +241,9 @@ pub fn reply_remark(
     entry.reply = Some(clean_reply);
     entry.status = status;
     entry.replied_at = Some(utc_now_rfc3339());
+    if let Some(a) = about {
+        entry.about = Some(a);
+    }
     if status == RemarkStatus::Done {
         entry.fixed_watch_again = Some(true);
     }
@@ -188,6 +254,73 @@ pub fn reply_remark(
         .save_atomic(&path)
         .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
     Ok(updated)
+}
+
+/// Mark a remark as resolved (`status = Done`, clearing `fixed_watch_again`) without requiring
+/// a reply text (V16 "Resolved" / "해결됨" action on prior-version remarks).
+pub fn resolve_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<RemarkEntry, String> {
+    let target = id_or_seq.trim();
+    if target.is_empty() {
+        return Err("remark id or seq must not be empty".to_string());
+    }
+    let mut store = load_remarks(workspace_dir)?;
+    let target_seq = target.parse::<u64>().ok().or_else(|| {
+        target
+            .strip_prefix("rem_")
+            .or_else(|| target.strip_prefix("REM_"))
+            .and_then(|s| s.parse::<u64>().ok())
+    });
+    let entry = store
+        .remarks
+        .iter_mut()
+        .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
+        .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
+    entry.status = RemarkStatus::Done;
+    entry.fixed_watch_again = None;
+    if entry.replied_at.is_none() {
+        entry.replied_at = Some(utc_now_rfc3339());
+    }
+    let updated = entry.clone();
+    store
+        .save_atomic(workspace_dir.join(REMARKS_V1_FILENAME))
+        .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
+    Ok(updated)
+}
+
+/// Carry forward a prior-version remark onto the shot's CURRENT media version with one click
+/// (V16 "Still Here" / "아직 그대로"), linking `parent_remark_id` back to the prior remark.
+pub fn carry_forward_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<RemarkEntry, String> {
+    let target = id_or_seq.trim();
+    if target.is_empty() {
+        return Err("remark id or seq must not be empty".to_string());
+    }
+    let store = load_remarks(workspace_dir)?;
+    let target_seq = target.parse::<u64>().ok().or_else(|| {
+        target
+            .strip_prefix("rem_")
+            .or_else(|| target.strip_prefix("REM_"))
+            .and_then(|s| s.parse::<u64>().ok())
+    });
+    let old = store
+        .remarks
+        .iter()
+        .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
+        .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?
+        .clone();
+
+    let mut new_ctx = old.context.clone();
+    // Clear old version bindings so `add_remark_with_about` stamps the CURRENT version from disk
+    new_ctx.take_id = None;
+    new_ctx.video_path = None;
+    new_ctx.audio_paths = None;
+
+    add_remark_with_about(
+        workspace_dir,
+        &old.text,
+        new_ctx,
+        Some(old.effective_about()),
+        Some(old.id),
+    )
 }
 
 /// Read the project-level configured Lico session name from `vcue_remarks.json` (default `None`).
@@ -304,303 +437,6 @@ pub fn mark_shot_remarks_fixed(root: &Path, shot_id: &str) -> Result<usize, Stri
             .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
     }
     Ok(updated_count)
-}
-
-fn value_as_string(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) => {
-            let t = s.trim();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t.to_string())
-            }
-        }
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn value_as_u32(v: &Value) -> Option<u32> {
-    match v {
-        Value::Number(n) => n.as_u64().and_then(|x| u32::try_from(x).ok()),
-        Value::String(s) => s.trim().parse::<u32>().ok(),
-        _ => None,
-    }
-}
-
-fn value_as_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-fn resolve_shot_selected_video_path(root: &Path, shot_id: &str) -> Option<String> {
-    let project_path = root.join(PROJECT_V4_FILENAME);
-    if !project_path.is_file() {
-        return None;
-    }
-    let project = ProjectV4::load(&project_path).ok()?;
-    let shot = project.shot(shot_id)?;
-    let take_id = shot.selected_take_id.as_deref()?;
-    project.take(take_id).map(|t| t.video.path.clone())
-}
-
-/// Unified `vcue remarks` CLI command handler (list / `--add` / `--reply` / `--set-session` / `--clear-session`).
-pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> CommandOutcome {
-    let add_text = args.get("add").and_then(value_as_string);
-    let reply_target = args.get("reply").and_then(value_as_string);
-    let set_session = args.get("set_session").and_then(value_as_string);
-    let clear_session = is_flag_true(args, "clear_session");
-    let send_lico = is_flag_true(args, "send_lico");
-    let since = args.get("since").and_then(value_as_string);
-    let open_only = is_flag_true(args, "open_only");
-
-    if set_session.is_some() && clear_session {
-        return CommandOutcome::err(
-            "remarks",
-            2,
-            opts.dry_run,
-            "cannot combine --set-session and --clear-session in the same command",
-        );
-    }
-    if add_text.is_some() && reply_target.is_some() {
-        return CommandOutcome::err(
-            "remarks",
-            2,
-            opts.dry_run,
-            "cannot combine --add and --reply in the same command",
-        );
-    }
-
-    if opts.dry_run {
-        let mode = if set_session.is_some() {
-            "set_session"
-        } else if clear_session {
-            "clear_session"
-        } else if add_text.is_some() {
-            "add"
-        } else if reply_target.is_some() {
-            "reply"
-        } else {
-            "list"
-        };
-        let data = json!({
-            "status": "dry_run",
-            "mode": mode,
-            "root": root.display().to_string(),
-            "since": since,
-            "open_only": open_only,
-            "send_lico": send_lico,
-            "set_session": set_session,
-            "clear_session": clear_session,
-        });
-        let human = format!(
-            "remarks (dry-run): mode={mode} root={} since={:?} open_only={open_only}",
-            root.display(),
-            since
-        );
-        return CommandOutcome::ok("remarks", true, data, human);
-    }
-
-    if let Some(session_name) = set_session {
-        return match set_remarks_lico_session(root, Some(&session_name)) {
-            Ok(saved) => {
-                let human = format!(
-                    "remarks: lico_session set to {}",
-                    saved.as_deref().unwrap_or("<none>")
-                );
-                CommandOutcome::ok(
-                    "remarks",
-                    false,
-                    json!({ "status": "ok", "lico_session": saved }),
-                    human,
-                )
-            }
-            Err(e) => CommandOutcome::err("remarks", 1, false, e),
-        };
-    }
-
-    if clear_session {
-        return match set_remarks_lico_session(root, None) {
-            Ok(_) => CommandOutcome::ok(
-                "remarks",
-                false,
-                json!({ "status": "ok", "lico_session": Value::Null }),
-                "remarks: lico_session cleared".to_string(),
-            ),
-            Err(e) => CommandOutcome::err("remarks", 1, false, e),
-        };
-    }
-
-    if let Some(text) = add_text {
-        let shot_id = args.get("shot").and_then(value_as_string);
-        let video_path = args
-            .get("video_path")
-            .and_then(value_as_string)
-            .or_else(|| {
-                shot_id
-                    .as_deref()
-                    .and_then(|sid| resolve_shot_selected_video_path(root, sid))
-            });
-        let ctx = RemarkContext {
-            tab: args
-                .get("tab")
-                .and_then(value_as_string)
-                .unwrap_or_else(|| "general".to_string()),
-            shot_id,
-            local_frame: args.get("frame").and_then(value_as_u32),
-            global_frame: args.get("global_frame").and_then(value_as_u32),
-            range_start_frame: args
-                .get("range_start")
-                .or_else(|| args.get("range_start_frame"))
-                .and_then(value_as_u32),
-            range_end_frame: args
-                .get("range_end")
-                .or_else(|| args.get("range_end_frame"))
-                .and_then(value_as_u32),
-            range_start_global: args.get("range_start_global").and_then(value_as_u32),
-            range_end_global: args.get("range_end_global").and_then(value_as_u32),
-            chapter_time_sec: args.get("chapter_time_sec").and_then(value_as_f64),
-            video_path,
-            bgm_candidate_id: args.get("bgm_id").and_then(value_as_string),
-            bgm_label: args.get("bgm_label").and_then(value_as_string),
-            bgm_pos_sec: args.get("bgm_sec").and_then(value_as_f64),
-        };
-        return match add_remark(root, &text, ctx) {
-            Ok(mut entry) => {
-                let mut lico_error: Option<String> = None;
-                let mut lico_replied = false;
-                if send_lico {
-                    let target_session = args
-                        .get("session")
-                        .and_then(value_as_string)
-                        .or_else(|| get_remarks_lico_session(root).ok().flatten());
-                    if let Some(session_name) = target_session {
-                        match send_remark_to_lico_and_store_reply(root, &entry.id, &session_name, 180)
-                        {
-                            Ok(_) => lico_replied = true,
-                            Err(e) => lico_error = Some(e),
-                        }
-                        if let Ok(store) = load_remarks(root) {
-                            if let Some(fresh) = store.remarks.into_iter().find(|r| r.id == entry.id)
-                            {
-                                entry = fresh;
-                            }
-                        }
-                    }
-                }
-                let mut human = format!(
-                    "remarks: added {} (seq={}, tab={}): {}",
-                    entry.id, entry.seq, entry.context.tab, entry.text
-                );
-                if lico_replied {
-                    human.push_str(&format!(
-                        " [lico: replied -> {}]",
-                        entry.reply.as_deref().unwrap_or("")
-                    ));
-                } else if let Some(ref err) = lico_error {
-                    human.push_str(&format!(" [lico: offline_saved ({err})]"));
-                }
-                CommandOutcome::ok(
-                    "remarks",
-                    false,
-                    json!({
-                        "status": "ok",
-                        "remark": entry,
-                        "lico_replied": lico_replied,
-                        "lico_error": lico_error,
-                    }),
-                    human,
-                )
-            }
-            Err(e) => CommandOutcome::err("remarks", 1, false, e),
-        };
-    }
-
-    if let Some(target) = reply_target {
-        let Some(reply_text) = args.get("text").and_then(value_as_string) else {
-            return CommandOutcome::err(
-                "remarks",
-                2,
-                false,
-                "missing required flag --text \"<reply>\" with --reply",
-            );
-        };
-        let status = match args.get("status").and_then(value_as_string) {
-            Some(raw) => match RemarkStatus::parse_str(&raw) {
-                Ok(s) => s,
-                Err(e) => return CommandOutcome::err("remarks", 2, false, e),
-            },
-            None => RemarkStatus::Done,
-        };
-        return match reply_remark(root, &target, &reply_text, status) {
-            Ok(entry) => {
-                let human = format!(
-                    "remarks: replied to {} (status={}): {}",
-                    entry.id,
-                    entry.status.as_str(),
-                    entry.reply.as_deref().unwrap_or("")
-                );
-                CommandOutcome::ok(
-                    "remarks",
-                    false,
-                    json!({ "status": "ok", "remark": entry }),
-                    human,
-                )
-            }
-            Err(e) => CommandOutcome::err("remarks", 1, false, e),
-        };
-    }
-
-    let configured_session = get_remarks_lico_session(root).ok().flatten();
-    match list_remarks(root, since.as_deref(), open_only) {
-        Ok(remarks) => {
-            let mut lines = vec![format!("remarks: {} item(s)", remarks.len())];
-            for r in &remarks {
-                let mut ctx_parts = vec![r.context.tab.clone()];
-                if let Some(ref s) = r.context.shot_id {
-                    if let Some(f) = r.context.local_frame {
-                        ctx_parts.push(format!("{s} #{f}"));
-                    } else {
-                        ctx_parts.push(s.clone());
-                    }
-                }
-                if let Some(ref bid) = r.context.bgm_candidate_id {
-                    if let Some(sec) = r.context.bgm_pos_sec {
-                        ctx_parts.push(format!("{bid} {sec:.1}s"));
-                    } else {
-                        ctx_parts.push(bid.clone());
-                    }
-                }
-                let mut line = format!(
-                    "  {} [{}] ({}) {}",
-                    r.id,
-                    r.status.as_str(),
-                    ctx_parts.join(" | "),
-                    r.text
-                );
-                if let Some(ref rep) = r.reply {
-                    line.push_str(&format!(" -> Reply: {rep}"));
-                }
-                lines.push(line);
-            }
-            CommandOutcome::ok(
-                "remarks",
-                false,
-                json!({
-                    "status": "ok",
-                    "count": remarks.len(),
-                    "lico_session": configured_session,
-                    "remarks": remarks,
-                }),
-                lines.join("\n"),
-            )
-        }
-        Err(e) => CommandOutcome::err("remarks", 1, false, e),
-    }
 }
 
 #[cfg(test)]

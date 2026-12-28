@@ -636,5 +636,19 @@
   "remarks.board.col.when": "Time",
   "remarks.board.page_fmt": "Page {page} / {total}",
   "remarks.board.watch_spot": "Watch this spot",
-  "remarks.board.click_row_hint": "Click a row to view full text, reply, and jump"
+  "remarks.board.click_row_hint": "Click a row to view full text, reply, and jump",
+  "remarks.board.filter.prior": "Prior Version",
+  "remarks.about.video": "Video",
+  "remarks.about.voice": "Voice",
+  "remarks.about.music": "Music",
+  "remarks.version.prior_badge": "Prior Version",
+  "remarks.version.unknown_badge": "Unknown Version",
+  "remarks.prior.shot_collapsed": "Prior version remarks: {count}",
+  "remarks.prior.old_frame_title": "Frame from that version",
+  "remarks.prior.watch_current_frame": "Watch current version frame",
+  "remarks.prior.resolve": "Resolved",
+  "remarks.prior.still_here": "Still Here",
+  "remarks.prior.resolved_toast": "Marked {id} as resolved",
+  "remarks.prior.carried_toast": "Carried forward {old} -> {new} on current version",
+  "remarks.prior.from_parent": "Carried from {parent}"
 }

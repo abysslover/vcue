@@ -41,6 +41,9 @@ pub const JS_WATCH: &str = r#####"(function () {
     audioCtx: null,
     stemGains: new WeakMap(),
     showShotChars: false,
+    remarkAbout: "video",
+    shotPriorOpen: false,
+    lastPriorShotId: "",
     boardFilter: "all",
     boardPage: 0,
     expandedRemarkId: null,
@@ -367,6 +370,11 @@ pub const JS_WATCH: &str = r#####"(function () {
         : t("v0.shot_chars.btn", "Shot Characters");
       charsBtn.classList.toggle("is-on", !!W.showShotChars);
     }
+    if (sh && sh.id !== W.lastPriorShotId) {
+      W.lastPriorShotId = sh.id;
+      const rl = document.getElementById("watch-remarks-list");
+      if (rl) rl.innerHTML = P.renderRemarksListHtml(W, sh.id, fps);
+    }
     P.drawWaveform(W, total, gf, hasRange());
   }
 
@@ -440,13 +448,17 @@ pub const JS_WATCH: &str = r#####"(function () {
           '<strong>' + esc(t("remarks.lico_session_label", "Lico:")) + "</strong>" +
           '<input id="watch-lico-input" class="watch-lico-input" type="text" value="' + esc(licoVal) + '" placeholder="' + esc(t("remarks.lico_session_placeholder", "Lico session name (optional)")) + '" data-input="watch-lico-input" />' +
           '<button class="btn btn-xs" data-act="watch-save-lico">Save</button>' +
+          '<span class="rem-about-group">' +
+            [["video", "remarks.about.video", "Video"], ["voice", "remarks.about.voice", "Voice"], ["music", "remarks.about.music", "Music"]]
+              .map(([k, tk, fb]) => '<button class="rem-about-btn' + (W.remarkAbout === k ? " active" : "") + '" data-act="watch-remark-about" data-about="' + k + '">' + esc(t(tk, fb)) + "</button>").join("") +
+          "</span>" +
           '<span id="watch-remark-ctx" class="watch-ctx-pill">' + esc(ctxPill) + "</span>" +
         "</div>" +
         '<div class="watch-remark-bar">' +
           '<input id="watch-remark-input" class="watch-remark-input" type="text" value="' + esc(W.remarkDraft) + '" placeholder="' + esc(t("remarks.placeholder", "Leave a remark for the agent (context auto-attached)...")) + '" data-input="watch-remark-input" />' +
           '<button class="btn btn-sm btn-primary" data-act="watch-send-remark">' + esc(t("remarks.send", "Send")) + "</button>" +
         "</div>" +
-        '<div id="watch-remarks-list">' + P.renderRemarksListHtml(W) + "</div>" +
+        '<div id="watch-remarks-list">' + P.renderRemarksListHtml(W, sh ? sh.id : "", fps) + "</div>" +
       "</section>" +
     "</div>";
   }
@@ -504,8 +516,9 @@ pub const JS_WATCH: &str = r#####"(function () {
         const licoEl = document.getElementById("watch-lico-input");
         if (licoEl && document.activeElement !== licoEl) licoEl.value = W.licoSession;
       }
+      const sh = curShot();
       const listEl = document.getElementById("watch-remarks-list");
-      if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
+      if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal());
       P.drawWaveform(W, totalFrames(), curGlobalFrame(), hasRange());
     } catch (_) {}
   }
@@ -515,7 +528,7 @@ pub const JS_WATCH: &str = r#####"(function () {
     if (!text) { toast(t("remarks.empty_err", "Type a remark before sending"), "err"); return; }
     if (S.data && S.data.is_demo) { toast(t("remarks.demo_blocked", "[Demo] Remarks blocked"), "err"); return; }
     const ctx = buildRemarkContext();
-    const res = await apiPost("/api/remarks/add", { text, context: ctx }, { silent: true });
+    const res = await apiPost("/api/remarks/add", { text, about: W.remarkAbout || "video", context: ctx }, { silent: true });
     if (res && res.remark) {
       W.remarkDraft = "";
       const inp = document.getElementById("watch-remark-input");
@@ -611,7 +624,7 @@ pub const JS_WATCH: &str = r#####"(function () {
           toast(tf("v0.reloaded_external", { shot: prevShotId || "-" }, "Updated from disk"), "ok");
         }
       }
-      if (remChanged) await refreshRemarksOnly();
+      if (remChanged || projChanged) await refreshRemarksOnly();
     } catch (_) {
     } finally {
       W.polling = false;
@@ -703,28 +716,13 @@ pub const JS_WATCH: &str = r#####"(function () {
         updateLiveUI(false);
         return true;
       }
-      case "watch-board-filter": {
-        W.boardFilter = el.dataset.filter || "all";
-        W.boardPage = 0;
-        W.expandedRemarkId = null;
-        const listEl = document.getElementById("watch-remarks-list");
-        if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
-        return true;
-      }
-      case "watch-board-page": {
-        W.boardPage = Math.max(0, parseInt(el.dataset.page || "0", 10) || 0);
-        W.expandedRemarkId = null;
-        const listEl = document.getElementById("watch-remarks-list");
-        if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
-        return true;
-      }
-      case "watch-board-toggle": {
-        const rid = el.dataset.remarkId || "";
-        W.expandedRemarkId = (W.expandedRemarkId === rid) ? null : rid;
-        const listEl = document.getElementById("watch-remarks-list");
-        if (listEl) listEl.innerHTML = P.renderRemarksListHtml(W);
-        return true;
-      }
+      case "watch-board-filter": W.boardFilter = el.dataset.filter || "all"; W.boardPage = 0; W.expandedRemarkId = null; { const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); } return true;
+      case "watch-board-page": W.boardPage = Math.max(0, parseInt(el.dataset.page || "0", 10) || 0); W.expandedRemarkId = null; { const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); } return true;
+      case "watch-board-toggle": { const rid = el.dataset.remarkId || ""; W.expandedRemarkId = (W.expandedRemarkId === rid) ? null : rid; const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); return true; }
+      case "watch-remark-about": W.remarkAbout = el.dataset.about || "video"; document.querySelectorAll(".rem-about-btn").forEach((b) => b.classList.toggle("active", b.dataset.about === W.remarkAbout)); return true;
+      case "watch-toggle-shot-prior": { W.shotPriorOpen = !W.shotPriorOpen; const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); return true; }
+      case "watch-resolve-remark": { const res = await apiPost("/api/remarks/resolve", { id: el.dataset.remarkId }, { silent: true }); if (res && res.remark) { toast(tf("remarks.prior.resolved_toast", { id: res.remark.id }, "Resolved"), "ok"); await refreshRemarksOnly(); } return true; }
+      case "watch-carry-remark": { const oldId = el.dataset.remarkId || ""; const res = await apiPost("/api/remarks/carry-forward", { id: oldId }, { silent: true }); if (res && res.remark) { W.boardFilter = "all"; W.boardPage = 0; W.expandedRemarkId = res.remark.id; toast(tf("remarks.prior.carried_toast", { old: oldId, new: res.remark.id }, "Carried forward"), "ok"); await refreshRemarksOnly(); } return true; }
       case "watch-send-remark": await submitRemark(); return true;
       case "watch-jump-remark": jumpToRemark(el.dataset.remarkId, false); return true;
       case "watch-fixed-again": jumpToRemark(el.dataset.remarkId, true); return true;

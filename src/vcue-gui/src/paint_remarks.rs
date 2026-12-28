@@ -8,7 +8,11 @@ use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect, TextInputTarget},
     pixels::{color_from_argb, rect, rect_border},
-    ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_PASS, SURFACE, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_PASS, SURFACE, SURFACE_ALT,
+    TEXT_MUTED, TEXT_PRIMARY,
+};
+use vcue_model::{
+    count_remark_board_statuses_for_project, remark_is_current, remark_version_state, RemarkAbout,
 };
 
 pub(crate) const REMARKS_BAR_HEIGHT: f32 = 36.0;
@@ -79,8 +83,14 @@ pub(crate) fn paint_remarks_bar(
         color_from_argb(ACCENT_BLUE),
     );
 
-    let total_count = state.remarks.items.len();
-    let replied_count = state.remarks.items.iter().filter(|r| r.reply.is_some()).count();
+    let counts = count_remark_board_statuses_for_project(&state.project, &state.remarks.items);
+    let total_count = counts.all;
+    let replied_count = state
+        .remarks
+        .items
+        .iter()
+        .filter(|r| remark_is_current(&state.project, r) && r.reply.is_some())
+        .count();
     let cnt_s = total_count.to_string();
     let rep_s = replied_count.to_string();
     let drawer_lbl = if replied_count > 0 {
@@ -91,6 +101,36 @@ pub(crate) fn paint_remarks_bar(
     } else {
         i18n.tf("remarks.drawer_btn", &[("count", &cnt_s)])
     };
+    let about_lbl = i18n.t(state.remarks.selected_about.i18n_key());
+    let about_w = (controls.width(fs, about_lbl) + 16.0).clamp(52.0, 82.0);
+    let about_rect: Rect = [
+        tag_rect[2] + 6.0,
+        bounds[1] + 6.0,
+        tag_rect[2] + 6.0 + about_w,
+        bounds[3] - 6.0,
+    ];
+    let about_bg = match state.remarks.selected_about {
+        RemarkAbout::Video => 0xFF1F_2C42,
+        RemarkAbout::Voice => 0xFF3A_2D12,
+        RemarkAbout::Music => 0xFF2B_1F42,
+    };
+    let about_fg = match state.remarks.selected_about {
+        RemarkAbout::Video => ACCENT_BLUE,
+        RemarkAbout::Voice => ACCENT_AMBER,
+        RemarkAbout::Music => ACCENT_PURPLE,
+    };
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        about_rect,
+        about_lbl,
+        about_bg,
+        color_from_argb(about_fg),
+        Action::CycleRemarkAbout,
+    );
     let drawer_w = (controls.width(fs, &drawer_lbl) + 20.0).clamp(108.0, 200.0);
     let send_w = 96.0;
     let drawer_x = bounds[2] - drawer_w - 6.0;
@@ -189,7 +229,7 @@ pub(crate) fn paint_remarks_bar(
     );
     controls.target(lico_rect, Action::FocusTextInput(TextInputTarget::LicoSessionInput));
 
-    let input_x0 = tag_rect[2] + 8.0;
+    let input_x0 = about_rect[2] + 6.0;
     let input_x1 = (lico_lbl_x - 8.0).max(input_x0 + 80.0);
     let input_rect: Rect = [input_x0, bounds[1] + 5.0, input_x1, bounds[3] - 5.0];
     let focused = state.focused_text_input == Some(TextInputTarget::RemarkInput);
@@ -281,5 +321,147 @@ pub(crate) fn paint_remarks_bar(
             TEXT_PRIMARY
         }),
         Action::ToggleRemarksDrawer,
+    );
+}
+
+/// Paint a compact collapsed one-line badge (`이전 버전 의견 N개`) for the active shot in
+/// `0. Watch` when prior-version remarks exist on that shot (V16 #2).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_v0_shot_prior_pill(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    right_edge: f32,
+    y0: f32,
+) -> f32 {
+    let Some(sid) = state.current_shot().map(|s| s.id.as_str()) else {
+        return 0.0;
+    };
+    let prior_cnt = state
+        .remarks
+        .items
+        .iter()
+        .filter(|r| {
+            r.context.shot_id.as_deref() == Some(sid)
+                && remark_version_state(&state.project, r).is_prior()
+        })
+        .count();
+    if prior_cnt == 0 {
+        return 0.0;
+    }
+    let cnt_s = prior_cnt.to_string();
+    let lbl = state
+        .i18n
+        .tf("remarks.prior.shot_collapsed", &[("count", &cnt_s)]);
+    let bw = (controls.width(fs, &lbl) + 18.0).clamp(112.0, 210.0);
+    let rx0 = (right_edge - bw).max(8.0);
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [rx0, y0, right_edge, y0 + 22.0],
+        &lbl,
+        0xFF2B_2314,
+        color_from_argb(ACCENT_AMBER),
+        Action::OpenShotPriorRemarks,
+    );
+    bw + 8.0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_board_pagination(
+    state: &WorkbenchState,
+    page: usize,
+    total_pages: usize,
+    total_filtered: usize,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    x: f32,
+    footer_y: f32,
+    w: f32,
+) {
+    let i18n = &state.i18n;
+    let mut px = x;
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [px, footer_y, px + 76.0, footer_y + 22.0],
+        i18n.t("remarks.prev"),
+        SURFACE_ALT,
+        color_from_argb(if page > 0 { TEXT_PRIMARY } else { TEXT_MUTED }),
+        Action::SetRemarksBoardPage(page.saturating_sub(1)),
+    );
+    px += 82.0;
+
+    let max_btns = total_pages.min(10);
+    let win_start = page.saturating_sub(4).min(total_pages.saturating_sub(max_btns));
+    for p in win_start..(win_start + max_btns) {
+        let lbl = (p + 1).to_string();
+        let active = p == page;
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [px, footer_y, px + 28.0, footer_y + 22.0],
+            &lbl,
+            if active { ACCENT_BLUE } else { SURFACE_ALT },
+            color_from_argb(TEXT_PRIMARY),
+            Action::SetRemarksBoardPage(p),
+        );
+        px += 32.0;
+    }
+
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [px + 4.0, footer_y, px + 80.0, footer_y + 22.0],
+        i18n.t("remarks.next"),
+        SURFACE_ALT,
+        color_from_argb(if page + 1 < total_pages {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        }),
+        Action::SetRemarksBoardPage((page + 1).min(total_pages - 1)),
+    );
+    px += 90.0;
+
+    let p_s = (page + 1).to_string();
+    let t_s = total_pages.to_string();
+    let page_txt = format!(
+        "{} ({total_filtered})",
+        i18n.tf("remarks.board.page_fmt", &[("page", &p_s), ("total", &t_s)])
+    );
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        px,
+        footer_y + 3.0,
+        (x + w) as i32,
+        &page_txt,
+        false,
+        78,
+        color_from_argb(TEXT_MUTED),
     );
 }

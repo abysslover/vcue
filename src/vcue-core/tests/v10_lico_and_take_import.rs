@@ -265,7 +265,9 @@ fn mock_lico_bridge_persists_first_sends_context_and_stores_reply() {
             range_start_global: Some(63),
             range_end_global: Some(88),
             chapter_time_sec: Some(3.0),
+            take_id: None,
             video_path: Some("media/takes/sh_02_imp_0001.mp4".to_string()),
+            audio_paths: None,
             bgm_candidate_id: None,
             bgm_label: None,
             bgm_pos_sec: None,
@@ -446,7 +448,7 @@ fn cli_import_take_shot_and_dir_preserve_duration_hash_and_flag_remarks_fixed() 
     assert_eq!(single.data["item"]["frame_count"], 20);
     assert_eq!(single.data["item"]["planned_duration_frames"], 48);
     assert_eq!(single.data["item"]["approved"], true);
-    assert_eq!(single.data["item"]["remarks_marked_fixed"], 1);
+    assert_eq!(single.data["item"]["remarks_marked_fixed"], 0);
 
     // 2. Bulk directory CLI import without --approve
     let bulk = dispatch(
@@ -461,7 +463,7 @@ fn cli_import_take_shot_and_dir_preserve_duration_hash_and_flag_remarks_fixed() 
     assert_eq!(bulk.data["summary"]["imported"][0]["shot_id"], "sh_02");
     assert_eq!(bulk.data["summary"]["imported"][0]["frame_count"], 30);
     assert_eq!(bulk.data["summary"]["imported"][0]["planned_duration_frames"], 72);
-    assert_eq!(bulk.data["summary"]["total_remarks_marked_fixed"], 1);
+    assert_eq!(bulk.data["summary"]["total_remarks_marked_fixed"], 0);
     let skipped = bulk.data["summary"]["skipped_files"].as_array().unwrap();
     assert!(skipped.iter().any(|v| v == "unrelated_clip.mp4"));
 
@@ -487,9 +489,9 @@ fn cli_import_take_shot_and_dir_preserve_duration_hash_and_flag_remarks_fixed() 
     assert_eq!(t2.first_frame_sha256.as_deref(), Some(FIRST_FRAME_NONE_SENTINEL));
     assert!(ws.join(&t2.video.path).is_file());
 
-    // Verify fixed_watch_again flags on remarks
+    // V16 #5: import-take must NOT auto-set fixed_watch_again on unverified remarks
     let remarks = load_remarks(&ws).expect("reload remarks");
-    assert_eq!(remarks.remarks[0].fixed_watch_again, Some(true));
-    assert_eq!(remarks.remarks[1].fixed_watch_again, Some(true));
+    assert_eq!(remarks.remarks[0].fixed_watch_again, None);
+    assert_eq!(remarks.remarks[1].fixed_watch_again, None);
     assert_eq!(remarks.remarks[2].fixed_watch_again, None);
 }

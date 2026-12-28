@@ -9,7 +9,6 @@
 //! - Flags matching shot remarks with `fixed_watch_again = Some(true)`
 
 use crate::v4_pipeline_backends::slugify_id;
-use crate::v4_remarks_ops::mark_shot_remarks_fixed;
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -180,7 +179,7 @@ pub fn import_take_for_shot_with_options(
     let pre_snapshot = project.clone();
     let mut warnings = Vec::new();
 
-    let mut item = import_one_into_loaded(
+    let item = import_one_into_loaded(
         root,
         &ffmpeg,
         &mut project,
@@ -193,7 +192,8 @@ pub fn import_take_for_shot_with_options(
 
     history.push_undo(format!("import-take: {}", item.shot_id), pre_snapshot);
     save_v4_workspace_pair(root, &project, &history)?;
-    item.remarks_marked_fixed = mark_shot_remarks_fixed(root, &item.shot_id)?;
+    // V16: importing a new take moves prior video remarks to "Prior Version" automatically
+    // without falsely stamping `fixed_watch_again = true` on unverified remarks.
     Ok(Some(item))
 }
 
@@ -305,16 +305,10 @@ pub fn import_takes_from_dir_with_options(
         ));
     }
 
-    let mut total_remarks_marked_fixed = 0usize;
+    let total_remarks_marked_fixed = 0usize;
     if !imported.is_empty() {
         history.push_undo(format!("import-take batch ({} shots)", imported.len()), pre_snapshot);
         save_v4_workspace_pair(root, &project, &history)?;
-
-        for item in &mut imported {
-            let fixed = mark_shot_remarks_fixed(root, &item.shot_id)?;
-            item.remarks_marked_fixed = fixed;
-            total_remarks_marked_fixed += fixed;
-        }
     }
 
     Ok(TakeImportSummary {

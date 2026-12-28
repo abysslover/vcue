@@ -40,6 +40,55 @@ impl RemarkStatus {
     }
 }
 
+/// Target media category a remark refers to (V16).
+/// Video remarks move to prior version when the shot's selected take changes;
+/// voice and music remarks remain current across video-only take changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemarkAbout {
+    #[default]
+    Video,
+    Voice,
+    Music,
+}
+
+impl RemarkAbout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Voice => "voice",
+            Self::Music => "music",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "video" | "visual" | "screen" | "화면" | "영상" => Ok(Self::Video),
+            "voice" | "dialogue" | "speech" | "목소리" | "음성" => Ok(Self::Voice),
+            "music" | "bgm" | "음악" | "배경음악" => Ok(Self::Music),
+            other => Err(format!(
+                "invalid remark about '{other}': expected video|voice|music"
+            )),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Video => Self::Voice,
+            Self::Voice => Self::Music,
+            Self::Music => Self::Video,
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Video => "remarks.about.video",
+            Self::Voice => "remarks.about.voice",
+            Self::Music => "remarks.about.music",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemarkContext {
@@ -61,7 +110,11 @@ pub struct RemarkContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter_time_sec: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_paths: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm_candidate_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +133,10 @@ pub struct RemarkEntry {
     pub context: RemarkContext,
     pub status: RemarkStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<RemarkAbout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_remark_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replied_at: Option<String>,
@@ -89,6 +146,21 @@ pub struct RemarkEntry {
     pub lico_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_watch_again: Option<bool>,
+}
+
+impl RemarkEntry {
+    /// Effective target category for version scoping (`Video` by default, or `Music` for
+    /// BGM-only remarks without a shot).
+    pub fn effective_about(&self) -> RemarkAbout {
+        if let Some(a) = self.about {
+            return a;
+        }
+        if self.context.bgm_candidate_id.is_some() && self.context.shot_id.is_none() {
+            RemarkAbout::Music
+        } else {
+            RemarkAbout::Video
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,12 +235,16 @@ mod tests {
                 range_start_global: Some(148),
                 range_end_global: Some(172),
                 chapter_time_sec: Some(6.54),
+                take_id: None,
                 video_path: Some("media/takes/sh_01_imp_0001.mp4".to_string()),
+                audio_paths: None,
                 bgm_candidate_id: None,
                 bgm_label: None,
                 bgm_pos_sec: None,
             },
             status: RemarkStatus::Open,
+            about: None,
+            parent_remark_id: None,
             reply: None,
             replied_at: None,
             lico_session: None,

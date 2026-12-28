@@ -8,12 +8,59 @@
 
 use crate::state::{WorkbenchState, WorkbenchTab};
 use crate::v4_bgm_actions::format_mm_ss;
+use crate::workspace::resolve_workspace_path;
+use std::path::Path;
 use vcue_core::{
-    add_remark, format_review_ref, get_remarks_lico_session, load_remarks,
-    set_remarks_lico_session, spawn_lico_remark_send, ReviewLoopMode,
+    add_remark_with_about, carry_forward_remark, format_review_ref, get_remarks_lico_session,
+    load_remarks, populate_remark_context_version, resolve_remark, set_remarks_lico_session,
+    spawn_lico_remark_send, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
-use vcue_model::RemarkContext;
+use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext};
+use vcue_splice::RgbFrame;
+
+fn decode_prior_video_frame(
+    workspace_dir: &Path,
+    rel_video_path: &str,
+    local_frame: u32,
+    fps: u32,
+) -> Option<RgbFrame> {
+    let clean = rel_video_path.trim().replace('\\', "/");
+    if clean.is_empty() || clean.contains("..") {
+        return None;
+    }
+    let path = resolve_workspace_path(workspace_dir, &clean);
+    if !path.is_file() {
+        return None;
+    }
+    let ffmpeg = vcue_splice::find_ffmpeg_bin().ok()?;
+    let tw: u32 = 224;
+    let th: u32 = 126;
+    let expected = (tw as usize) * (th as usize) * 3;
+    let sec = (local_frame as f64) / (fps.max(1) as f64);
+    for ts in [format!("{sec:.3}"), "0.000".to_string()] {
+        let out = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-ss", &ts, "-i"])
+            .arg(&path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black"),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+        if out.status.success() && out.stdout.len() >= expected {
+            return RgbFrame::new(tw, th, out.stdout[..expected].to_vec()).ok();
+        }
+    }
+    None
+}
 
 impl WorkbenchState {
     /// Stable lowercase tab identifier stored in `RemarkContext::tab`.
@@ -94,17 +141,12 @@ impl WorkbenchState {
             (None, None, None)
         };
 
-        let video_path = self
-            .current_shot()
-            .and_then(|s| s.selected_take_id.as_deref())
-            .and_then(|tid| self.project.take(tid))
-            .map(|t| t.video.path.clone());
         let chapter_time_sec = global_frame.map(|gf| {
             let fps = self.project.chapter.fps.max(1) as f64;
             ((gf as f64 / fps) * 100.0).round() / 100.0
         });
 
-        RemarkContext {
+        let mut ctx = RemarkContext {
             tab,
             shot_id,
             local_frame,
@@ -114,11 +156,15 @@ impl WorkbenchState {
             range_start_global,
             range_end_global,
             chapter_time_sec,
-            video_path,
+            take_id: None,
+            video_path: None,
+            audio_paths: None,
             bgm_candidate_id,
             bgm_label,
             bgm_pos_sec,
-        }
+        };
+        populate_remark_context_version(&self.project, &mut ctx, self.remarks.selected_about);
+        ctx
     }
 
     /// Compact single-line context tag shown in the always-visible Remarks dock bar (0 U+00B7).
@@ -213,11 +259,65 @@ impl WorkbenchState {
         }
     }
 
-    /// Dispatch V8/V10 Remarks actions. Returns `true` if handled.
+    fn newest_remark_matching_filter(&self) -> Option<usize> {
+        let filt = RemarkBoardFilter::from_code(self.remarks.board_filter);
+        self.remarks
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, e)| filt.matches_entry(&self.project, e))
+            .map(|(i, _)| i)
+    }
+
+    pub(crate) fn prior_frame_cache_key(entry: &vcue_model::RemarkEntry) -> Option<String> {
+        let vp = entry.context.video_path.as_deref()?.trim();
+        if vp.is_empty() {
+            return None;
+        }
+        let f = entry.context.local_frame.unwrap_or(0);
+        Some(format!("{vp}@{f}"))
+    }
+
+    fn load_prior_remark_frame(&mut self, orig_idx: usize) {
+        let Some(entry) = self.remarks.items.get(orig_idx).cloned() else {
+            return;
+        };
+        if !remark_version_state(&self.project, &entry).is_prior() {
+            return;
+        }
+        let Some(key) = Self::prior_frame_cache_key(&entry) else {
+            return;
+        };
+        if self
+            .remarks
+            .prior_frame_cache
+            .as_ref()
+            .map(|(k, _)| k == &key)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        if let Some(vp) = entry.context.video_path.as_deref() {
+            let frame = entry.context.local_frame.unwrap_or(0);
+            let fps = self.project.chapter.fps.max(1);
+            if let Some(rgb) = decode_prior_video_frame(&self.workspace_dir, vp, frame, fps) {
+                self.remarks.prior_frame_cache = Some((key, rgb));
+            } else {
+                self.remarks.prior_frame_cache = None;
+            }
+        }
+    }
+
+    /// Dispatch V8/V10/V16 Remarks actions. Returns `true` if handled.
     pub(crate) fn apply_remarks_action(&mut self, action: Action) -> bool {
         match action {
             Action::SubmitRemark => {
                 self.action_submit_remark();
+                true
+            }
+            Action::CycleRemarkAbout => {
+                self.remarks.selected_about = self.remarks.selected_about.next();
                 true
             }
             Action::SaveLicoSession => {
@@ -234,8 +334,43 @@ impl WorkbenchState {
                     self.remarks.scroll = 0;
                     self.remarks.board_page = 0;
                     self.refresh_remarks_from_disk();
-                    self.remarks.expanded_remark = self.remarks.items.len().checked_sub(1);
+                    self.remarks.expanded_remark = self.newest_remark_matching_filter();
+                    if let Some(idx) = self.remarks.expanded_remark {
+                        self.load_prior_remark_frame(idx);
+                    }
+                } else {
+                    self.remarks.prior_frame_cache = None;
                 }
+                true
+            }
+            Action::OpenShotPriorRemarks => {
+                self.remarks.show_drawer = true;
+                self.remarks.board_filter = RemarkBoardFilter::Prior.code();
+                self.remarks.board_page = 0;
+                self.refresh_remarks_from_disk();
+                let cur_sid = self.current_shot().map(|s| s.id.clone());
+                let target_idx = cur_sid
+                    .as_deref()
+                    .and_then(|sid| {
+                        self.remarks.items.iter().enumerate().rev().find(|(_, e)| {
+                            e.context.shot_id.as_deref() == Some(sid)
+                                && remark_version_state(&self.project, e).is_prior()
+                        })
+                    })
+                    .map(|(i, _)| i)
+                    .or_else(|| self.newest_remark_matching_filter());
+                self.remarks.expanded_remark = target_idx;
+                if let Some(idx) = target_idx {
+                    self.load_prior_remark_frame(idx);
+                }
+                true
+            }
+            Action::ResolveRemark(orig_idx) => {
+                self.action_resolve_remark(orig_idx);
+                true
+            }
+            Action::CarryForwardRemark(orig_idx) => {
+                self.action_carry_forward_remark(orig_idx);
                 true
             }
             Action::RefreshRemarks => {
@@ -245,9 +380,12 @@ impl WorkbenchState {
                 true
             }
             Action::SetRemarksBoardFilter(code) => {
-                self.remarks.board_filter = code.min(4);
+                self.remarks.board_filter = code.min(5);
                 self.remarks.board_page = 0;
-                self.remarks.expanded_remark = None;
+                self.remarks.expanded_remark = self.newest_remark_matching_filter();
+                if let Some(idx) = self.remarks.expanded_remark {
+                    self.load_prior_remark_frame(idx);
+                }
                 true
             }
             Action::SetRemarksBoardPage(page) => {
@@ -260,6 +398,7 @@ impl WorkbenchState {
                     self.remarks.expanded_remark = None;
                 } else if orig_idx < self.remarks.items.len() {
                     self.remarks.expanded_remark = Some(orig_idx);
+                    self.load_prior_remark_frame(orig_idx);
                 }
                 true
             }
@@ -270,6 +409,59 @@ impl WorkbenchState {
                 true
             }
             _ => false,
+        }
+    }
+
+    fn action_resolve_remark(&mut self, orig_idx: usize) {
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        let Some(id) = self.remarks.items.get(orig_idx).map(|e| e.id.clone()) else {
+            return;
+        };
+        match resolve_remark(&self.workspace_dir, &id) {
+            Ok(entry) => {
+                self.refresh_remarks_from_disk();
+                self.status_line = self
+                    .i18n
+                    .tf("remarks.prior.resolved_toast", &[("id", &entry.id)]);
+            }
+            Err(e) => {
+                self.status_line = format!("Failed to resolve remark: {e}");
+            }
+        }
+    }
+
+    fn action_carry_forward_remark(&mut self, orig_idx: usize) {
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        let Some(old_id) = self.remarks.items.get(orig_idx).map(|e| e.id.clone()) else {
+            return;
+        };
+        match carry_forward_remark(&self.workspace_dir, &old_id) {
+            Ok(entry) => {
+                self.refresh_remarks_from_disk();
+                if let Some(sess) = self
+                    .remarks
+                    .lico_session
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    spawn_lico_remark_send(self.workspace_dir.clone(), entry.id.clone(), sess);
+                }
+                self.remarks.board_filter = RemarkBoardFilter::All.code();
+                self.remarks.board_page = 0;
+                self.remarks.expanded_remark = self.remarks.items.len().checked_sub(1);
+                self.remarks.prior_frame_cache = None;
+                self.status_line = self.i18n.tf(
+                    "remarks.prior.carried_toast",
+                    &[("old", &old_id), ("new", &entry.id)],
+                );
+            }
+            Err(e) => {
+                self.status_line = format!("Failed to carry forward remark: {e}");
+            }
         }
     }
 
@@ -290,7 +482,13 @@ impl WorkbenchState {
 
         let ctx = self.build_current_remark_context();
         let ctx_tag = self.format_current_remark_context_tag();
-        match add_remark(&self.workspace_dir, &text, ctx) {
+        match add_remark_with_about(
+            &self.workspace_dir,
+            &text,
+            ctx,
+            Some(self.remarks.selected_about),
+            None,
+        ) {
             Ok(entry) => {
                 self.remarks.input_text.clear();
                 self.ime_preedit = None;

@@ -636,5 +636,19 @@
   "remarks.board.col.when": "적은 때",
   "remarks.board.page_fmt": "{page} / {total} 쪽",
   "remarks.board.watch_spot": "그 자리 다시 보기",
-  "remarks.board.click_row_hint": "줄을 누르면 글 전체, 답, 그 자리 다시 보기가 열립니다"
+  "remarks.board.click_row_hint": "줄을 누르면 글 전체, 답, 그 자리 다시 보기가 열립니다",
+  "remarks.board.filter.prior": "이전 버전",
+  "remarks.about.video": "화면",
+  "remarks.about.voice": "목소리",
+  "remarks.about.music": "음악",
+  "remarks.version.prior_badge": "이전 버전",
+  "remarks.version.unknown_badge": "버전 모름",
+  "remarks.prior.shot_collapsed": "이전 버전 의견 {count}개",
+  "remarks.prior.old_frame_title": "그때 영상의 그 프레임",
+  "remarks.prior.watch_current_frame": "지금 버전 같은 프레임 보기",
+  "remarks.prior.resolve": "해결됨",
+  "remarks.prior.still_here": "아직 그대로",
+  "remarks.prior.resolved_toast": "{id} 해결됨으로 표시했습니다",
+  "remarks.prior.carried_toast": "{old} -> 지금 버전 새 의견 {new}로 올렸습니다",
+  "remarks.prior.from_parent": "이전 의견 {parent}에서 이어짐"
 }

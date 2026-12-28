@@ -604,9 +604,78 @@ pub const WATCH_CSS: &str = r#####"
 }
 .btn-fixed-again:hover { background: #15803d !important; }
 
+/* V16 Version-Scoped Remarks (About Pills, Collapsed Shot Prior Bar & Old-Frame Preview) */
+.rem-about-group { display: inline-flex; gap: 3px; align-items: center; }
+.rem-about-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rem-about-btn.active { border-color: var(--accent); background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+.rem-about-btn[data-about="voice"].active { border-color: #f59e0b; background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.rem-about-btn[data-about="music"].active { border-color: #a855f7; background: rgba(168, 85, 247, 0.22); color: #d8b4fe; }
+.rem-prior-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.rem-shot-prior-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+.rem-shot-prior-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: none;
+  color: #fbbf24;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+.rem-prior-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.rem-prior-old-wrap { flex: 0 0 192px; display: flex; flex-direction: column; gap: 3px; }
+.rem-prior-old-video {
+  width: 192px;
+  height: 108px;
+  object-fit: contain;
+  background: #06080c;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+.rem-prior-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.rem-prior-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+
 @media (max-width: 980px) {
   .watch-top { grid-template-columns: 1fr; }
   .watch-stage-row { flex-direction: column; }
   .watch-chars-strip { width: 100%; max-height: 220px; }
+  .rem-prior-card { flex-direction: column; }
 }
 "#####;

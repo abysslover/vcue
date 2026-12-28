@@ -431,13 +431,13 @@ fn v10_external_import_take_hot_reload_preserves_position_and_watch_again_jumps(
     assert_eq!(state.current_shot().map(|s| s.id.as_str()), Some("sh_03"));
     assert_eq!(state.playhead_frame, 22);
 
-    // 3. External CLI imports a replacement take for sh_02 -> updates vcue_project.json + fixed_watch_again
+    // 3. External CLI imports a replacement take for sh_02 -> updates vcue_project.json (V16 #5: does NOT auto-set fixed_watch_again)
     let new_take_src = ws.join("external_sh_02_fixed.mp4");
     make_mp4(&new_take_src, 72, 99, "sh_02_fixed");
     let import_item =
         import_take_for_shot(&ws, "sh_02", &new_take_src, true).expect("import_take_for_shot");
     assert_eq!(import_item.shot_id, "sh_02");
-    assert_eq!(import_item.remarks_marked_fixed, 1);
+    assert_eq!(import_item.remarks_marked_fixed, 0);
 
     // 4. Zero-refresh hot-reload picks up new take while preserving current (sh_03, frame 22)
     let reloaded = state.poll_external_disk_changes();
@@ -456,17 +456,18 @@ fn v10_external_import_take_hot_reload_preserves_position_and_watch_again_jumps(
         "hot-reload must preserve current playhead_frame"
     );
     assert_eq!(state.active_tab, WorkbenchTab::Main);
-    assert_eq!(state.remarks.items[0].fixed_watch_again, Some(true));
+    assert_eq!(state.remarks.items[0].fixed_watch_again, None);
     assert!(
         state.status_line.contains("sh_03"),
         "expected v0.reloaded_external status mentioning kept shot, got: {}",
         state.status_line
     );
 
-    // 5. Switch away to Plan tab, open Remarks drawer, verify Fixed - Watch again button hit target
+    // 5. Switch away to Plan tab, open Remarks drawer -> old take remark moved to Prior Version filter (5)
     state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
     state.apply_action(Action::ToggleRemarksDrawer);
     assert!(state.remarks.show_drawer);
+    state.apply_action(Action::SetRemarksBoardFilter(5));
 
     let mut controls = Controls::default();
     let mut fs_ctx = FontSystem::new();

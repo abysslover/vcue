@@ -448,7 +448,7 @@ fn v10_web_watch_waveform_lico_live_reply_and_external_take_hot_reload() {
     let imported = import_take_for_shot(&ws, "sh_01", &new_take_src, false)
         .expect("external import_take_for_shot");
     assert_eq!(imported.shot_id, "sh_01");
-    assert_eq!(imported.remarks_marked_fixed, 1);
+    assert_eq!(imported.remarks_marked_fixed, 0);
 
     let (st, ver_after_import) = get_json(port, "/api/version");
     assert_eq!(st, 200);
@@ -485,10 +485,13 @@ fn v10_web_watch_waveform_lico_live_reply_and_external_take_hot_reload() {
     );
     assert!(!media_resp.body.is_empty());
 
-    // Verify GET /api/remarks shows fixed_watch_again == true
+    // Verify GET /api/remarks moves old sh_01 remark to prior_count without falsely setting fixed_watch_again
     let (st, rem_after) = get_json(port, "/api/remarks");
     assert_eq!(st, 200);
-    assert_eq!(rem_after["remarks"][0]["fixed_watch_again"], true);
+    assert_eq!(rem_after["current_count"], 0);
+    assert_eq!(rem_after["prior_count"], 1);
+    assert_eq!(rem_after["remarks"][0]["version_state"], "prior");
+    assert!(rem_after["remarks"][0].get("fixed_watch_again").is_none() || rem_after["remarks"][0]["fixed_watch_again"].is_null());
 
     srv.shutdown();
 }

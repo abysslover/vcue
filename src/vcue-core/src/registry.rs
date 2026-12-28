@@ -180,7 +180,7 @@ pub fn all_commands() -> Vec<CommandSpec> {
         spec(
             "remarks",
             "List, add, reply, or forward workspace director remarks to a configured Lico session",
-            "vcue remarks --root <dir> [--since <seq|id|ts>] [--open-only] | --set-session <name> | --clear-session | --add <text> [--tab <t>] [--shot <id>] [--frame <n>] [--range-start <n> --range-end <n>] [--send-lico] | --reply <id> --text <reply> [--status done|open|wont_fix] [--json]",
+            "vcue remarks --root <dir> [--since <seq|id|ts>] [--open-only] [--all|--prior] | --set-session <name> | --clear-session | --add <text> [--about video|voice|music] [--tab <t>] [--shot <id>] [--frame <n>] [--range-start <n> --range-end <n>] [--send-lico] | --reply <id> --text <reply> [--status done|open|wont_fix] [--about video|voice|music] | --resolve <id> | --carry-forward <id> [--json]",
             &["vcue-model"],
         ),
         spec(

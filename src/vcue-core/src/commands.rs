@@ -14,7 +14,7 @@ use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
     cmd_run_stage, cmd_tier_plan, cmd_tier_set,
 };
-use crate::v4_remarks_ops::cmd_remarks;
+use crate::v4_remarks_cli::cmd_remarks;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

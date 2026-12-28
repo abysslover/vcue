@@ -546,8 +546,11 @@ pub(crate) fn paint_v0_waveform_panel(
         );
     }
 
-    // 6. Red vertical Remark pins (clickable to jump film & audio to that exact position!)
+    // 6. Red vertical Remark pins (V16: current-version remarks only; clickable to jump)
     for rem in &state.remarks.items {
+        if !vcue_model::remark_is_current(&state.project, rem) {
+            continue;
+        }
         let pin_frame = rem.context.global_frame.or_else(|| {
             rem.context.shot_id.as_deref().and_then(|sid| {
                 tl.spans

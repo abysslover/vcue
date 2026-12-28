@@ -7,6 +7,7 @@
 //! 3. BOTTOM (84px + 18px legend): Full-chapter audio waveform (`paint_v0_wave.rs`).
 
 use crate::paint::paint_panel;
+use crate::paint_remarks::paint_v0_shot_prior_pill;
 use crate::paint_v0_chars::paint_v0_shot_chars_strip;
 use crate::paint_v0_script::paint_v0_script_panel;
 use crate::paint_v0_wave::{paint_v0_waveform_panel, V0_WAVE_TOTAL_H};
@@ -95,6 +96,9 @@ fn paint_v0_left_player(
 
     let look_y0 = vp_y1 + 4.0;
     let look_y1 = look_y0 + look_h;
+    let prior_w = paint_v0_shot_prior_pill(
+        state, controls, fs, swash, buf, width, height, x1, look_y0,
+    );
     let look_txt = state
         .current_shot()
         .map(|s| {
@@ -114,7 +118,7 @@ fn paint_v0_left_player(
         height,
         x0 + 2.0,
         look_y0,
-        inner_w - 4.0,
+        (inner_w - 4.0 - prior_w).max(80.0),
         look_y1,
         &look_txt,
         false,
