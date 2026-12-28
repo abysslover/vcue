@@ -469,7 +469,14 @@ impl WorkbenchState {
         let (char_id, label) = if let Some(sh) = next_sheet {
             (sh.id.clone(), sh.character_id.clone())
         } else {
-            let n = blk.characters.len() + 1;
+            let mut n = 1usize;
+            while blk
+                .characters
+                .iter()
+                .any(|c| c.character_id == format!("char_{n}"))
+            {
+                n += 1;
+            }
             (format!("char_{n}"), format!("Character {n}"))
         };
         let x = ((blk.characters.len() as f32) * 0.9 - 0.9).clamp(-4.0, 4.0);

@@ -15,39 +15,34 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     MODES, ELEMENT_KINDS, poseLabel, modeLabel, cloneJson, getShotBlocking, evalForShot, routedViewText
   } = V.BlockingStage;
 
-  function fmtNum(v) {
-    const n = Number(v || 0);
-    return isFinite(n) ? Number(n.toFixed(2)) : 0;
-  }
+  function fmtNum(v) { const n = Number(v || 0); return isFinite(n) ? Number(n.toFixed(2)) : 0; }
   function bDrafts() {
     if (!S.blockingDrafts) S.blockingDrafts = { cam: {}, el: {}, newset: null, blender: null, addchar: null };
     return S.blockingDrafts;
   }
   function camDraftFor(shotId) { return (bDrafts().cam && bDrafts().cam[shotId]) || {}; }
+  function clearCamDraftPhase(shotId, phase, includeCommon) {
+    const map = bDrafts().cam, cd = map && map[shotId];
+    if (!cd) return;
+    for (const k of ["x_" + phase, "y_" + phase, "z_" + phase]) delete cd[k];
+    if (includeCommon) { for (const k of ["focal", "sun_az", "sun_el"]) delete cd[k]; }
+    if (Object.keys(cd).length === 0) delete map[shotId];
+  }
+  function charPayload(shotId, el, extra) {
+    const cid = el.dataset.charId || "";
+    const occ = parseInt(el.dataset.charOcc || "0", 10) || 0;
+    const occCount = parseInt(el.dataset.charOccCount || "1", 10) || 1;
+    return shotPayload(shotId, Object.assign({ char_id: cid, char_occ: occ, char_occ_count: occCount }, extra || {}));
+  }
   function elDraftFor(elKey) { return (bDrafts().el && bDrafts().el[elKey]) || {}; }
   function recordBlockingDraft(el) {
-    const d = bDrafts();
-    const scope = el.dataset.draftScope || "";
-    const key = el.dataset.draftKey || "";
+    const d = bDrafts(), scope = el.dataset.draftScope || "", key = el.dataset.draftKey || "";
     const val = el.type === "checkbox" ? Boolean(el.checked) : el.value;
-    if (scope === "cam") {
-      const sid = el.dataset.shotId || S.selectedShotId || "";
-      if (!sid || !key) return;
-      if (!d.cam[sid]) d.cam[sid] = {};
-      d.cam[sid][key] = val;
-    } else if (scope === "el") {
-      const ek = el.dataset.elKey || "";
-      if (!ek || !key) return;
-      if (!d.el[ek]) d.el[ek] = {};
-      d.el[ek][key] = val;
-    } else if (scope === "newset") {
-      if (!d.newset) d.newset = {};
-      d.newset[key] = val;
-    } else if (scope === "blender") {
-      d.blender = val;
-    } else if (scope === "addchar") {
-      d.addchar = val;
-    }
+    if (scope === "cam") { const sid = el.dataset.shotId || S.selectedShotId || ""; if (sid && key) { if (!d.cam[sid]) d.cam[sid] = {}; d.cam[sid][key] = val; } }
+    else if (scope === "el") { const ek = el.dataset.elKey || ""; if (ek && key) { if (!d.el[ek]) d.el[ek] = {}; d.el[ek][key] = val; } }
+    else if (scope === "newset") { if (!d.newset) d.newset = {}; d.newset[key] = val; }
+    else if (scope === "blender") d.blender = val;
+    else if (scope === "addchar") d.addchar = val;
   }
 
   function render2dPanel(d, selIdx, shotId, blk) {
@@ -236,14 +231,19 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         "</div>" +
         (chars.length === 0
           ? '<div class="section-sub">' + esc(t("blocking.chars.empty", "No characters placed in this shot yet.")) + "</div>"
-          : chars.map((ch, ci) => {
+          : (() => {
+              const cidTotals = {}, cidSeen = {};
+              for (const c of chars) { const k = c.character_id || ""; cidTotals[k] = (cidTotals[k] || 0) + 1; }
+              return chars.map((ch, ci) => {
               const cid = ch.character_id || "";
-              const cidAttr = ' data-char-id="' + esc(cid) + '"';
+              const occ = cidSeen[cid] || 0;
+              cidSeen[cid] = occ + 1;
+              const cidAttr = ' data-char-id="' + esc(cid) + '" data-char-occ="' + occ + '" data-char-occ-count="' + (cidTotals[cid] || 1) + '"';
               const route = routedViewText(ev, cid);
               const isEnd = bState.editPhase === "end";
               const pos = (isEnd ? ch.end_pos : ch.start_pos) || [0, 0, 0];
               const yaw = isEnd ? (ch.end_yaw_deg || 0) : (ch.start_yaw_deg || 0);
-              const isSel = bState.selectedCharId ? (bState.selectedCharId === cid) : (ci === bState.selectedCharIdx);
+              const isSel = bState.selectedCharId ? (bState.selectedCharId === cid && (bState.selectedCharOcc || 0) === occ) : (ci === bState.selectedCharIdx);
               return '<div class="char-block-card' + (isSel ? " selected" : "") + '">' +
                 '<div class="row-between">' +
                   '<div class="row">' +
@@ -273,7 +273,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                   ? '<input type="text" value="' + esc(ch.custom_pose_note || "") + '" placeholder="Custom pose note..." data-blur="blk-char-note" data-orig="' + esc(ch.custom_pose_note || "") + '"' + sidAttr + cidAttr + ' />'
                   : "") +
               "</div>";
-            }).join("")) +
+            }).join(""); })()) +
       "</section>";
 
     const camCard =
@@ -482,12 +482,16 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         setObj: setObj,
         aspect: aspect,
         onCommit: async (updatedBlk) => {
+          const ph = S.blocking.editPhase === "end" ? "end" : "start";
           const res = await apiPost("/api/blocking/shot/update", shotPayload(shotId, { blocking: updatedBlk }), { silent: true });
-          if (res && bDrafts().cam) delete bDrafts().cam[shotId];
+          if (res) clearCamDraftPhase(shotId, ph, false);
         },
         onSelectChar: (idx) => {
           S.blocking.selectedCharIdx = idx;
-          S.blocking.selectedCharId = (blk.characters && blk.characters[idx]) ? blk.characters[idx].character_id : null;
+          const list = blk.characters || [];
+          const picked = list[idx];
+          S.blocking.selectedCharId = picked ? picked.character_id : null;
+          S.blocking.selectedCharOcc = picked ? list.slice(0, idx).filter((c) => c.character_id === picked.character_id).length : 0;
           render();
         },
         onSelectElement: (id) => {
@@ -636,10 +640,13 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     }
     if (act === "blk-char-select") {
       const cid = el.dataset.charId || null;
+      const occ = parseInt(el.dataset.charOcc || "0", 10) || 0;
       S.blocking.selectedCharId = cid;
+      S.blocking.selectedCharOcc = occ;
       const sh = shotById(S.selectedShotId);
       const chars = (sh && sh.blocking && sh.blocking.characters) || [];
-      const found = cid ? chars.findIndex((c) => c.character_id === cid) : -1;
+      let seen = 0, found = -1;
+      for (let i = 0; i < chars.length; i++) { if (chars[i].character_id === cid) { if (seen === occ) { found = i; break; } seen++; } }
       if (found >= 0) S.blocking.selectedCharIdx = found;
       render();
       return true;
@@ -664,22 +671,24 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         });
         S.blocking.selectedCharIdx = b.characters.length - 1;
         S.blocking.selectedCharId = cid;
+        S.blocking.selectedCharOcc = 0;
       }, false);
       return true;
     }
     if (act === "blk-char-remove") {
       const cid = el.dataset.charId || "";
-      const res = await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: cid, char_op: "remove" }), { silent: false });
-      if (res && S.blocking.selectedCharId === cid) S.blocking.selectedCharId = null;
+      const res = await apiPost("/api/blocking/shot/update", charPayload(shotId, el, { char_op: "remove" }), { silent: false });
+      if (res && S.blocking.selectedCharId === cid) { S.blocking.selectedCharId = null; S.blocking.selectedCharOcc = 0; }
       return true;
     }
     if (act === "blk-save-cam-light") {
+      const ph = S.blocking.editPhase === "end" ? "end" : "start";
       const gf = (id, fb) => { const n = document.getElementById(id); const v = n ? parseFloat(n.value) : NaN; return isFinite(v) ? v : fb; };
       const rb = document.getElementById("blk-rainbow-arc");
       const res = await saveShotBlocking(shotId, (b) => {
         b.camera.focal_mm = Math.max(10, Math.min(250, gf("blk-cam-focal", 35)));
         const nextPos = [gf("blk-cam-x", 0), gf("blk-cam-y", 1.6), gf("blk-cam-z", 5)];
-        if (S.blocking.editPhase === "end") {
+        if (ph === "end") {
           b.camera.end_pos = nextPos;
         } else {
           const synced = Math.hypot(b.camera.end_pos[0] - b.camera.start_pos[0], b.camera.end_pos[2] - b.camera.start_pos[2]) < 0.01;
@@ -690,7 +699,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         b.lighting.sun_elevation_deg = gf("blk-sun-el", 28);
         b.lighting.rainbow_arc = Boolean(rb && rb.checked);
       }, false);
-      if (res && bDrafts().cam) { delete bDrafts().cam[shotId]; render(); }
+      if (res) { clearCamDraftPhase(shotId, ph, true); render(); }
       return true;
     }
     if (act === "blk-copy-hint") {
@@ -722,7 +731,6 @@ pub const JS_BLOCKING: &str = r#####"(function () {
   async function handleBlockingChange(act, el) {
     if (act === "blk-draft") { recordBlockingDraft(el); return true; }
     const shotId = el.dataset.shotId || S.selectedShotId || "";
-    const charId = el.dataset.charId || "";
     if (act === "blk-set-select") {
       await saveShotBlocking(shotId, (b) => { b.set_id = el.value || null; }, false);
       S.blocking.selectedElId = null;
@@ -737,20 +745,19 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       return true;
     }
     if (act === "blk-char-field") {
-      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", field: el.dataset.field, value: el.value }), { silent: true });
+      await apiPost("/api/blocking/shot/update", charPayload(shotId, el, { char_op: "patch", field: el.dataset.field, value: el.value }), { silent: true });
       return true;
     }
     if (act === "blk-char-coord") {
-      const axis = parseInt(el.dataset.axis || "0", 10);
-      const val = parseFloat(el.value);
+      const axis = parseInt(el.dataset.axis || "0", 10), val = parseFloat(el.value);
       if (!isFinite(val)) return true;
-      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", phase: S.blocking.editPhase, axis, value: val }), { silent: true });
+      await apiPost("/api/blocking/shot/update", charPayload(shotId, el, { char_op: "patch", phase: S.blocking.editPhase, axis, value: val }), { silent: true });
       return true;
     }
     if (act === "blk-char-yaw") {
       const val = parseFloat(el.value);
       if (!isFinite(val)) return true;
-      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", phase: S.blocking.editPhase, yaw: val }), { silent: true });
+      await apiPost("/api/blocking/shot/update", charPayload(shotId, el, { char_op: "patch", phase: S.blocking.editPhase, yaw: val }), { silent: true });
       return true;
     }
     return false;
@@ -760,8 +767,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     if (el.value === (el.dataset.orig || "")) return true;
     if (act === "blk-char-note") {
       const shotId = el.dataset.shotId || S.selectedShotId || "";
-      const charId = el.dataset.charId || "";
-      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", field: "custom_pose_note", value: el.value }), { silent: true });
+      await apiPost("/api/blocking/shot/update", charPayload(shotId, el, { char_op: "patch", field: "custom_pose_note", value: el.value }), { silent: true });
       return true;
     }
     return false;

@@ -436,9 +436,19 @@ pub const JS_BLOCKING_STAGE: &str = r#####"(function () {
       const activeCamPos = (bState.editPhase === "end" ? blk.camera.end_pos : blk.camera.start_pos) || [0, 1.6, 5];
       drawSunAndRainbow(ctx, blk.lighting, activeCamPos, vp, pal);
       drawCamera(ctx, blk.camera, bState.editPhase, aspect, vp, pal);
-      const selCharIdx = bState.selectedCharId
-        ? Math.max(0, (blk.characters || []).findIndex((c) => c.character_id === bState.selectedCharId))
-        : bState.selectedCharIdx;
+      let selCharIdx = bState.selectedCharIdx;
+      if (bState.selectedCharId) {
+        const list = blk.characters || [];
+        let seen = 0, want = bState.selectedCharOcc || 0;
+        selCharIdx = -1;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].character_id === bState.selectedCharId) {
+            if (seen === want) { selCharIdx = i; break; }
+            seen++;
+          }
+        }
+        if (selCharIdx < 0) selCharIdx = 0;
+      }
       drawCharacters(ctx, blk.characters, selCharIdx, bState.editPhase, vp, pal);
     }
 
@@ -499,7 +509,10 @@ pub const JS_BLOCKING_STAGE: &str = r#####"(function () {
       drag.moved = false;
       if (hit.kind === "char") {
         bState.selectedCharIdx = hit.idx;
-        bState.selectedCharId = (blk.characters && blk.characters[hit.idx]) ? blk.characters[hit.idx].character_id : null;
+        const list = blk.characters || [];
+        const picked = list[hit.idx];
+        bState.selectedCharId = picked ? picked.character_id : null;
+        bState.selectedCharOcc = picked ? list.slice(0, hit.idx).filter((c) => c.character_id === picked.character_id).length : 0;
       }
       canvas.setPointerCapture(ev.pointerId);
     };

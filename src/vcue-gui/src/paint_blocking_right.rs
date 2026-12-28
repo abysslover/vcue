@@ -12,6 +12,23 @@ use vcue_gui_primitives::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_FAIL, STATUS_LOOK, STATUS_PASS,
     SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
+use vcue_model::ProjectV4;
+
+/// Resolve a blocking character's display name from its character sheet, falling back to stripping
+/// a numeric duplicate suffix like `_2` (e.g. `sheet_shem_era1_2` -> `sheet_shem_era1`).
+pub fn lookup_blocking_sheet_name<'a>(project: &'a ProjectV4, char_id: &'a str) -> &'a str {
+    if let Some(sh) = project.sheet(char_id) {
+        return sh.character_id.as_str();
+    }
+    if let Some((base, suffix)) = char_id.rsplit_once('_') {
+        if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            if let Some(sh) = project.sheet(base) {
+                return sh.character_id.as_str();
+            }
+        }
+    }
+    char_id
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_blocking_right_column(
@@ -157,11 +174,7 @@ pub(crate) fn paint_blocking_right_column(
             .routed_views
             .iter()
             .map(|rv| {
-                let name = state
-                    .project
-                    .sheet(&rv.character_id)
-                    .map(|s| s.character_id.as_str())
-                    .unwrap_or(&rv.character_id);
+                let name = lookup_blocking_sheet_name(&state.project, &rv.character_id);
                 if let Some(ref sec) = rv.secondary_angle {
                     format!(
                         "{name}: {} {:.0}% + {sec} {:.0}%",

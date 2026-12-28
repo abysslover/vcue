@@ -39,6 +39,7 @@ pub const JS_CORE: &str = r#####"(function () {
       editPhase: "start",
       selectedCharIdx: 0,
       selectedCharId: null,
+      selectedCharOcc: 0,
       selectedElId: null,
       showNewSet: false,
       show2dPanel: false,

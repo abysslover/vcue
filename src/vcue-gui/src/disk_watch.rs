@@ -34,7 +34,9 @@ pub struct PreBlurActionSnapshot {
     pub bgm_candidate_ids: Vec<String>,
     pub compare_take_ids: Vec<String>,
     pub first_frame_ids: Vec<String>,
-    pub blocking_char_ids: Vec<String>,
+    /// Per-character `(character_id, occ_index_within_same_id, total_count_of_same_id)`
+    /// so duplicate `character_id` entries remain unambiguous across blur merges.
+    pub blocking_char_ids: Vec<(String, usize, usize)>,
     pub blocking_keyframe_paths: Vec<String>,
     pub candidate_paths: Vec<PathBuf>,
     pub remark_ids: Vec<String>,
@@ -118,7 +120,23 @@ impl WorkbenchState {
                 .unwrap_or_default(),
             blocking_char_ids: cur_shot
                 .and_then(|s| s.blocking.as_ref())
-                .map(|b| b.characters.iter().map(|c| c.character_id.clone()).collect())
+                .map(|b| {
+                    let mut totals = std::collections::HashMap::<&str, usize>::new();
+                    for c in &b.characters {
+                        *totals.entry(c.character_id.as_str()).or_insert(0) += 1;
+                    }
+                    let mut seen = std::collections::HashMap::<&str, usize>::new();
+                    b.characters
+                        .iter()
+                        .map(|c| {
+                            let id = c.character_id.as_str();
+                            let occ = *seen.get(id).unwrap_or(&0);
+                            seen.insert(id, occ + 1);
+                            let total = *totals.get(id).unwrap_or(&1);
+                            (c.character_id.clone(), occ, total)
+                        })
+                        .collect()
+                })
                 .unwrap_or_default(),
             blocking_keyframe_paths: cur_shot
                 .and_then(|s| s.blocking.as_ref())
@@ -181,13 +199,17 @@ impl WorkbenchState {
                 .position(|f| &f.id == fid)
         };
         let remap_blocking_char = |idx: usize| -> Option<usize> {
-            let cid = snap.blocking_char_ids.get(idx)?;
-            self.current_shot()?
-                .blocking
-                .as_ref()?
-                .characters
+            let (cid, occ, expected_count) = snap.blocking_char_ids.get(idx)?;
+            let chars = &self.current_shot()?.blocking.as_ref()?.characters;
+            let matching: Vec<usize> = chars
                 .iter()
-                .position(|c| &c.character_id == cid)
+                .enumerate()
+                .filter_map(|(i, c)| (&c.character_id == cid).then_some(i))
+                .collect();
+            if matching.len() != *expected_count {
+                return None;
+            }
+            matching.get(*occ).copied()
         };
         let remap_blocking_kf = |idx: usize| -> Option<usize> {
             let path = snap.blocking_keyframe_paths.get(idx)?;

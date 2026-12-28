@@ -11,20 +11,82 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use vcue_core::{
-    add_2d_keyframe, delete_spatial_set, discover_blender, load_v4_workspace,
-    merge_2d_animatic_result, merge_2d_clip_result, parse_guidance_mode,
-    prepare_2d_animatic_plan, prepare_2d_clip_plan, remove_2d_keyframe,
-    run_2d_animatic_detached, run_2d_clip_detached, set_shot_guidance_mode,
-    update_shot_blocking, upsert_spatial_set,
+    add_2d_keyframe, default_shot_blocking_for_shot, delete_spatial_set, discover_blender,
+    load_v4_workspace, merge_2d_animatic_result, merge_2d_clip_result, parse_guidance_mode,
+    prepare_2d_animatic_plan, prepare_2d_clip_plan, remove_2d_keyframe, run_2d_animatic_detached,
+    run_2d_clip_detached, set_shot_guidance_mode, update_shot_blocking, upsert_spatial_set,
 };
 use vcue_model::{PosePreset, ShotBlocking, SpatialSet, PROJECT_V4_FILENAME};
 
-fn apply_blocking_char_op(blk: &mut ShotBlocking, char_id: &str, body: &Value) -> Result<(), String> {
-    let idx = blk
+fn resolve_blocking_char_index(
+    blk: &ShotBlocking,
+    char_id: &str,
+    body: &Value,
+) -> Result<usize, String> {
+    let matching: Vec<usize> = blk
         .characters
         .iter()
-        .position(|c| c.character_id == char_id)
-        .ok_or_else(|| format!("unknown blocking char_id '{char_id}'"))?;
+        .enumerate()
+        .filter_map(|(i, c)| (c.character_id == char_id).then_some(i))
+        .collect();
+    if matching.is_empty() {
+        return Err(format!("unknown blocking char_id '{char_id}'"));
+    }
+    let occ_opt = body.get("char_occ").and_then(Value::as_u64).map(|v| v as usize);
+    let occ_count_opt = body
+        .get("char_occ_count")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    match (occ_opt, occ_count_opt) {
+        (Some(occ), Some(expected)) => {
+            if matching.len() != expected {
+                return Err(format!(
+                    "stale blocking char_id '{char_id}' count (expected {expected}, found {})",
+                    matching.len()
+                ));
+            }
+            matching.get(occ).copied().ok_or_else(|| {
+                format!(
+                    "char_occ {occ} out of bounds for char_id '{char_id}' (count={})",
+                    matching.len()
+                )
+            })
+        }
+        (None, Some(expected)) => {
+            if matching.len() != expected || matching.len() != 1 {
+                return Err(format!(
+                    "ambiguous or stale blocking char_id '{char_id}' (expected {expected}, found {})",
+                    matching.len()
+                ));
+            }
+            Ok(matching[0])
+        }
+        (Some(occ), None) => {
+            if matching.len() > 1 {
+                return Err(format!(
+                    "ambiguous blocking char_id '{char_id}' without char_occ_count (count={})",
+                    matching.len()
+                ));
+            }
+            matching
+                .get(occ)
+                .copied()
+                .ok_or_else(|| format!("char_occ {occ} out of bounds for char_id '{char_id}'"))
+        }
+        (None, None) => {
+            if matching.len() != 1 {
+                return Err(format!(
+                    "ambiguous blocking char_id '{char_id}' (count={}; specify char_occ and char_occ_count)",
+                    matching.len()
+                ));
+            }
+            Ok(matching[0])
+        }
+    }
+}
+
+fn apply_blocking_char_op(blk: &mut ShotBlocking, char_id: &str, body: &Value) -> Result<(), String> {
+    let idx = resolve_blocking_char_index(blk, char_id, body)?;
     let op = body.get("char_op").and_then(Value::as_str).unwrap_or("patch");
     if op == "remove" {
         blk.characters.remove(idx);
@@ -325,27 +387,24 @@ fn handle_shot_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         let Some(cid) = char_id_opt.as_deref() else {
             return HttpResponse::bad_request("missing required field 'char_id' for 'char_op'");
         };
-        let mut blk = match st
+        let mut blk = st
             .project
             .shot(&shot_id_resolved)
             .and_then(|s| s.blocking.clone())
-        {
-            Some(b) => b,
-            None => return HttpResponse::bad_request(format!("shot '{shot_id_resolved}' has no blocking spec")),
-        };
+            .unwrap_or_else(|| default_shot_blocking_for_shot(&st.project, &shot_id_resolved));
         if let Err(e) = apply_blocking_char_op(&mut blk, cid, &body) {
             return HttpResponse::bad_request(e);
         }
         blk
     } else {
         if let Some(cid) = char_id_opt.as_deref() {
-            let exists = st
+            let cur_blk = st
                 .project
                 .shot(&shot_id_resolved)
-                .and_then(|s| s.blocking.as_ref())
-                .is_some_and(|b| b.characters.iter().any(|c| c.character_id == cid));
-            if !exists {
-                return HttpResponse::bad_request(format!("unknown blocking char_id '{cid}'"));
+                .and_then(|s| s.blocking.clone())
+                .unwrap_or_else(|| default_shot_blocking_for_shot(&st.project, &shot_id_resolved));
+            if let Err(e) = resolve_blocking_char_index(&cur_blk, cid, &body) {
+                return HttpResponse::bad_request(e);
             }
         }
         let Some(blk_val) = body.get("blocking") else {
