@@ -82,6 +82,9 @@ impl WorkbenchState {
         if !self.playing || !self.project_loaded {
             return bg_changed;
         }
+        if self.seam_loop == SeamLoopMode::None {
+            return self.tick_continuous_review(delta_ms, bg_changed);
+        }
         let max_frame = self.current_shot_frames().saturating_sub(1);
         let prev_frame = self.playhead_frame;
 
@@ -247,6 +250,9 @@ impl WorkbenchState {
         }
         match action {
             Action::SelectTab(idx) => {
+                if self.active_tab == WorkbenchTab::Video {
+                    self.record_review_position();
+                }
                 self.active_tab = WorkbenchTab::from_index(idx);
                 if self.active_tab == WorkbenchTab::Characters {
                     self.refresh_selected_sheet_views();
@@ -257,6 +263,7 @@ impl WorkbenchState {
                     self.candidate_files = scan_candidate_videos(&self.workspace_dir);
                     self.ensure_proxy_frame_sync(self.playhead_frame);
                     self.refresh_selected_shot_first_frames();
+                    self.refresh_review_fallback_first_frame();
                 } else if matches!(
                     self.active_tab,
                     WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export
@@ -327,26 +334,13 @@ impl WorkbenchState {
                 self.action_nudge_shot_line_offset(idx, delta)
             }
             Action::TogglePlay => self.action_toggle_play(),
-            Action::StepFrame(delta) => {
-                self.playing = false;
-                self.audio_player.pause();
-                self.reset_seam_loop_progress();
-                self.audio_loop_rev_baseline = self.audio_player.loop_revolutions();
-                let max_f = self.current_shot_frames().saturating_sub(1);
-                let next =
-                    (self.playhead_frame as i64 + delta as i64).clamp(0, max_f as i64) as u32;
-                self.playhead_frame = next;
-                self.history.playhead_frame = next;
-                self.sync_clock.seek_frame(next as u64);
-                self.audio_player.seek_frame(next);
-                self.request_proxy_frame_async(next);
-                self.status_line = format!("Step frame: #{next}");
-            }
+            Action::StepFrame(delta) => self.action_step_review_frame(delta),
             Action::ScrubFrame(frame) => {
                 self.playing = false;
                 self.audio_player.pause();
                 self.reset_seam_loop_progress();
                 self.audio_loop_rev_baseline = self.audio_player.loop_revolutions();
+                self.review.review_frame_accum = 0.0;
                 let max_f = self.current_shot_frames().saturating_sub(1);
                 let clamped = frame.min(max_f);
                 self.playhead_frame = clamped;
@@ -354,6 +348,7 @@ impl WorkbenchState {
                 self.sync_clock.seek_frame(clamped as u64);
                 self.audio_player.seek_frame(clamped);
                 self.request_proxy_frame_async(clamped);
+                self.record_review_position();
                 self.status_line = format!("Scrub frame: #{clamped}");
             }
             Action::MarkHere => self.action_mark_here(),
@@ -471,7 +466,9 @@ impl WorkbenchState {
             Action::ForceQuit => return self.action_quit(true),
             Action::QueueRepair(_) | Action::CancelRepair(_, _) | Action::AcceptCue(_) => {}
             other => {
-                let _ = self.apply_blocking_action(other);
+                if !self.apply_review_action(other.clone()) {
+                    let _ = self.apply_blocking_action(other);
+                }
             }
         }
         false
@@ -483,6 +480,7 @@ impl WorkbenchState {
             return;
         }
         self.playing = !self.playing;
+        self.review.review_frame_accum = 0.0;
         self.sync_clock.seek_frame(self.playhead_frame as u64);
         if self.playing {
             match self.seam_loop {
@@ -492,13 +490,25 @@ impl WorkbenchState {
                         .play_loop_frames(start, end.saturating_add(1));
                 }
                 SeamLoopMode::None => {
-                    let _ = self.audio_player.play_from_frame(self.playhead_frame);
+                    let tl = self.chapter_timeline();
+                    let cur_g = tl.global_of(self.selected_shot, self.playhead_frame);
+                    let (lo, hi) = self.review.review_loop_mode.bounds(&tl, self.selected_shot);
+                    if cur_g < lo || cur_g > hi {
+                        self.seek_review_global(lo, false);
+                    }
+                    if self.review.review_speed.is_realtime() && !self.audio_muted {
+                        let _ = self.audio_player.play_from_frame(self.playhead_frame);
+                    } else {
+                        self.audio_player.pause();
+                    }
+                    self.maybe_request_review_prefetch(&tl, self.current_global_frame());
                 }
             }
             self.maybe_request_proxy_prefetch(self.playhead_frame);
             self.status_line = format!(
-                "Playing ({}fps proxy, speaker: {})",
+                "Playing ({}fps {}, speaker: {})",
                 self.project.chapter.fps.max(1),
+                self.review.review_speed.label(),
                 self.audio_output_status()
             );
         } else {

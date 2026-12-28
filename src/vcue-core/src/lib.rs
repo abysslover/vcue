@@ -26,6 +26,7 @@ mod v4_plan_sections;
 mod v4_plan_text;
 pub mod v4_repair;
 mod v4_repair_detached;
+pub mod v4_review_timeline;
 pub mod v4_sample;
 pub mod v4_workflow;
 
@@ -67,6 +68,10 @@ pub use v4_plan_import::{
     create_project_from_markdown_plan, import_markdown_plan_into_project,
     parse_markdown_chapter_plan, ParsedChapterPlan, ParsedCharacter, ParsedLine, ParsedShot,
     PlanImportSummary,
+};
+pub use v4_review_timeline::{
+    format_review_ref, parse_review_ref, ChapterTimeline, ChapterTimelineSpan, ParsedReviewJump,
+    PlaybackSpeed, ReviewClock, ReviewLoopMode,
 };
 pub use v4_sample::{create_gen09_sample_project, SampleProjectReport};
 pub use v4_workflow::{

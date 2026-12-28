@@ -133,6 +133,8 @@ mod tests {
             "/api/blocking/blender/render",
             "/api/blocking/blender/open",
             "/api/blocking/blender/reimport",
+            "Defect Range (0-based)",
+            "min=\"0\"",
         ] {
             assert!(js.contains(needle), "missing '{needle}' in embedded /app.js");
         }

@@ -10,6 +10,7 @@ use crate::v4_demo::{
     demo_cluster, demo_history, demo_jobs, demo_project, empty_cluster, empty_project,
 };
 use crate::v4_import_ui::FilePickerState;
+use crate::v4_review_actions::ReviewPlayerState;
 use crate::v4_text_input::{init_i18n_and_prefs, should_record_recent_path};
 use crate::workspace::{
     build_line_audio_cache, load_or_init_model_catalog, load_real_jobs, load_sheet_view_thumbnail,
@@ -116,6 +117,7 @@ pub struct WorkbenchState {
     pub limits: Limits,
     pub rss_kib: u64,
     pub blocking_ui: BlockingUiState,
+    pub review: ReviewPlayerState,
 }
 
 impl Drop for WorkbenchState {
@@ -340,6 +342,7 @@ impl WorkbenchState {
             limits: Limits::default(),
             rss_kib: 0,
             blocking_ui: BlockingUiState::new(None),
+            review: ReviewPlayerState::new(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
@@ -466,6 +469,7 @@ impl WorkbenchState {
             limits: Limits::default(),
             rss_kib: 0,
             blocking_ui: BlockingUiState::new(None),
+            review: ReviewPlayerState::new(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.sync_shot_context(Some(restored_frame));
@@ -746,6 +750,8 @@ impl WorkbenchState {
         self.refresh_shot_audio_player();
         self.refresh_blocking_eval();
         self.refresh_selected_shot_first_frames();
+        self.refresh_review_fallback_first_frame();
+        self.record_review_position();
     }
 
     /// Load bounded thumbnails ONLY for the currently selected character sheet.

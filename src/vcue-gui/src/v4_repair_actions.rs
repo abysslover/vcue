@@ -426,9 +426,20 @@ impl WorkbenchState {
         let Some(tid) = ids.get(idx).cloned() else {
             return;
         };
-        let keep_frame = self.playhead_frame;
+        let mut keep_frame = self.playhead_frame;
+        if let Some(take) = self.project.take(&tid) {
+            let max_f = take
+                .frame_count
+                .max(1)
+                .min(self.current_shot_frames().max(1))
+                .saturating_sub(1);
+            keep_frame = keep_frame.min(max_f);
+        }
         self.save_current_proxy_to_cache();
         self.compare_take_id = Some(tid.clone());
+        self.playhead_frame = keep_frame;
+        self.history.playhead_frame = keep_frame;
+        self.sync_clock.seek_frame(keep_frame as u64);
         self.clear_seam_loop();
         self.proxy_prefetcher.reset();
         if let Some(take) = self.project.take(&tid).cloned() {
@@ -443,6 +454,8 @@ impl WorkbenchState {
         if !self.try_restore_cached_proxy_for_active(keep_frame) {
             self.ensure_proxy_frame_sync(keep_frame);
         }
+        self.refresh_review_fallback_first_frame();
+        self.record_review_position();
         let label = if idx == 0 {
             format!("원본 ({tid})")
         } else {

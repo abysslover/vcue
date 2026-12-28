@@ -122,6 +122,16 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     return header + warnHtml + listHtml + bgmCandHtml + bgmHtml;
   }
 
+  function chapterOffsets(shots, selIdx) {
+    let globalStart = 0, chapterTotal = 0;
+    shots.forEach((sh, i) => {
+      const dur = Math.max(1, sh.duration_frames || 1);
+      if (i < selIdx) globalStart += dur;
+      chapterTotal += dur;
+    });
+    return { globalStart, chapterTotal };
+  }
+
   function syncRepairDefaults(shot, totalFrames) {
     const r = S.repair;
     if (!shot) return;
@@ -208,6 +218,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
       "</div>";
 
     const approved = shot.approved_take_id && shot.selected_take_id === shot.approved_take_id;
+    const { globalStart, chapterTotal } = chapterOffsets(shots, selIdx);
     const dStartPct = ((r.defectStart / totalFrames) * 100).toFixed(2);
     const dWidthPct = (Math.max(1, r.defectEnd - r.defectStart) / totalFrames * 100).toFixed(2);
 
@@ -229,7 +240,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
         "</div>" +
         '<div class="row-between">' +
           '<div class="row">' +
-            '<span id="video-frame-readout" class="pill mono">Frame #0 / ' + totalFrames + " @ " + fps + "fps</span>" +
+            '<span id="video-frame-readout" class="pill mono">' + esc(shot.id) + " 0f/" + totalFrames + " | Global " + globalStart + "/" + chapterTotal + " @ " + fps + "fps</span>" +
             '<button class="btn btn-xs" data-act="video-step" data-delta="-1">' + esc(t("video.step_back", "-1f")) + "</button>" +
             '<button class="btn btn-xs" data-act="video-step" data-delta="1">' + esc(t("video.step_fwd", "+1f")) + "</button>" +
             '<button class="btn btn-xs" data-act="video-mark-defect" data-edge="start">Mark In</button>' +
@@ -255,11 +266,11 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
         "</div>" +
         (V.renderFirstFrameSection ? V.renderFirstFrameSection(shot) : "") +
         '<div class="card-subtle">' +
-          '<div class="row-between"><strong>Defect Range</strong><span id="defect-range-label" class="mono">In #' + r.defectStart + " .. Out #" + r.defectEnd + "</span></div>" +
+          '<div class="row-between"><strong>Defect Range (0-based)</strong><span id="defect-range-label" class="mono">In ' + r.defectStart + "f .. Out " + r.defectEnd + "f</span></div>" +
           '<div class="defect-bar"><div id="defect-bar-fill" class="defect-bar-fill" style="left:' + dStartPct + "%;width:" + dWidthPct + '%"></div></div>' +
           '<div class="row">' +
-            '<label style="flex:1;font-size:12px">Start #' + r.defectStart + '<input type="range" min="1" max="' + Math.max(2, totalFrames - 2) + '" value="' + r.defectStart + '" data-input="defect-start" data-max="' + totalFrames + '" /></label>' +
-            '<label style="flex:1;font-size:12px">End #' + r.defectEnd + '<input type="range" min="2" max="' + Math.max(3, totalFrames - 1) + '" value="' + r.defectEnd + '" data-input="defect-end" data-max="' + totalFrames + '" /></label>' +
+            '<label style="flex:1;font-size:12px">Start ' + r.defectStart + 'f<input type="range" min="0" max="' + Math.max(1, totalFrames - 2) + '" value="' + r.defectStart + '" data-input="defect-start" data-max="' + totalFrames + '" /></label>' +
+            '<label style="flex:1;font-size:12px">End ' + r.defectEnd + 'f<input type="range" min="1" max="' + Math.max(1, totalFrames - 1) + '" value="' + r.defectEnd + '" data-input="defect-end" data-max="' + totalFrames + '" /></label>' +
           "</div>" +
         "</div>" +
       "</section>";
@@ -393,13 +404,15 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     if (!vid || !S.data) return;
     const fps = (S.data.project && S.data.project.chapter && S.data.project.chapter.fps) || 24;
     const shots = orderedShots();
-    const shot = shots[Math.min(S.selectedShotIdx, Math.max(0, shots.length - 1))];
-    const totalFrames = (shot && shot.duration_frames) || 24;
+    const selIdx = Math.min(S.selectedShotIdx, Math.max(0, shots.length - 1));
+    const shot = shots[selIdx];
+    const totalFrames = Math.max(1, (shot && shot.duration_frames) || 24);
+    const { globalStart, chapterTotal } = chapterOffsets(shots, selIdx);
 
     vid.addEventListener("timeupdate", () => {
       const readout = document.getElementById("video-frame-readout");
-      const frame = Math.max(0, Math.round((vid.currentTime || 0) * fps));
-      if (readout) readout.textContent = "Frame #" + frame + " / " + totalFrames + " @ " + fps + "fps";
+      const frame = Math.max(0, Math.min(totalFrames - 1, Math.floor((vid.currentTime || 0) * fps + 1e-6)));
+      if (readout && shot) readout.textContent = shot.id + " " + frame + "f/" + totalFrames + " | Global " + (globalStart + frame) + "/" + chapterTotal + " @ " + fps + "fps";
 
       const r = S.repair;
       if (r.loopMode && r.loopEndSec > r.loopStartSec) {
@@ -522,22 +535,30 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     if (act === "video-step") {
       const vid = document.getElementById("studio-video");
       const fps = (S.data && S.data.project && S.data.project.chapter && S.data.project.chapter.fps) || 24;
+      const shots = orderedShots();
+      const shot = shots[Math.min(S.selectedShotIdx, Math.max(0, shots.length - 1))];
+      const totalFrames = Math.max(1, (shot && shot.duration_frames) || 24);
       if (vid) {
         vid.pause();
         const delta = parseInt(el.dataset.delta || "0", 10);
-        vid.currentTime = Math.max(0, (vid.currentTime || 0) + (delta / fps));
+        const curF = Math.max(0, Math.min(totalFrames - 1, Math.floor((vid.currentTime || 0) * fps + 1e-6)));
+        const nextF = Math.max(0, Math.min(totalFrames - 1, curF + delta));
+        vid.currentTime = nextF / fps;
       }
       return true;
     }
     if (act === "video-mark-defect") {
       const vid = document.getElementById("studio-video");
       const fps = (S.data && S.data.project && S.data.project.chapter && S.data.project.chapter.fps) || 24;
-      const frame = vid ? Math.max(1, Math.round((vid.currentTime || 0) * fps)) : S.repair.defectStart;
+      const shots = orderedShots();
+      const shot = shots[Math.min(S.selectedShotIdx, Math.max(0, shots.length - 1))];
+      const totalFrames = Math.max(1, (shot && shot.duration_frames) || 24);
+      const frame = vid ? Math.max(0, Math.min(totalFrames - 1, Math.floor((vid.currentTime || 0) * fps + 1e-6))) : S.repair.defectStart;
       if (el.dataset.edge === "start") {
-        S.repair.defectStart = frame;
-        if (S.repair.defectEnd <= S.repair.defectStart) S.repair.defectEnd = S.repair.defectStart + 6;
+        S.repair.defectStart = Math.min(frame, Math.max(0, totalFrames - 2));
+        if (S.repair.defectEnd <= S.repair.defectStart) S.repair.defectEnd = Math.min(totalFrames - 1, S.repair.defectStart + 6);
       } else {
-        S.repair.defectEnd = Math.max(S.repair.defectStart + 2, frame);
+        S.repair.defectEnd = Math.min(totalFrames - 1, Math.max(S.repair.defectStart + 1, frame));
       }
       render();
       return true;
@@ -748,14 +769,14 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
     if (act === "defect-start" || act === "defect-end") {
       const maxF = parseInt(el.dataset.max || "48", 10) || 48;
-      const val = parseInt(el.value || "1", 10) || 1;
+      const val = Math.max(0, parseInt(el.value || "0", 10) || 0);
       if (act === "defect-start") {
-        S.repair.defectStart = Math.min(val, Math.max(1, S.repair.defectEnd - 2));
+        S.repair.defectStart = Math.min(val, Math.max(0, S.repair.defectEnd - 1));
       } else {
-        S.repair.defectEnd = Math.max(val, Math.min(maxF - 1, S.repair.defectStart + 2));
+        S.repair.defectEnd = Math.max(val, Math.min(maxF - 1, S.repair.defectStart + 1));
       }
       const lbl = document.getElementById("defect-range-label");
-      if (lbl) lbl.textContent = "In #" + S.repair.defectStart + " .. Out #" + S.repair.defectEnd;
+      if (lbl) lbl.textContent = "In " + S.repair.defectStart + "f .. Out " + S.repair.defectEnd + "f";
       const fill = document.getElementById("defect-bar-fill");
       if (fill) {
         fill.style.left = ((S.repair.defectStart / maxF) * 100).toFixed(2) + "%";

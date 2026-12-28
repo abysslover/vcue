@@ -468,6 +468,51 @@ impl WorkbenchState {
                     win.ring.push(pf.frame_index, pf.into_rgb_frame());
                 }
                 changed = true;
+            } else if let Some(lookahead_take) = self
+                .project
+                .takes
+                .iter()
+                .find(|t| {
+                    let p = resolve_workspace_path(&self.workspace_dir, &t.video.path);
+                    p == done.video_path && t.in_frame == done.in_frame && p.is_file()
+                })
+                .cloned()
+            {
+                // Cross-shot lookahead prefetch: store into bounded proxy_cache for instant boundary crossing.
+                let fps = self.project.chapter.fps.max(1);
+                if let Some(pos) = self.proxy_cache.iter().position(|(id, inf, win)| {
+                    id == &lookahead_take.id
+                        && *inf == lookahead_take.in_frame
+                        && win.video_path == done.video_path
+                }) {
+                    let win = &mut self.proxy_cache[pos].2;
+                    for pf in done.frames {
+                        win.end_frame = win.end_frame.max(pf.frame_index.saturating_add(1));
+                        win.ring.push(pf.frame_index, pf.into_rgb_frame());
+                    }
+                } else {
+                    let mut ring =
+                        FrameRingBuffer::new(PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES);
+                    let mut end_f = done.start_frame;
+                    for pf in done.frames {
+                        end_f = end_f.max(pf.frame_index.saturating_add(1));
+                        ring.push(pf.frame_index, pf.into_rgb_frame());
+                    }
+                    while self.proxy_cache.len() >= MAX_PROXY_CACHE_TAKES {
+                        self.proxy_cache.remove(0);
+                    }
+                    self.proxy_cache.push((
+                        lookahead_take.id,
+                        lookahead_take.in_frame,
+                        ProxyFrameWindow {
+                            ring,
+                            start_frame: done.start_frame,
+                            end_frame: end_f,
+                            video_path: done.video_path,
+                            fps,
+                        },
+                    ));
+                }
             }
         }
 

@@ -36,6 +36,7 @@ pub enum TextInputTarget {
     LineSpeaker,
     CharacterName,
     BlenderBinPath,
+    ReviewJumpInput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +56,18 @@ pub enum Action {
     ToggleLineShotAssignment(usize),
     NudgeShotLineOffset(usize, i32),
     ScrubFrame(u32),
+    ScrubGlobalFrame(u32),
     TogglePlay,
     StepFrame(i32),
+    SetReviewLoopMode(u8),
+    SetReviewSpeed(u8),
+    SetReviewRangeIn,
+    SetReviewRangeOut,
+    ClearReviewRange,
+    ApplyReviewJump,
+    CopyReviewRef,
+    ScrollReviewStrip(i32),
+    SelectTake(String),
     MarkHere,
     NudgeDefectStart(i32),
     NudgeDefectEnd(i32),
@@ -179,6 +190,7 @@ pub struct ScrubZone {
     pub inner_x0: f32,
     pub inner_x1: f32,
     pub total_frames: u32,
+    pub is_global: bool,
 }
 
 /// Interactive top-down 3D stage canvas region mapping pointer `(x, y)` to world `(x_m, z_m)`.
@@ -520,19 +532,51 @@ impl Controls {
         self.hits.push(Hit { rect: r, action });
     }
 
-    /// Register a horizontal timeline scrub region resolving clicks to `Action::ScrubFrame(frame)`.
+    /// Register a horizontal per-shot timeline scrub region resolving clicks to `Action::ScrubFrame(frame)`.
     pub fn scrub_zone(&mut self, rect: Rect, inner_x0: f32, inner_x1: f32, total_frames: u32) {
         self.scrub_zones.push(ScrubZone {
             rect,
             inner_x0,
             inner_x1,
             total_frames,
+            is_global: false,
         });
     }
 
-    /// Map pointer X coordinate to a frame index using the topmost registered scrub zone.
+    /// Register a horizontal chapter-wide scrub region resolving clicks to `Action::ScrubGlobalFrame(frame)`.
+    pub fn global_scrub_zone(
+        &mut self,
+        rect: Rect,
+        inner_x0: f32,
+        inner_x1: f32,
+        total_frames: u32,
+    ) {
+        self.scrub_zones.push(ScrubZone {
+            rect,
+            inner_x0,
+            inner_x1,
+            total_frames,
+            is_global: true,
+        });
+    }
+
+    /// Map pointer X coordinate to a local frame index using the topmost per-shot scrub zone.
     pub fn frame_at_x(&self, x: f32) -> Option<u32> {
-        let z = self.scrub_zones.last()?;
+        let z = self
+            .scrub_zones
+            .iter()
+            .rev()
+            .find(|z| !z.is_global)
+            .or_else(|| self.scrub_zones.last())?;
+        let span = (z.inner_x1 - z.inner_x0).max(1.0);
+        let frac = ((x - z.inner_x0) / span).clamp(0.0, 1.0);
+        let max_frame = z.total_frames.saturating_sub(1);
+        Some((frac * max_frame as f32).round() as u32)
+    }
+
+    /// Map pointer X coordinate to a global 0-based frame index using the topmost global scrub zone.
+    pub fn global_frame_at_x(&self, x: f32) -> Option<u32> {
+        let z = self.scrub_zones.iter().rev().find(|z| z.is_global)?;
         let span = (z.inner_x1 - z.inner_x0).max(1.0);
         let frac = ((x - z.inner_x0) / span).clamp(0.0, 1.0);
         let max_frame = z.total_frames.saturating_sub(1);
@@ -582,7 +626,11 @@ impl Controls {
                 let frac = ((x - z.inner_x0) / span).clamp(0.0, 1.0);
                 let max_frame = z.total_frames.saturating_sub(1);
                 let frame = (frac * max_frame as f32).round() as u32;
-                Action::ScrubFrame(frame)
+                if z.is_global {
+                    Action::ScrubGlobalFrame(frame)
+                } else {
+                    Action::ScrubFrame(frame)
+                }
             })
         {
             return Some(act);

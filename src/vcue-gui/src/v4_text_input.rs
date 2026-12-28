@@ -188,6 +188,9 @@ impl WorkbenchState {
             TextInputTarget::LineSpeaker => "Editing speaker name (Enter/Esc to finish)",
             TextInputTarget::CharacterName => "Editing character name (Enter/Esc to finish)",
             TextInputTarget::BlenderBinPath => "Editing Blender binary path (Enter/Esc to save)",
+            TextInputTarget::ReviewJumpInput => {
+                "Enter global frame, shot:frame, or pasted ref (Enter to jump, Esc to cancel)"
+            }
         };
         self.status_line = label.to_string();
     }
@@ -198,6 +201,9 @@ impl WorkbenchState {
         self.text_edit_session_gen = None;
         if was == Some(TextInputTarget::BlenderBinPath) {
             self.action_save_blender_bin_path();
+            return;
+        }
+        if was == Some(TextInputTarget::ReviewJumpInput) {
             return;
         }
         if was.is_some() && !self.is_demo && self.project_loaded && self.dirty {
@@ -291,6 +297,9 @@ impl WorkbenchState {
             TextInputTarget::BlenderBinPath => {
                 self.blocking_ui.blender_bin_input.push_str(&text);
             }
+            TextInputTarget::ReviewJumpInput => {
+                self.review.review_jump_input.push_str(&text);
+            }
         }
     }
 
@@ -383,6 +392,9 @@ impl WorkbenchState {
             }
             TextInputTarget::BlenderBinPath => {
                 self.blocking_ui.blender_bin_input.pop();
+            }
+            TextInputTarget::ReviewJumpInput => {
+                self.review.review_jump_input.pop();
             }
         }
     }

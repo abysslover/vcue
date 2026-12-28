@@ -14,7 +14,7 @@ use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use vcue_gui_primitives::controls::{Action, Controls};
+use vcue_gui_primitives::controls::{Action, Controls, TextInputTarget};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -26,6 +26,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 enum TimelineDrag {
     None,
     Scrub,
+    ScrubGlobal,
     DefectStart,
     DefectEnd,
     StageChar(usize),
@@ -198,6 +199,14 @@ impl ApplicationHandler for VcueApp {
                             }
                         }
                     }
+                    TimelineDrag::ScrubGlobal => {
+                        if let Some(frame) = self.controls.global_frame_at_x(self.cursor_x) {
+                            self.state.apply_action(Action::ScrubGlobalFrame(frame));
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
                     TimelineDrag::DefectStart => {
                         if let Some(frame) = self.controls.frame_at_x(self.cursor_x) {
                             self.state.apply_action(Action::DragDefectStart(frame));
@@ -265,7 +274,11 @@ impl ApplicationHandler for VcueApp {
                     } else if self.state.active_tab == WorkbenchTab::Sound {
                         Some(Action::ScrollLineList(step))
                     } else if self.state.active_tab == WorkbenchTab::Video {
-                        Some(Action::ScrollCandidates(step))
+                        if self.cursor_y < 130.0 {
+                            Some(Action::ScrollReviewStrip(step * 4))
+                        } else {
+                            Some(Action::ScrollCandidates(step))
+                        }
                     } else {
                         None
                     };
@@ -304,6 +317,7 @@ impl ApplicationHandler for VcueApp {
                 if let Some(action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
                     self.drag_mode = match action {
                         Action::ScrubFrame(_) => TimelineDrag::Scrub,
+                        Action::ScrubGlobalFrame(_) => TimelineDrag::ScrubGlobal,
                         Action::DragDefectStart(_) => TimelineDrag::DefectStart,
                         Action::DragDefectEnd(_) => TimelineDrag::DefectEnd,
                         Action::SelectStageHandle(0, idx) => TimelineDrag::StageChar(idx),
@@ -337,6 +351,16 @@ impl ApplicationHandler for VcueApp {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // Suppress single-key shortcuts whenever a text input or Korean IME preedit is active.
                 if self.state.is_text_input_active() {
+                    if self.state.focused_text_input == Some(TextInputTarget::ReviewJumpInput)
+                        && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
+                    {
+                        self.state.apply_action(Action::ApplyReviewJump);
+                        self.state.apply_action(Action::BlurTextInput);
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
                     let act = match event.logical_key.as_ref() {
                         Key::Named(NamedKey::Escape | NamedKey::Enter) => {
                             Some(Action::BlurTextInput)
@@ -376,6 +400,22 @@ impl ApplicationHandler for VcueApp {
                     Key::Character("y") | Key::Character("Y") => Some(Action::Redo),
                     Key::Character("s") | Key::Character("S") => Some(Action::SaveTimeline),
                     Key::Character("t") | Key::Character("T") => Some(Action::ToggleTheme),
+                    Key::Character("[") if self.state.active_tab == WorkbenchTab::Video => {
+                        Some(Action::SetReviewRangeIn)
+                    }
+                    Key::Character("]") if self.state.active_tab == WorkbenchTab::Video => {
+                        Some(Action::SetReviewRangeOut)
+                    }
+                    Key::Character("g") | Key::Character("G")
+                        if self.state.active_tab == WorkbenchTab::Video =>
+                    {
+                        Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
+                    }
+                    Key::Character("c") | Key::Character("C")
+                        if self.state.active_tab == WorkbenchTab::Video =>
+                    {
+                        Some(Action::CopyReviewRef)
+                    }
                     Key::Character("q") | Key::Character("Q") => Some(if ctrl {
                         Action::ForceQuit
                     } else {

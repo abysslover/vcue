@@ -1,0 +1,278 @@
+//! V7 Continuous Chapter Review Player scrub bar & control bar rows (split cleanly
+//! from `paint_video_review.rs` so every Rust file stays well under 800 lines).
+
+use crate::state::WorkbenchState;
+use cosmic_text::{FontSystem, SwashCache};
+use vcue_core::{ChapterTimeline, PlaybackSpeed};
+use vcue_gui_primitives::{
+    controls::{Action, Controls, Rect, TextInputTarget},
+    pixels::{color_from_argb, rect, rect_border, vline},
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_FAIL, STATUS_PASS, SURFACE_ALT,
+    TEXT_MUTED, TEXT_PRIMARY,
+};
+
+/// Paint proportional full-chapter scrub bar showing all shots, active cross-shot range highlight,
+/// and global playhead cursor.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_chapter_scrub_bar(
+    state: &WorkbenchState,
+    tl: &ChapterTimeline,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) -> f32 {
+    let i18n = &state.i18n;
+    let bar_h = 34.0;
+    let r: Rect = [bounds[0], bounds[1], bounds[2], bounds[1] + bar_h];
+    let bw = (r[2] - r[0]).max(100.0);
+
+    rect(buf, width, height, r[0] as i32, r[1] as i32, bw as i32, bar_h as i32, 0xFF10_151F);
+    rect_border(buf, width, height, r[0] as i32, r[1] as i32, bw as i32, bar_h as i32, 1, BORDER);
+
+    let inner_x0 = r[0] + 6.0;
+    let inner_x1 = r[2] - 6.0;
+    let inner_w = (inner_x1 - inner_x0).max(1.0);
+    let total = tl.total_frames().max(1);
+    let total_f = total as f32;
+    controls.global_scrub_zone(r, inner_x0, inner_x1, total);
+
+    let x_of = |g: u32| inner_x0 + (g.min(total) as f32 / total_f) * inner_w;
+    let track_y = (r[1] + 18.0) as i32;
+    let track_h = 11;
+
+    for span in &tl.spans {
+        let sx0 = x_of(span.global_start);
+        let sx1 = x_of(span.global_end_excl);
+        let sw = ((sx1 - sx0).round() as i32).max(1);
+        let active = span.shot_index == state.selected_shot;
+        let col = if active {
+            0xFF25_63EB
+        } else if span.approved {
+            0xFF15_803D
+        } else if span.has_video {
+            0xFF1E_3A8A
+        } else if span.has_first_frame {
+            0xFF92_400E
+        } else {
+            0xFF26_2F3F
+        };
+        rect(buf, width, height, sx0 as i32, track_y, sw, track_h, col);
+        if span.shot_index > 0 {
+            vline(buf, width, height, sx0 as i32, track_y, track_h, 0xFF0A_0D12);
+        }
+    }
+
+    if let Some((rs, re)) = state.active_review_range() {
+        let rx0 = x_of(rs);
+        let rx1 = x_of(re.saturating_add(1).min(total));
+        let rw = ((rx1 - rx0).round() as i32).max(4);
+        rect(buf, width, height, rx0 as i32, track_y - 2, rw, track_h + 4, 0x88F5_9E0B);
+        rect_border(buf, width, height, rx0 as i32, track_y - 2, rw, track_h + 4, 1, ACCENT_AMBER);
+    }
+
+    let cur_g = state.current_global_frame();
+    let ph_x = x_of(cur_g) as i32;
+    rect(buf, width, height, ph_x - 1, (r[1] + 14.0) as i32, 2, 18, STATUS_FAIL);
+    rect(buf, width, height, ph_x - 3, (r[1] + 14.0) as i32, 6, 4, STATUS_FAIL);
+
+    let shots_s = tl.len().to_string();
+    let g_s = cur_g.to_string();
+    let t_s = tl.total_frames().to_string();
+    let range_s = match state.active_review_range() {
+        Some((s, e)) => {
+            let ss = s.to_string();
+            let es = e.to_string();
+            i18n.tf("video.review.range_fmt", &[("s", &ss), ("e", &es)])
+        }
+        None => i18n.t("video.review.range_none").to_string(),
+    };
+    let caption = i18n.tf(
+        "video.review.chapter_bar_hint",
+        &[("shots", &shots_s), ("g", &g_s), ("total", &t_s), ("range", &range_s)],
+    );
+    controls.text_styled(
+        fs, swash, buf, width, height, r[0] + 8.0, r[1] + 2.0, (r[2] - 8.0) as i32,
+        &caption, false, 78, color_from_argb(TEXT_MUTED),
+    );
+
+    r[3] + 5.0
+}
+
+/// Paint Review Control Bar Rows 1 & 2:
+/// - Row 1: Play/Pause, -1f, +1f, Full/Shot/Range, 1x/1/2/1/4/1/8, Mark Defect
+/// - Row 2: In [, Out ], Clear, Jump text input + Go, Copy Ref, Undo/Redo/Save
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_review_control_bars(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    lx: f32,
+    mut y: f32,
+    right_edge: f32,
+) -> f32 {
+    let i18n = &state.i18n;
+    let play_lbl = if state.playing {
+        i18n.t("video.pause")
+    } else {
+        i18n.t("video.play")
+    };
+    let mut bx = lx;
+    let row_h = 28.0;
+    let transport: [(&str, f32, u32, u32, Action); 3] = [
+        (play_lbl, 98.0, ACCENT_BLUE, TEXT_PRIMARY, Action::TogglePlay),
+        (i18n.t("video.step_back"), 36.0, SURFACE_ALT, TEXT_PRIMARY, Action::StepFrame(-1)),
+        (i18n.t("video.step_fwd"), 36.0, SURFACE_ALT, TEXT_PRIMARY, Action::StepFrame(1)),
+    ];
+    for (lbl, bw, bg, ink, act) in transport {
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, bg,
+            color_from_argb(ink), act,
+        );
+        bx += bw + 4.0;
+    }
+    bx += 4.0;
+
+    let loop_code = state.review.review_loop_mode.code();
+    let loop_btns: [(&str, u8); 3] = [
+        (i18n.t("video.review.full_chapter"), 0),
+        (i18n.t("video.review.loop_shot"), 1),
+        (i18n.t("video.review.loop_range"), 2),
+    ];
+    for (lbl, code) in loop_btns {
+        let bw = (controls.width(fs, lbl) + 14.0).ceil().max(68.0);
+        if bx + bw > right_edge {
+            break;
+        }
+        let active = loop_code == code;
+        let bg = if active {
+            if code == 2 { ACCENT_AMBER } else { ACCENT_BLUE }
+        } else {
+            SURFACE_ALT
+        };
+        let ink = if active && code == 2 { 0xFF0A_0D12 } else { TEXT_PRIMARY };
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, bg,
+            color_from_argb(ink), Action::SetReviewLoopMode(code),
+        );
+        bx += bw + 3.0;
+    }
+    bx += 5.0;
+
+    let spd_code = state.review.review_speed.code();
+    for spd in PlaybackSpeed::ALL {
+        let bw = (controls.width(fs, spd.label()) + 12.0).ceil().max(32.0);
+        if bx + bw > right_edge {
+            break;
+        }
+        let bg = if spd.code() == spd_code { ACCENT_PURPLE } else { SURFACE_ALT };
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], spd.label(), bg,
+            color_from_argb(TEXT_PRIMARY), Action::SetReviewSpeed(spd.code()),
+        );
+        bx += bw + 3.0;
+    }
+    bx += 5.0;
+
+    let mark_lbl = i18n.t("video.mark_defect");
+    let mark_w = (controls.width(fs, mark_lbl) + 14.0)
+        .ceil()
+        .min((right_edge - bx).max(0.0));
+    if mark_w >= 68.0 {
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + mark_w, y + row_h],
+            mark_lbl, ACCENT_AMBER, color_from_argb(0xFF0A_0D12), Action::MarkHere,
+        );
+    }
+
+    // Row 2: Range In/Out/Clear, Jump input + Go, Copy Ref, Undo/Redo/Save
+    y += row_h + 5.0;
+    bx = lx;
+    let range_btns: [(&str, f32, Action); 3] = [
+        (i18n.t("video.review.set_in"), 52.0, Action::SetReviewRangeIn),
+        (i18n.t("video.review.set_out"), 56.0, Action::SetReviewRangeOut),
+        (i18n.t("video.review.clear_range"), 50.0, Action::ClearReviewRange),
+    ];
+    for (lbl, bw, act) in range_btns {
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY), act,
+        );
+        bx += bw + 3.0;
+    }
+    bx += 5.0;
+
+    let jump_w = 196.0;
+    let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
+    let jump_rect: Rect = [bx, y, bx + jump_w, y + row_h];
+    rect(
+        buf, width, height, jump_rect[0] as i32, jump_rect[1] as i32, jump_w as i32,
+        row_h as i32, if focused { 0xFF18_2234 } else { 0xFF0F_141E },
+    );
+    rect_border(
+        buf, width, height, jump_rect[0] as i32, jump_rect[1] as i32, jump_w as i32,
+        row_h as i32, if focused { 2 } else { 1 }, if focused { ACCENT_BLUE } else { BORDER },
+    );
+    let disp_jump = if state.review.review_jump_input.is_empty() && !focused {
+        i18n.t("video.review.jump_placeholder").to_string()
+    } else if focused {
+        let pre = state.ime_preedit.as_deref().unwrap_or("");
+        format!("{}{pre}|", state.review.review_jump_input)
+    } else {
+        state.review.review_jump_input.clone()
+    };
+    controls.text_styled(
+        fs, swash, buf, width, height, jump_rect[0] + 7.0, jump_rect[1] + 6.0,
+        (jump_rect[2] - 4.0) as i32, &disp_jump, false, 82,
+        color_from_argb(if state.review.review_jump_input.is_empty() && !focused {
+            TEXT_MUTED
+        } else {
+            TEXT_PRIMARY
+        }),
+    );
+    controls.target(jump_rect, Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
+    bx += jump_w + 3.0;
+
+    let go_w = 46.0;
+    controls.button(
+        fs, swash, buf, width, height, [bx, y, bx + go_w, y + row_h],
+        i18n.t("video.review.jump_btn"), ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
+        Action::ApplyReviewJump,
+    );
+    bx += go_w + 6.0;
+
+    let copy_w = 88.0;
+    if bx + copy_w <= right_edge {
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + copy_w, y + row_h],
+            i18n.t("video.review.copy_ref"), STATUS_PASS, color_from_argb(0xFF0A_0D12),
+            Action::CopyReviewRef,
+        );
+        bx += copy_w + 6.0;
+    }
+
+    let edit_btns: [(&str, f32, Action); 3] = [
+        (i18n.t("video.undo"), 76.0, Action::Undo),
+        (i18n.t("video.redo"), 64.0, Action::Redo),
+        (i18n.t("video.save"), 64.0, Action::SaveTimeline),
+    ];
+    for (lbl, bw, act) in edit_btns {
+        if bx + bw > right_edge {
+            break;
+        }
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY), act,
+        );
+        bx += bw + 4.0;
+    }
+
+    y + row_h + 6.0
+}

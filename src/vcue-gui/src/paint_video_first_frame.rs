@@ -10,7 +10,7 @@ use vcue_gui_primitives::{
     ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
 
-pub(crate) const FIRST_FRAME_STRIP_H: f32 = 98.0;
+pub(crate) const FIRST_FRAME_STRIP_H: f32 = 88.0;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_first_frame_strip(
@@ -87,8 +87,14 @@ pub(crate) fn paint_first_frame_strip(
         color_from_argb(badge_ink),
     );
 
-    let text_only_w = 148.0;
-    let import_w = 136.0;
+    let imp_lbl = i18n.t("video.first_frame.import");
+    let to_lbl = if shot.no_first_frame {
+        i18n.t("video.first_frame.text_only_on")
+    } else {
+        i18n.t("video.first_frame.text_only")
+    };
+    let text_only_w = (controls.width(fs, to_lbl) + 14.0).ceil().max(120.0);
+    let import_w = (controls.width(fs, imp_lbl) + 14.0).ceil().max(120.0);
     let tx_x = bounds[2] - text_only_w - 8.0;
     let imp_x = tx_x - import_w - 6.0;
     controls.button(
@@ -98,16 +104,11 @@ pub(crate) fn paint_first_frame_strip(
         width,
         height,
         [imp_x, row_y, imp_x + import_w, row_y + 24.0],
-        i18n.t("video.first_frame.import"),
+        imp_lbl,
         SURFACE_ALT,
         color_from_argb(TEXT_PRIMARY),
         Action::OpenFilePicker(FilePickerKind::ShotFirstFrame),
     );
-    let to_lbl = if shot.no_first_frame {
-        i18n.t("video.first_frame.text_only_on")
-    } else {
-        i18n.t("video.first_frame.text_only")
-    };
     controls.button(
         fs,
         swash,
@@ -240,7 +241,7 @@ pub(crate) fn paint_first_frame_strip(
             buf,
             width,
             height,
-            [right_x, strip_y + 4.0, right_x + btn_w, strip_y + 24.0],
+            [right_x, strip_y + 3.0, right_x + btn_w, strip_y + 22.0],
             tag,
             if is_sel { ACCENT_BLUE } else { SURFACE_ALT },
             color_from_argb(TEXT_PRIMARY),
@@ -252,7 +253,7 @@ pub(crate) fn paint_first_frame_strip(
             buf,
             width,
             height,
-            [right_x, strip_y + 28.0, right_x + btn_w, strip_y + 50.0],
+            [right_x, strip_y + 25.0, right_x + btn_w, strip_y + 44.0],
             if is_appr {
                 i18n.t("video.first_frame.badge_approved")
             } else {

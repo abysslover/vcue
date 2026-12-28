@@ -159,6 +159,7 @@ impl WorkbenchState {
         self.show_anchor_picker = false;
         self.export_summary = None;
         self.last_dry_run_tickets = 0;
+        self.review.reset_for_workspace();
 
         let was_null_audio = self.audio_player.state().backend == AudioSinkBackend::NullHeadless;
         let dir = new_dir.to_path_buf();
@@ -326,6 +327,7 @@ impl WorkbenchState {
         self.shot_scroll = 0;
         self.line_scroll = 0;
         self.active_tab = WorkbenchTab::Chapter;
+        self.review.reset_for_workspace();
         self.dirty = false;
         self.auto_saved_note = self.i18n.t("status.demo_save_disabled").to_string();
         self.status_line = self.i18n.t("status.demo_loaded").to_string();

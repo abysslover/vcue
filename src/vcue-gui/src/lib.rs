@@ -19,8 +19,10 @@ mod paint_sheets;
 mod paint_sound;
 mod paint_video;
 mod paint_video_anchors;
+mod paint_video_controls;
 mod paint_video_drawer;
 mod paint_video_first_frame;
+mod paint_video_review;
 mod paint_welcome;
 pub mod state;
 mod state_types;
@@ -32,6 +34,7 @@ mod v4_import_ui;
 mod v4_media_actions;
 mod v4_project_actions;
 mod v4_repair_actions;
+pub mod v4_review_actions;
 mod v4_text_input;
 mod v4_tier_actions;
 pub mod window;
@@ -42,6 +45,7 @@ pub use paint::render_to_buffer;
 pub use state::{
     ClusterJobView, ExportSummary, LineAudioPreview, SeamLoopMode, WorkbenchState, WorkbenchTab,
 };
+pub use v4_review_actions::ReviewPlayerState;
 pub use window::run_native_window;
 
 use cosmic_text::{FontSystem, SwashCache};

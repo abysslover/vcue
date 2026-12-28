@@ -743,6 +743,7 @@ impl WorkbenchState {
             s.duration_frames = probed_frames;
         }
         self.note_non_text_mutation();
+        self.playhead_frame = self.playhead_frame.min(probed_frames.saturating_sub(1));
         self.compare_take_id = Some(take_id);
         self.refresh_tier_summary();
         self.record_external_media_dir(src);
