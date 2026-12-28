@@ -90,6 +90,17 @@ fn v17_web_watch_speaker_display_and_js_fixes() {
                     act_label: Some("1막".to_string()),
                     adapted: false,
                 },
+                ScriptEntry {
+                    id: "sc_3".to_string(),
+                    verse: Some("9:3".to_string()),
+                    speaker: "noah".to_string(),
+                    say: String::new(),
+                    shot_id: Some("sh_01".to_string()),
+                    text: "Noah line".to_string(),
+                    part_label: None,
+                    act_label: Some("1막".to_string()),
+                    adapted: false,
+                },
             ],
             bgm_mix: None,
             bgm_dips: Vec::new(),
@@ -140,14 +151,15 @@ fn v17_web_watch_speaker_display_and_js_fixes() {
     .expect("start web");
     let port = srv.port();
 
-    // V17 #9: /api/v0/watch script carries friendly localized speaker_display
+    // V17 #9 & V17b B: /api/v0/watch script carries friendly localized speaker_display
     let (st, body) = send_http(port, "GET", "/api/v0/watch");
     assert_eq!(st, 200);
     let watch: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(watch["script"][0]["speaker_display"], "셈");
     assert_eq!(watch["script"][1]["speaker_display"], "하나님");
+    assert_eq!(watch["script"][2]["speaker_display"], "노아");
 
-    // Verify all V17 fixes present in embedded /app.js
+    // Verify all V17 + V17b fixes present in embedded /app.js
     let (jst, jbytes) = send_http(port, "GET", "/app.js");
     assert_eq!(jst, 200);
     let js = String::from_utf8_lossy(&jbytes);
@@ -160,6 +172,14 @@ fn v17_web_watch_speaker_display_and_js_fixes() {
         "[\"range\", \"button\", \"checkbox\", \"radio\"",
         "speaker_display",
         "remarks.board.empty_filtered",
+        "common.play",
+        "common.save",
+        "header.undo",
+        "header.redo",
+        "video.review.badge_full",
+        "video.review.clear_range",
+        "video.review.copy_ref",
+        "video.review.jump_btn",
     ] {
         assert!(js.contains(needle), "missing V17 fix '{needle}' in /app.js");
     }

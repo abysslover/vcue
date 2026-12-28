@@ -403,6 +403,20 @@ impl WorkbenchState {
             .map(|(_, f)| f)
     }
 
+    /// Clear any active dragged review range if `global_frame` falls outside `[rs, re]` (V17b A).
+    pub(crate) fn clear_stale_review_range_for_global(&mut self, global_frame: u32) {
+        let Some((rs, re)) = self.active_review_range() else {
+            return;
+        };
+        if global_frame < rs || global_frame > re {
+            self.review.review_range_start = None;
+            self.review.review_range_end = None;
+            if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
+                self.review.review_loop_mode = ReviewLoopMode::Chapter;
+            }
+        }
+    }
+
     /// Clear any active dragged review range if `shot_idx` does not overlap that range (V17 #3).
     pub(crate) fn clear_stale_review_range_for_shot(&mut self, shot_idx: usize) {
         let Some((rs, re)) = self.active_review_range() else {

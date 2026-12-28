@@ -170,13 +170,13 @@ impl WorkbenchState {
     pub fn format_current_remark_context_tag(&self) -> String {
         let ctx = self.build_current_remark_context();
         let tab_short = match self.active_tab {
-            WorkbenchTab::Main => "Watch",
-            WorkbenchTab::Chapter => "Plan",
-            WorkbenchTab::Characters => "Chars",
-            WorkbenchTab::Blocking => "Block",
-            WorkbenchTab::Sound => "Audio",
-            WorkbenchTab::Video => "Video",
-            WorkbenchTab::Export => "Export",
+            WorkbenchTab::Main => self.i18n.t("remarks.tab.watch"),
+            WorkbenchTab::Chapter => self.i18n.t("remarks.tab.plan"),
+            WorkbenchTab::Characters => self.i18n.t("remarks.tab.characters"),
+            WorkbenchTab::Blocking => self.i18n.t("remarks.tab.blocking"),
+            WorkbenchTab::Sound => self.i18n.t("remarks.tab.audio"),
+            WorkbenchTab::Video => self.i18n.t("remarks.tab.video"),
+            WorkbenchTab::Export => self.i18n.t("remarks.tab.export"),
         };
         if self.active_tab == WorkbenchTab::Sound {
             if let Some(ref cid) = ctx.bgm_candidate_id {

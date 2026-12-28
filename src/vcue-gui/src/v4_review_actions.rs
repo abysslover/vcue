@@ -210,10 +210,11 @@ impl WorkbenchState {
                 self.playing = false;
                 self.audio_player.pause();
                 self.clear_seam_loop();
+                self.clear_stale_review_range_for_global(global_frame);
                 self.review.review_frame_accum = 0.0;
                 self.seek_review_global(global_frame, false);
-                let g = self.current_global_frame();
-                self.status_line = format!("Scrub chapter global frame: #{g}");
+                let g = self.current_global_frame().to_string();
+                self.status_line = self.i18n.tf("status.scrub_global_fmt", &[("frame", &g)]);
                 true
             }
             Action::SetReviewLoopMode(code) => {

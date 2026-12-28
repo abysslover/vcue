@@ -278,7 +278,7 @@ pub const JS_WATCH: &str = r#####"(function () {
     P.ensureStemsLoaded(W, () => syncStems(true, true));
     syncStems(true, true);
     const btn = document.getElementById("watch-play-btn");
-    if (btn) btn.textContent = "Pause";
+    if (btn) btn.textContent = t("common.pause", "Pause");
     if (W.rafId === null) W.rafId = requestAnimationFrame(onPlaybackTick);
   }
 
@@ -286,7 +286,7 @@ pub const JS_WATCH: &str = r#####"(function () {
     W.playing = false;
     stopPlaybackLoop();
     const btn = document.getElementById("watch-play-btn");
-    if (btn) btn.textContent = "Play";
+    if (btn) btn.textContent = t("common.play", "Play");
   }
 
   function onPlaybackTick(now) {
@@ -426,20 +426,20 @@ pub const JS_WATCH: &str = r#####"(function () {
           '<audio id="watch-bgm-audio" preload="auto"></audio>' +
           '<div id="watch-look-line" class="watch-look-line">' + esc(sh ? (sh.direction || sh.title || "") : "") + "</div>" +
           '<div class="watch-transport">' +
-            '<button id="watch-play-btn" class="btn btn-xs btn-primary" data-act="watch-toggle-play">' + (W.playing ? "Pause" : "Play") + "</button>" +
+            '<button id="watch-play-btn" class="btn btn-xs btn-primary" data-act="watch-toggle-play">' + esc(W.playing ? t("common.pause", "Pause") : t("common.play", "Play")) + "</button>" +
             '<button class="btn btn-xs" data-act="watch-step" data-delta="-1">-1f</button>' +
             '<button class="btn btn-xs" data-act="watch-step" data-delta="1">+1f</button>' +
-            '<button class="btn btn-xs' + (W.loopMode === "full" ? " is-on" : "") + '" data-act="watch-loop" data-mode="full">Full</button>' +
-            '<button class="btn btn-xs' + (W.loopMode === "shot" ? " is-on" : "") + '" data-act="watch-loop" data-mode="shot">Shot</button>' +
-            '<button class="btn btn-xs' + (W.loopMode === "range" ? " is-on" : "") + '" data-act="watch-loop" data-mode="range">Range</button>' +
+            '<button class="btn btn-xs' + (W.loopMode === "full" ? " is-on" : "") + '" data-act="watch-loop" data-mode="full">' + esc(t("video.review.badge_full", "Full")) + "</button>" +
+            '<button class="btn btn-xs' + (W.loopMode === "shot" ? " is-on" : "") + '" data-act="watch-loop" data-mode="shot">' + esc(t("video.review.badge_shot", "Shot")) + "</button>" +
+            '<button class="btn btn-xs' + (W.loopMode === "range" ? " is-on" : "") + '" data-act="watch-loop" data-mode="range">' + esc(t("video.review.badge_range", "Range")) + "</button>" +
             '<button class="btn btn-xs" data-act="watch-mark-in" title="Mark Range In">[</button>' +
             '<button class="btn btn-xs" data-act="watch-mark-out" title="Mark Range Out">]</button>' +
-            '<button class="btn btn-xs" data-act="watch-clear-range">Clear</button>' +
+            '<button class="btn btn-xs" data-act="watch-clear-range">' + esc(t("video.review.clear_range", "Clear")) + "</button>" +
             SPEEDS.map((sp) => '<button class="btn btn-xs' + (W.speed === sp ? " is-on" : "") + '" data-act="watch-speed" data-speed="' + sp + '">' + sp + "x</button>").join("") +
             '<button id="watch-chars-btn" class="btn btn-xs' + (W.showShotChars ? " is-on" : "") + '" data-act="watch-toggle-chars">' + esc(shotCharsLbl) + "</button>" +
-            '<button class="btn btn-xs" data-act="watch-copy-ref">Copy Ref</button>' +
+            '<button class="btn btn-xs" data-act="watch-copy-ref">' + esc(t("video.review.copy_ref", "Copy Ref")) + "</button>" +
             '<input id="watch-jump-input" class="watch-jump-input" type="text" value="' + esc(W.jumpDraft) + '" placeholder="sh_01 / g120" data-input="watch-jump" />' +
-            '<button class="btn btn-xs" data-act="watch-jump-go">Jump</button>' +
+            '<button class="btn btn-xs" data-act="watch-jump-go">' + esc(t("video.review.jump_btn", "Jump")) + "</button>" +
             '<div class="watch-readout">' +
               '<span id="watch-time-readout">' + esc(P.fmtSec(gf / fps) + " / " + P.fmtSec(total / fps)) + "</span>" +
               '<span id="watch-frame-readout">' + esc(sh ? (sh.id + " " + W.localFrame + "/" + dur + " (g" + gf + ")") : "-") + "</span>" +
@@ -459,7 +459,7 @@ pub const JS_WATCH: &str = r#####"(function () {
         '<div class="watch-lico-row">' +
           '<strong>' + esc(t("remarks.lico_session_label", "Lico:")) + "</strong>" +
           '<input id="watch-lico-input" class="watch-lico-input" type="text" value="' + esc(licoVal) + '" placeholder="' + esc(t("remarks.lico_session_placeholder", "Lico session name (optional)")) + '" data-input="watch-lico-input" />' +
-          '<button class="btn btn-xs" data-act="watch-save-lico">Save</button>' +
+          '<button class="btn btn-xs" data-act="watch-save-lico">' + esc(t("common.save", "Save")) + "</button>" +
           '<span class="rem-about-group">' +
             [["video", "remarks.about.video", "Video"], ["voice", "remarks.about.voice", "Voice"], ["music", "remarks.about.music", "Music"]]
               .map(([k, tk, fb]) => '<button class="rem-about-btn' + (W.remarkAbout === k ? " active" : "") + '" data-act="watch-remark-about" data-about="' + k + '">' + esc(t(tk, fb)) + "</button>").join("") +

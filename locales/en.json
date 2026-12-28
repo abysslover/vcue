@@ -654,5 +654,19 @@
   "remarks.board.empty_filtered": "No remarks match this filter.",
   "status.playing_fmt": "Playing ({fps}fps {speed}, speaker: {speaker})",
   "status.paused_at_fmt": "Paused at frame #{frame}",
-  "status.sheet_selected_fmt": "Character: {title} | {outfit}"
+  "status.sheet_selected_fmt": "Character: {title} | {outfit}",
+  "status.remark_input_hint": "Type a remark (Enter to send, Shift+Enter newline, Esc to cancel)",
+  "status.scrub_global_fmt": "Chapter frame #{frame}",
+  "remarks.tab.watch": "Watch",
+  "remarks.tab.plan": "Plan",
+  "remarks.tab.characters": "Chars",
+  "remarks.tab.blocking": "Block",
+  "remarks.tab.audio": "Audio",
+  "remarks.tab.video": "Video",
+  "remarks.tab.export": "Export",
+  "header.undo": "Undo",
+  "header.redo": "Redo",
+  "common.play": "Play",
+  "common.pause": "Pause",
+  "common.save": "Save"
 }

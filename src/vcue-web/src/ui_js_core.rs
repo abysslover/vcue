@@ -275,8 +275,8 @@ pub const JS_CORE: &str = r#####"(function () {
         '<button class="btn btn-sm" data-act="toggle-start">' + esc(t("header.projects", "Projects")) + "</button>" +
         langControl +
         '<button class="btn btn-sm" data-act="toggle-theme" title="Toggle Theme">' + esc(themeLabel) + "</button>" +
-        '<button class="btn btn-sm" data-act="undo" ' + (!d.undo_count ? "disabled" : "") + ' title="Undo (Ctrl+Z)">Undo (' + (d.undo_count || 0) + ")</button>" +
-        '<button class="btn btn-sm" data-act="redo" ' + (!d.redo_count ? "disabled" : "") + ' title="Redo (Ctrl+Shift+Z)">Redo (' + (d.redo_count || 0) + ")</button>" +
+        '<button class="btn btn-sm" data-act="undo" ' + (!d.undo_count ? "disabled" : "") + ' title="' + esc(t("header.undo", "Undo")) + ' (Ctrl+Z)">' + esc(t("header.undo", "Undo")) + " (" + (d.undo_count || 0) + ")</button>" +
+        '<button class="btn btn-sm" data-act="redo" ' + (!d.redo_count ? "disabled" : "") + ' title="' + esc(t("header.redo", "Redo")) + ' (Ctrl+Shift+Z)">' + esc(t("header.redo", "Redo")) + " (" + (d.redo_count || 0) + ")</button>" +
         '<button class="btn btn-sm" data-act="open-diag">' + esc(t("header.diag_short", "Diag")) + "</button>" +
       "</div>";
   }

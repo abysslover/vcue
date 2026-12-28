@@ -113,6 +113,23 @@ fn v17_native_paused_audio_stale_range_multiline_and_sheet_scroll_clamp() {
     );
     assert!(state.bgm_ui.chapter_mix_track_key.is_none());
 
+    // V17b A & C: Waveform click outside dragged range clears range + localized status & context tag
+    state.apply_action(Action::SetReviewGlobalRange(70, 100));
+    assert_eq!(state.active_review_range(), Some((70, 100)));
+    state.apply_action(Action::ScrubGlobalFrame(10));
+    assert_eq!(
+        state.active_review_range(),
+        None,
+        "V17b A: waveform click outside [70, 100] must clear range"
+    );
+    assert!(
+        !state.status_line.contains("Scrub chapter global frame"),
+        "V17b C: scrub status must be localized, got {}",
+        state.status_line
+    );
+    let ctx_tag = state.format_current_remark_context_tag();
+    assert!(ctx_tag.starts_with("보기"), "V17b C: expected Korean tab tag, got {ctx_tag}");
+
     // V17 #3: Drag range on sh_02 (global 70..100), then jump to sh_01 -> range clears!
     state.apply_action(Action::SetReviewGlobalRange(70, 100));
     assert_eq!(state.active_review_range(), Some((70, 100)));
@@ -129,9 +146,14 @@ fn v17_native_paused_audio_stale_range_multiline_and_sheet_scroll_clamp() {
         state.status_line
     );
 
-    // V17 #6: Multi-line Shift+Enter newline survives remark submit
+    // V17 #6 & V17b C: Multi-line Shift+Enter newline survives remark submit + Korean hint
     state.apply_action(Action::ScrubFrame(15));
     state.apply_action(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    assert!(
+        !state.status_line.contains("Type a remark for the agent"),
+        "V17b C: remark input hint must be localized, got {}",
+        state.status_line
+    );
     state.apply_action(Action::CommitText("첫 번째 줄".to_string()));
     state.apply_action(Action::CommitText("\n".to_string()));
     state.apply_action(Action::CommitText("두 번째 줄".to_string()));

@@ -173,9 +173,7 @@ impl WorkbenchState {
             TextInputTarget::ReviewJumpInput => {
                 "Enter global frame, shot:frame, or pasted ref (Enter to jump, Esc to cancel)"
             }
-            TextInputTarget::RemarkInput => {
-                "Type a remark for the agent (Enter to send, Esc to cancel)"
-            }
+            TextInputTarget::RemarkInput => self.i18n.t("status.remark_input_hint"),
             TextInputTarget::LicoSessionInput => {
                 "Editing Lico target session name (Enter/Esc to save)"
             }

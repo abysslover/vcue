@@ -374,9 +374,21 @@ fn handle_v0_watch(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
                     st.i18n.t("v0.speaker.narrator").to_string()
                 }
             } else if let Some(sh) = st.project.sheets.iter().find(|s| {
-                s.character_id.eq_ignore_ascii_case(raw_spk) || s.id.eq_ignore_ascii_case(raw_spk)
+                let raw_low = raw_spk.to_ascii_lowercase();
+                let cid_low = s.character_id.to_ascii_lowercase();
+                cid_low == raw_low
+                    || s.id.eq_ignore_ascii_case(raw_spk)
+                    || cid_low.ends_with(&format!("_{raw_low}"))
             }) {
                 sheet_display_name(&st.project, sh, lang_code)
+            } else if lang_code.eq_ignore_ascii_case("ko") {
+                match raw_spk.to_ascii_lowercase().as_str() {
+                    "chr_era1_noah" | "noah" => "노아".to_string(),
+                    "chr_era1_shem" | "shem" => "셈".to_string(),
+                    "chr_era1_ham" | "ham" => "함".to_string(),
+                    "chr_era1_japheth" | "japheth" => "야벳".to_string(),
+                    _ => raw_spk.to_string(),
+                }
             } else {
                 raw_spk.to_string()
             };

@@ -654,5 +654,19 @@
   "remarks.board.empty_filtered": "이 조건에 맞는 의견이 없습니다.",
   "status.playing_fmt": "재생 중 ({fps}fps {speed}, 출력: {speaker})",
   "status.paused_at_fmt": "일시정지 (프레임 #{frame})",
-  "status.sheet_selected_fmt": "인물: {title} | {outfit}"
+  "status.sheet_selected_fmt": "인물: {title} | {outfit}",
+  "status.remark_input_hint": "의견 입력 중 (Enter 전송, Shift+Enter 줄바꿈, Esc 취소)",
+  "status.scrub_global_fmt": "전역 프레임 #{frame}",
+  "remarks.tab.watch": "보기",
+  "remarks.tab.plan": "기획",
+  "remarks.tab.characters": "인물",
+  "remarks.tab.blocking": "구도",
+  "remarks.tab.audio": "오디오",
+  "remarks.tab.video": "영상",
+  "remarks.tab.export": "내보내기",
+  "header.undo": "되돌리기",
+  "header.redo": "다시 실행",
+  "common.play": "재생",
+  "common.pause": "일시정지",
+  "common.save": "저장"
 }
