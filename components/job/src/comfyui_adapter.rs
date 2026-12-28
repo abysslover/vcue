@@ -9,14 +9,16 @@ use crate::comfyui_guards::{
     VerifiedMediaOutput,
 };
 use crate::comfyui_http::{
-    build_multipart_upload_body, check_cancel, http_request_cancellable_with_ct, parse_queue_info,
-    parse_single_history_entry, sanitize_upload_filename, select_output_file, sleep_cancellable,
+    build_multipart_upload_body, check_cancel, fetch_queue_raw, http_request_cancellable_with_ct,
+    parse_queue_info, parse_single_history_entry, post_queue_delete, post_targeted_interrupt,
+    sanitize_upload_filename, select_output_file, sleep_cancellable,
 };
 use crate::http::{percent_encode, ComfyOutputFile, HistoryEntry, HistoryStatus, ParsedUrl};
 use crate::{JobError, JobResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -93,6 +95,61 @@ pub enum LiveCancelOutcome {
     DeletedFromPending,
     InterruptedRunning,
     NotInQueue,
+}
+
+/// Classified error from `POST /prompt` so callers ONLY delete `work/live_gpu_active.json`
+/// on explicit HTTP 4xx rejection or pre-send refusal, NEVER on uncertain outcomes.
+#[derive(Debug)]
+pub enum LivePromptSubmitError {
+    /// Refused by pre-flight guards BEFORE sending any HTTP request bytes.
+    RefusedBeforeSend(JobError),
+    /// Server explicitly rejected `POST /prompt` with HTTP 4xx (`400..=499`).
+    ClientRejected { status: u16, message: String },
+    /// User cancelled while waiting for `POST /prompt` reply; server may have queued it.
+    CancelledInFlight(String),
+    /// Uncertain failure (HTTP 5xx, timeout, disconnect, I/O error, bad JSON reply):
+    /// server may have queued the job -> MUST keep `work/live_gpu_active.json`.
+    Uncertain(JobError),
+}
+
+impl fmt::Display for LivePromptSubmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RefusedBeforeSend(e) | Self::Uncertain(e) => write!(f, "{e}"),
+            Self::ClientRejected { message, .. } | Self::CancelledInFlight(message) => {
+                write!(f, "{message}")
+            }
+        }
+    }
+}
+
+/// Classified error from polling `GET /history/{id}` and downloading `GET /view`.
+#[derive(Debug)]
+pub enum LivePollError {
+    /// Server `/history` explicitly reported an execution error.
+    ExecutionError(String),
+    /// User cancelled during poll/download; `confirmed_cleared` is true ONLY when server
+    /// confirmed the job is no longer running or pending (or had already finished).
+    Cancelled {
+        message: String,
+        confirmed_cleared: bool,
+    },
+    /// Server confirmed completion in `/history`, but output was absent or failed verification.
+    OutputInvalid(String),
+    /// Uncertain failure (poll timeout, persistent 5xx, transport/I/O error):
+    /// MUST keep `work/live_gpu_active.json`.
+    Uncertain(String),
+}
+
+impl fmt::Display for LivePollError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ExecutionError(m)
+            | Self::Cancelled { message: m, .. }
+            | Self::OutputInvalid(m)
+            | Self::Uncertain(m) => write!(f, "{m}"),
+        }
+    }
 }
 
 /// Pure-std single-shot ComfyUI HTTP/1.1 adapter with strict pre-flight safety guards,
@@ -220,21 +277,28 @@ impl LiveComfyAdapter {
         })
     }
 
-    /// Submits strictly ONE workflow via `POST /prompt` after re-scanning the final serialized
-    /// JSON payload for forbidden `gen_08` references. Returns the server-assigned `prompt_id`.
-    pub fn submit_prompt(req: &LiveComfySubmitRequest, cancel: &AtomicBool) -> JobResult<String> {
-        check_cancel(cancel)?;
-        let parsed = Self::validate_request(req)?;
+    /// Submits strictly ONE workflow via `POST /prompt` with explicit error classification
+    /// distinguishing pre-send refusals, explicit HTTP 4xx rejections, in-flight cancellation,
+    /// and uncertain failures (5xx / timeout / I/O).
+    pub fn submit_prompt_classified(
+        req: &LiveComfySubmitRequest,
+        cancel: &AtomicBool,
+    ) -> Result<String, LivePromptSubmitError> {
+        check_cancel(cancel).map_err(LivePromptSubmitError::RefusedBeforeSend)?;
+        let parsed =
+            Self::validate_request(req).map_err(LivePromptSubmitError::RefusedBeforeSend)?;
         let payload = json!({
             "prompt": req.workflow,
             "prompt_id": req.prompt_id,
             "client_id": "vcue_live_gpu"
         });
-        let post_str = serde_json::to_string(&payload)?;
-        validate_payload_no_forbidden_episode(&post_str)?;
+        let post_str = serde_json::to_string(&payload)
+            .map_err(|e| LivePromptSubmitError::RefusedBeforeSend(JobError::Json(e)))?;
+        validate_payload_no_forbidden_episode(&post_str)
+            .map_err(LivePromptSubmitError::RefusedBeforeSend)?;
 
         let sock_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), parsed.port);
-        let (status, resp_body) = http_request_cancellable_with_ct(
+        let (status, resp_body) = match http_request_cancellable_with_ct(
             sock_addr,
             &parsed,
             "POST",
@@ -242,16 +306,35 @@ impl LiveComfyAdapter {
             Some(("application/json", post_str.as_bytes())),
             req.timeouts,
             cancel,
-        )?;
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(LivePromptSubmitError::CancelledInFlight(e.to_string()));
+                }
+                return Err(LivePromptSubmitError::Uncertain(e));
+            }
+        };
+        if (400..=499).contains(&status) {
+            let detail = String::from_utf8_lossy(&resp_body);
+            let snippet: String = detail.chars().take(240).collect();
+            return Err(LivePromptSubmitError::ClientRejected {
+                status,
+                message: format!("POST /prompt failed with HTTP {status}: {snippet}"),
+            });
+        }
         if status != 200 && status != 201 {
             let detail = String::from_utf8_lossy(&resp_body);
             let snippet: String = detail.chars().take(240).collect();
-            return Err(JobError::Http(format!(
+            return Err(LivePromptSubmitError::Uncertain(JobError::Http(format!(
                 "POST /prompt failed with HTTP {status}: {snippet}"
-            )));
+            ))));
         }
-        let post_val: Value = serde_json::from_slice(&resp_body)
-            .map_err(|e| JobError::Http(format!("POST /prompt invalid JSON: {e}")))?;
+        let post_val: Value = serde_json::from_slice(&resp_body).map_err(|e| {
+            LivePromptSubmitError::Uncertain(JobError::Http(format!(
+                "POST /prompt invalid JSON: {e}"
+            )))
+        })?;
         let server_id = post_val
             .get("prompt_id")
             .and_then(|v| v.as_str())
@@ -260,6 +343,17 @@ impl LiveComfyAdapter {
             .unwrap_or(&req.prompt_id)
             .to_string();
         Ok(server_id)
+    }
+
+    /// Submits strictly ONE workflow via `POST /prompt` after re-scanning the final serialized
+    /// JSON payload for forbidden `gen_08` references. Returns the server-assigned `prompt_id`.
+    pub fn submit_prompt(req: &LiveComfySubmitRequest, cancel: &AtomicBool) -> JobResult<String> {
+        Self::submit_prompt_classified(req, cancel).map_err(|e| match e {
+            LivePromptSubmitError::RefusedBeforeSend(err)
+            | LivePromptSubmitError::Uncertain(err) => err,
+            LivePromptSubmitError::ClientRejected { message, .. }
+            | LivePromptSubmitError::CancelledInFlight(message) => JobError::Http(message),
+        })
     }
 
     /// Queries `GET /queue` on the approved loopback endpoint.
@@ -320,13 +414,33 @@ impl LiveComfyAdapter {
     /// Targeted cancellation:
     /// - Checks `GET /queue`.
     /// - If `prompt_id` is in `queue_pending`: calls `POST /queue` with `{"delete": [prompt_id]}`.
-    /// - ONLY if `prompt_id` is in `queue_running`: calls `POST /interrupt` (NEVER interrupts another job!).
+    /// - ONLY if `prompt_id` is in `queue_running`: calls `POST /interrupt` with
+    ///   `{"prompt_id": prompt_id}` so ComfyUI ONLY interrupts our exact prompt_id and NEVER
+    ///   kills another user's job even under a TOCTOU race!
     pub fn cancel_prompt_targeted(
         endpoint_url: &str,
         approved_endpoint: &str,
         prompt_id: &str,
         timeouts: LiveGpuTimeouts,
     ) -> JobResult<LiveCancelOutcome> {
+        let (outcome, _) = Self::cancel_prompt_and_verify_cleared(
+            endpoint_url,
+            approved_endpoint,
+            prompt_id,
+            timeouts,
+        )?;
+        Ok(outcome)
+    }
+
+    /// Targeted cancellation followed by a confirmation `GET /queue` check.
+    /// Returns `(outcome, confirmed_gone)` where `confirmed_gone` is `true` ONLY when the server
+    /// confirms `prompt_id` is no longer in `queue_running` or `queue_pending`.
+    pub fn cancel_prompt_and_verify_cleared(
+        endpoint_url: &str,
+        approved_endpoint: &str,
+        prompt_id: &str,
+        timeouts: LiveGpuTimeouts,
+    ) -> JobResult<(LiveCancelOutcome, bool)> {
         let parsed = validate_approved_live_endpoint(endpoint_url, approved_endpoint)?;
         let sock_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), parsed.port);
         let never_cancel = AtomicBool::new(false);
@@ -334,88 +448,109 @@ impl LiveComfyAdapter {
         cancel_to.connect_timeout = cancel_to.connect_timeout.min(Duration::from_secs(3));
         cancel_to.read_timeout = cancel_to.read_timeout.min(Duration::from_secs(5));
 
-        let (q_status, q_body) = http_request_cancellable_with_ct(
-            sock_addr,
-            &parsed,
-            "GET",
-            "/queue",
-            None,
-            cancel_to,
-            &never_cancel,
-        )?;
-        if q_status != 200 {
-            return Err(JobError::Http(format!(
-                "GET /queue during cancel failed with HTTP {q_status}"
-            )));
+        let info = fetch_queue_raw(sock_addr, &parsed, cancel_to, &never_cancel)?;
+        if !info.has_queue_fields {
+            return Ok((LiveCancelOutcome::NotInQueue, false));
         }
-        let info = parse_queue_info(&q_body)?;
         if info.is_pending(prompt_id) {
-            let del_body = serde_json::to_vec(&json!({ "delete": [prompt_id] }))?;
-            let (d_status, _) = http_request_cancellable_with_ct(
-                sock_addr,
-                &parsed,
-                "POST",
-                "/queue",
-                Some(("application/json", &del_body)),
-                cancel_to,
-                &never_cancel,
-            )?;
-            if d_status != 200 && d_status != 201 && d_status != 204 {
-                return Err(JobError::Http(format!(
-                    "POST /queue delete failed with HTTP {d_status}"
-                )));
-            }
-            return Ok(LiveCancelOutcome::DeletedFromPending);
+            post_queue_delete(sock_addr, &parsed, prompt_id, cancel_to, &never_cancel)?;
+            let confirmed = fetch_queue_raw(sock_addr, &parsed, cancel_to, &never_cancel)
+                .map(|after| after.has_queue_fields && !after.contains(prompt_id))
+                .unwrap_or(false);
+            return Ok((LiveCancelOutcome::DeletedFromPending, confirmed));
         }
         if info.is_running(prompt_id) {
-            let (i_status, _) = http_request_cancellable_with_ct(
-                sock_addr,
-                &parsed,
-                "POST",
-                "/interrupt",
-                Some(("application/json", b"{}")),
-                cancel_to,
-                &never_cancel,
-            )?;
-            if i_status != 200 && i_status != 201 && i_status != 204 {
-                return Err(JobError::Http(format!(
-                    "POST /interrupt failed with HTTP {i_status}"
-                )));
-            }
-            return Ok(LiveCancelOutcome::InterruptedRunning);
+            post_targeted_interrupt(sock_addr, &parsed, prompt_id, cancel_to, &never_cancel)?;
+            let confirmed = fetch_queue_raw(sock_addr, &parsed, cancel_to, &never_cancel)
+                .map(|after| after.has_queue_fields && !after.contains(prompt_id))
+                .unwrap_or(false);
+            return Ok((LiveCancelOutcome::InterruptedRunning, confirmed));
         }
-        Ok(LiveCancelOutcome::NotInQueue)
+        Ok((LiveCancelOutcome::NotInQueue, true))
     }
 
-    /// Polls `GET /history/{prompt_id}` until completion, then downloads and validates media.
-    /// On user cancellation, automatically performs targeted server cancellation via `/queue` or `/interrupt`.
-    pub fn poll_and_download(
+    /// Targeted cancellation specifically for cancellation while `POST /prompt` was still awaiting
+    /// its reply (`f6`). If `GET /queue` shows our pre-generated `prompt_id`, cancels and verifies
+    /// removal; if not yet visible in `/queue`, still sends targeted `/queue` delete +
+    /// `/interrupt {"prompt_id": ...}` and returns `confirmed_gone = false` so callers preserve
+    /// `work/live_gpu_active.json` until server state is certain.
+    pub fn cancel_prompt_after_inflight_post(
+        endpoint_url: &str,
+        approved_endpoint: &str,
+        prompt_id: &str,
+        timeouts: LiveGpuTimeouts,
+    ) -> JobResult<(LiveCancelOutcome, bool)> {
+        let parsed = validate_approved_live_endpoint(endpoint_url, approved_endpoint)?;
+        let sock_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), parsed.port);
+        let never_cancel = AtomicBool::new(false);
+        let mut cancel_to = timeouts;
+        cancel_to.connect_timeout = cancel_to.connect_timeout.min(Duration::from_secs(3));
+        cancel_to.read_timeout = cancel_to.read_timeout.min(Duration::from_secs(5));
+
+        if let Ok(info) = fetch_queue_raw(sock_addr, &parsed, cancel_to, &never_cancel) {
+            if info.has_queue_fields && info.is_pending(prompt_id) {
+                post_queue_delete(sock_addr, &parsed, prompt_id, cancel_to, &never_cancel)?;
+                let confirmed = fetch_queue_raw(sock_addr, &parsed, cancel_to, &never_cancel)
+                    .map(|after| after.has_queue_fields && !after.contains(prompt_id))
+                    .unwrap_or(false);
+                return Ok((LiveCancelOutcome::DeletedFromPending, confirmed));
+            }
+            if info.has_queue_fields && info.is_running(prompt_id) {
+                post_targeted_interrupt(sock_addr, &parsed, prompt_id, cancel_to, &never_cancel)?;
+                let confirmed = fetch_queue_raw(sock_addr, &parsed, cancel_to, &never_cancel)
+                    .map(|after| after.has_queue_fields && !after.contains(prompt_id))
+                    .unwrap_or(false);
+                return Ok((LiveCancelOutcome::InterruptedRunning, confirmed));
+            }
+        }
+        // Job not yet confirmed in /queue while POST /prompt was in flight: send strictly targeted
+        // delete + targeted interrupt with our exact prompt_id, and report confirmed_gone=false!
+        let _ = post_queue_delete(sock_addr, &parsed, prompt_id, cancel_to, &never_cancel);
+        let _ = post_targeted_interrupt(sock_addr, &parsed, prompt_id, cancel_to, &never_cancel);
+        Ok((LiveCancelOutcome::NotInQueue, false))
+    }
+
+    /// Polls `GET /history/{prompt_id}` until completion, then downloads and validates media,
+    /// returning classified [`LivePollError`] so callers NEVER delete `work/live_gpu_active.json`
+    /// on transient 5xx, transport errors, timeouts, or unconfirmed cancellations.
+    pub fn poll_and_download_classified(
         endpoint_url: &str,
         approved_endpoint: &str,
         prompt_id: &str,
         expected_media: ExpectedMediaKind,
         timeouts: LiveGpuTimeouts,
         cancel: &AtomicBool,
-    ) -> JobResult<LiveComfyOutput> {
-        let parsed = validate_approved_live_endpoint(endpoint_url, approved_endpoint)?;
+    ) -> Result<LiveComfyOutput, LivePollError> {
+        let parsed = validate_approved_live_endpoint(endpoint_url, approved_endpoint)
+            .map_err(|e| LivePollError::Uncertain(e.to_string()))?;
         let sock_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), parsed.port);
         let deadline = Instant::now() + timeouts.max_wait;
         let history_path = format!("/history/{}", percent_encode(prompt_id));
+        let mut last_transient_err: Option<String> = None;
 
         let entry = loop {
             if cancel.load(Ordering::SeqCst) {
-                let _ = Self::cancel_prompt_targeted(
+                let confirmed = Self::cancel_prompt_and_verify_cleared(
                     endpoint_url,
                     approved_endpoint,
                     prompt_id,
                     timeouts,
-                );
-                return Err(JobError::Http("live GPU request cancelled by user".to_string()));
+                )
+                .map(|(_, ok)| ok)
+                .unwrap_or(false);
+                return Err(LivePollError::Cancelled {
+                    message: "live GPU request cancelled by user".to_string(),
+                    confirmed_cleared: confirmed,
+                });
             }
             if Instant::now() >= deadline {
-                return Err(JobError::Http(format!(
-                    "live GPU poll timeout after {:?} waiting for '{}'",
-                    timeouts.max_wait, prompt_id
+                let extra = last_transient_err
+                    .as_deref()
+                    .map(|e| format!(" (last poll error: {e})"))
+                    .unwrap_or_default();
+                return Err(LivePollError::Uncertain(format!(
+                    "live GPU poll timeout after {:?} waiting for '{}'{}",
+                    timeouts.max_wait, prompt_id, extra
                 )));
             }
             let rem = deadline.saturating_duration_since(Instant::now());
@@ -431,50 +566,73 @@ impl LiveComfyAdapter {
                 poll_to,
                 cancel,
             );
-            let (h_status, h_body) = match res {
-                Ok(v) => v,
+            match res {
                 Err(e) if cancel.load(Ordering::SeqCst) => {
-                    let _ = Self::cancel_prompt_targeted(
+                    let confirmed = Self::cancel_prompt_and_verify_cleared(
                         endpoint_url,
                         approved_endpoint,
                         prompt_id,
                         timeouts,
-                    );
-                    return Err(e);
+                    )
+                    .map(|(_, ok)| ok)
+                    .unwrap_or(false);
+                    return Err(LivePollError::Cancelled {
+                        message: e.to_string(),
+                        confirmed_cleared: confirmed,
+                    });
                 }
-                Err(e) => return Err(e),
-            };
-            if h_status != 404 {
-                if h_status != 200 {
-                    return Err(JobError::Http(format!(
+                Err(e) => {
+                    // Transient transport/read timeout on GET /history -> retry within max_wait
+                    last_transient_err = Some(e.to_string());
+                }
+                Ok((404, _)) => {}
+                Ok((h_status, _)) if h_status >= 500 => {
+                    // Transient HTTP 5xx on GET /history -> retry within max_wait, NEVER clear active!
+                    last_transient_err =
+                        Some(format!("GET {history_path} failed with HTTP {h_status}"));
+                }
+                Ok((h_status, _)) if h_status != 200 => {
+                    return Err(LivePollError::Uncertain(format!(
                         "GET {history_path} failed with HTTP {h_status}"
                     )));
                 }
-                if let Some(found) = parse_single_history_entry(prompt_id, &h_body)? {
-                    match &found.status {
+                Ok((_, h_body)) => match parse_single_history_entry(prompt_id, &h_body) {
+                    Ok(Some(found)) => match &found.status {
                         HistoryStatus::Pending => {}
                         HistoryStatus::Error(msg) => {
-                            return Err(JobError::Http(format!("ComfyUI execution error: {msg}")));
+                            return Err(LivePollError::ExecutionError(format!(
+                                "ComfyUI execution error: {msg}"
+                            )));
                         }
                         HistoryStatus::Success => break found,
+                    },
+                    Ok(None) => {}
+                    Err(e) => {
+                        last_transient_err = Some(e.to_string());
                     }
-                }
+                },
             }
             if let Err(e) = sleep_cancellable(timeouts.poll_interval, deadline, cancel) {
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = Self::cancel_prompt_targeted(
+                    let confirmed = Self::cancel_prompt_and_verify_cleared(
                         endpoint_url,
                         approved_endpoint,
                         prompt_id,
                         timeouts,
-                    );
+                    )
+                    .map(|(_, ok)| ok)
+                    .unwrap_or(false);
+                    return Err(LivePollError::Cancelled {
+                        message: e.to_string(),
+                        confirmed_cleared: confirmed,
+                    });
                 }
-                return Err(e);
+                return Err(LivePollError::Uncertain(e.to_string()));
             }
         };
 
         let remote_file = select_output_file(&entry.outputs, expected_media).ok_or_else(|| {
-            JobError::OutputVerification(format!(
+            LivePollError::OutputInvalid(format!(
                 "ComfyUI reported success for '{}' with no output files",
                 prompt_id
             ))
@@ -485,28 +643,61 @@ impl LiveComfyAdapter {
             percent_encode(&remote_file.subfolder),
             percent_encode(&remote_file.output_type)
         );
-        let (v_status, bytes) = http_request_cancellable_with_ct(
-            sock_addr,
-            &parsed,
-            "GET",
-            &view_path,
-            None,
-            timeouts,
-            cancel,
-        )?;
+        let (v_status, bytes) = match http_request_cancellable_with_ct(
+            sock_addr, &parsed, "GET", &view_path, None, timeouts, cancel,
+        ) {
+            Ok(v) => v,
+            Err(e) if cancel.load(Ordering::SeqCst) => {
+                return Err(LivePollError::Cancelled {
+                    message: e.to_string(),
+                    confirmed_cleared: true,
+                });
+            }
+            Err(e) => return Err(LivePollError::Uncertain(e.to_string())),
+        };
         if v_status != 200 {
-            return Err(JobError::Http(format!(
+            return Err(LivePollError::Uncertain(format!(
                 "GET {view_path} failed with HTTP {v_status}"
             )));
         }
-        check_cancel(cancel)?;
-        let verified = validate_downloaded_media(&bytes, expected_media)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LivePollError::Cancelled {
+                message: "live GPU request cancelled by user".to_string(),
+                confirmed_cleared: true,
+            });
+        }
+        let verified = validate_downloaded_media(&bytes, expected_media)
+            .map_err(|e| LivePollError::OutputInvalid(e.to_string()))?;
         Ok(LiveComfyOutput {
             prompt_id: prompt_id.to_string(),
             remote_file,
             bytes,
             verified,
             elapsed_seconds: entry.elapsed_seconds,
+        })
+    }
+
+    /// Polls `GET /history/{prompt_id}` until completion, then downloads and validates media.
+    /// On user cancellation, automatically performs targeted server cancellation via `/queue` or `/interrupt`.
+    pub fn poll_and_download(
+        endpoint_url: &str,
+        approved_endpoint: &str,
+        prompt_id: &str,
+        expected_media: ExpectedMediaKind,
+        timeouts: LiveGpuTimeouts,
+        cancel: &AtomicBool,
+    ) -> JobResult<LiveComfyOutput> {
+        Self::poll_and_download_classified(
+            endpoint_url,
+            approved_endpoint,
+            prompt_id,
+            expected_media,
+            timeouts,
+            cancel,
+        )
+        .map_err(|e| match e {
+            LivePollError::OutputInvalid(m) => JobError::OutputVerification(m),
+            other => JobError::Http(other.to_string()),
         })
     }
 

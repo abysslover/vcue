@@ -791,13 +791,9 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
   }
 
-  V.renderAudioTab = renderAudioTab;
-  V.renderVideoTab = renderVideoTab;
-  V.afterRenderVideoTab = afterRenderVideoTab;
-  V.renderExportTab = renderExportTab;
-  V.handleAudioVideoAction = handleAudioVideoAction;
-  V.handleAudioVideoChange = handleAudioVideoChange;
-  V.handleAudioVideoBlur = handleAudioVideoBlur;
-  V.handleAudioVideoInput = handleAudioVideoInput;
+  Object.assign(V, {
+    renderAudioTab, renderVideoTab, afterRenderVideoTab, renderExportTab,
+    handleAudioVideoAction, handleAudioVideoChange, handleAudioVideoBlur, handleAudioVideoInput
+  });
 })();
 "#####;

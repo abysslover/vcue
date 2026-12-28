@@ -10,6 +10,7 @@ mod v4_blocking_blender;
 pub mod v4_blocking_ops;
 mod v4_blocking_starter;
 mod v4_cli;
+mod v4_cli_live_gpu;
 mod v4_cli_pipeline;
 mod v4_crud;
 mod v4_draft_slate;
@@ -70,9 +71,10 @@ pub use v4_keyframe_ops::{
     validate_shot_ready_for_video_tier,
 };
 pub use v4_live_gpu::{
-    cancel_active_live_gpu_job, inspect_active_live_gpu_job, submit_single_live_gpu_job,
-    validate_live_media_file, ActiveLiveGpuJob, LiveGpuCancelReport, LiveGpuRenderMode,
-    LiveGpuSubmitReport, ProbedLiveMedia, SingleLiveGpuJobRequest, LIVE_GPU_ACTIVE_REL_PATH,
+    cancel_active_live_gpu_job, inspect_active_live_gpu_job, is_load_image_wired_in_workflow,
+    submit_single_live_gpu_job, validate_live_media_file, validate_workflow_template_requirement,
+    ActiveLiveGpuJob, LiveGpuCancelReport, LiveGpuRenderMode, LiveGpuSubmitReport, ProbedLiveMedia,
+    SingleLiveGpuJobRequest, LIVE_GPU_ACTIVE_REL_PATH,
 };
 pub use v4_pipeline::{
     prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,

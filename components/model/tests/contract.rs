@@ -362,3 +362,103 @@ fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
     assert!(err.to_string().contains("VCUE_RESERVED_GPUS"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn approved_endpoint_policy_validates_loopback_and_permanently_blocks_18191() {
+    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
+                None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+            }
+        }
+    }
+    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH));
+
+    // 1. All :18191 loopback/unspecified aliases are permanently blocked
+    for forbidden in [
+        "http://127.0.0.1:18191",
+        "http://127.0.0.2:18191",
+        "http://127.255.255.1:18191",
+        "http://localhost:18191",
+        "http://LOCALHOST.:18191/prompt",
+        "http://sub.localhost:18191",
+        "http://[::1]:18191",
+        "::1:18191",
+        "http://0.0.0.0:18191",
+        "http://[::]:18191",
+        "http://[::ffff:127.0.0.1]:18191",
+    ] {
+        assert!(
+            vcue_model::is_forbidden_local_18191_url(forbidden),
+            "must permanently block {forbidden}"
+        );
+    }
+    assert!(!vcue_model::is_forbidden_local_18191_url("http://127.0.0.1:18200"));
+    assert!(!vcue_model::is_forbidden_local_18191_url("http://127.0.0.1:41234"));
+
+    let dir = temp_dir("approved_endpoint_policy");
+
+    // 2. Missing policy file -> fail-closed
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, dir.join("missing.json"));
+    assert!(vcue_model::load_approved_live_endpoint_from_policy().is_err());
+
+    // 3. Corrupt JSON -> fail-closed
+    let corrupt = dir.join("corrupt.json");
+    std::fs::write(&corrupt, "{not valid json").unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &corrupt);
+    assert!(vcue_model::load_approved_live_endpoint_from_policy().is_err());
+
+    // 4. Policy without approved_endpoint -> fail-closed
+    let no_ep = dir.join("no_ep.json");
+    std::fs::write(&no_ep, r#"{"reserved_gpus":["reserved-node:gpu7"]}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &no_ep);
+    assert!(vcue_model::load_approved_live_endpoint_from_policy().is_err());
+
+    // 5. Policy with :18191 or invalid URLs -> unconditionally refused
+    for bad in [
+        "http://127.0.0.1:18191",
+        "http://localhost:18191",
+        "http://[::1]:18191",
+        "http://0.0.0.0:18191",
+        "http://localhost:18200",
+        "https://127.0.0.1:18200",
+        "http://127.0.0.1:18200/prompt",
+        "http://127.0.0.1:18200?x=1",
+        "http://user@127.0.0.1:18200",
+        "http://127.0.0.1:0",
+        "http://10.0.0.5:18200",
+    ] {
+        let p = dir.join("bad_ep.json");
+        std::fs::write(
+            &p,
+            serde_json::json!({
+                "reserved_gpus": ["reserved-node:gpu7"],
+                "approved_endpoint": bad
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &p);
+        assert!(
+            vcue_model::load_approved_live_endpoint_from_policy().is_err(),
+            "policy must reject invalid/forbidden approved_endpoint '{bad}'"
+        );
+    }
+
+    // 6. Valid loopback non-18191 endpoint succeeds
+    let good = dir.join("good_ep.json");
+    std::fs::write(
+        &good,
+        r#"{"reserved_gpus":["reserved-node:gpu7"],"approved_endpoint":"http://127.0.0.1:18200"}"#,
+    )
+    .unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &good);
+    assert_eq!(
+        vcue_model::load_approved_live_endpoint_from_policy().unwrap(),
+        "http://127.0.0.1:18200"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

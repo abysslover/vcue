@@ -10,9 +10,10 @@ use crate::v4_cli::{
     cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_init_sample, cmd_v4_export,
     cmd_v4_status,
 };
+use crate::v4_cli_live_gpu::cmd_live_gpu_shot;
 use crate::v4_cli_pipeline::{
-    cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_live_gpu_shot, cmd_models_status,
-    cmd_prefilter, cmd_run_stage, cmd_tier_plan, cmd_tier_set,
+    cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
+    cmd_run_stage, cmd_tier_plan, cmd_tier_set,
 };
 use crate::v4_remarks_ops::cmd_remarks;
 use serde::{Deserialize, Serialize};

@@ -545,14 +545,14 @@ fn e6_real_comfyui_nodes_upload_image_and_template_substitution() {
         assert!(STANDARD_COMFYUI_NODES.contains(&ct), "unexpected custom node {ct}");
     }
 
-    // 2. MP4 guided render uploads BOTH MP4 AND extracted frame-0 PNG via POST /upload/image
-    //    and wires LoadImage node; guidance_used recorded ONLY after upload succeeds!
+    // 2. MP4 guided render uploads BOTH MP4 AND extracted frame-0 PNG via POST /upload/image;
+    //    unwired fallback LoadImage MUST report guidance_used=None (P1-2)!
     let mut r_guided = make_req(&s, SAMPLE_SHOT1_ID, 5000);
     r_guided.mode = LiveGpuRenderMode::GuidedI2vOrV2v {
         guidance_path: PathBuf::from("media/shot2_base.mp4"),
     };
     let rep2 = run_job(&d, &r_guided).expect("guided MP4 upload + render passes");
-    assert!(rep2.guidance_used.is_some());
+    assert!(rep2.guidance_used.is_none(), "unwired fallback LoadImage must report guidance_used=None");
     assert!(rep2.uploaded_files.iter().any(|f| f.ends_with(".mp4")));
     assert!(rep2.uploaded_files.iter().any(|f| f.ends_with(".png")));
     let second_payload = s.st.lock().unwrap().posts[1].1["prompt"].clone();
@@ -565,7 +565,7 @@ fn e6_real_comfyui_nodes_upload_image_and_template_substitution() {
     assert_eq!(s.posts().len(), posts_before);
     s.st.lock().unwrap().fail_upload = false;
 
-    // 4. Optional external workflow template JSON placeholder substitution
+    // 4. Optional external workflow template JSON placeholder substitution (with wired LoadImage!)
     let tpl_path = d.join("vcue_workflow_template.json");
     let tpl = json!({
         "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": "{{model}}" } },
@@ -573,13 +573,14 @@ fn e6_real_comfyui_nodes_upload_image_and_template_substitution() {
         "3": { "class_type": "CLIPTextEncode", "inputs": { "text": "{{negative_prompt}}", "clip": ["1", 1] } },
         "4": { "class_type": "EmptyLatentImage", "inputs": { "width": "{{width}}", "height": "{{height}}", "batch_size": "{{frames}}" } },
         "5": { "class_type": "LoadImage", "inputs": { "image": "{{guidance_image}}" } },
-        "6": { "class_type": "KSampler", "inputs": { "seed": "{{seed}}", "steps": "{{steps}}" } },
+        "6": { "class_type": "KSampler", "inputs": { "seed": "{{seed}}", "steps": "{{steps}}", "guide_image": ["5", 0] } },
         "8": { "class_type": "CreateVideo", "inputs": { "images": ["7", 0], "fps": "{{fps}}" } },
         "9": { "class_type": "SaveVideo", "inputs": { "video": ["8", 0], "filename_prefix": "{{filename_prefix}}" } }
     });
     fs::write(&tpl_path, serde_json::to_string_pretty(&tpl).unwrap()).unwrap();
     let rep3 = run_job(&d, &r_guided).expect("template workflow passes");
     assert!(rep3.take_id.contains("live"));
+    assert!(rep3.guidance_used.is_some(), "wired LoadImage in template must report guidance_used=Some");
     let tpl_posted = s.st.lock().unwrap().posts.last().unwrap().1["prompt"].clone();
     assert_eq!(tpl_posted["4"]["inputs"]["batch_size"], SAMPLE_SHOT1_FRAMES);
     assert_eq!(tpl_posted["8"]["inputs"]["fps"], 24);
@@ -716,13 +717,18 @@ fn e9_production_strict_endpoint_and_single_use_bound_ticket() {
     let missing = d.join("no_policy.json");
     let _env = PolicyEnvGuard::set(Some("reserved-node:gpu7"), Some(&missing));
 
-    // Production strict validator refuses arbitrary local/tunnel ports
+    // Production strict validator refuses unconfigured policy and permanently blocks :18191
     assert!(validate_approved_live_endpoint_strict(&s.url(), &s.url()).is_err());
     assert!(validate_approved_live_endpoint_strict(
-        DEFAULT_APPROVED_COMFYUI_ENDPOINT,
-        DEFAULT_APPROVED_COMFYUI_ENDPOINT
+        "http://127.0.0.1:18191",
+        "http://127.0.0.1:18191"
     )
-    .is_ok());
+    .is_err());
+    assert!(validate_approved_live_endpoint(
+        "http://127.0.0.1:18191",
+        "http://127.0.0.1:18191"
+    )
+    .is_err());
 
     let ep = ResolvedEndpoint {
         node_id: "local_a6000".into(),

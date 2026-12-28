@@ -20,8 +20,8 @@ use vcue_job::{
     validate_downloaded_media, validate_no_forbidden_episode, validate_no_reserved_gpu,
     validate_payload_no_forbidden_episode, ExpectedMediaKind, JobError, JobManager, JobRequest,
     JobWant, LiveCancelOutcome, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuOptInTicket,
-    LiveGpuTimeouts, ModelCatalog, ModelStage, ResolvedEndpoint, DEFAULT_APPROVED_COMFYUI_ENDPOINT,
-    DEFAULT_LIVE_GPU_MAX_WAIT_SECS, MODELS_V1_FILENAME, STANDARD_COMFYUI_NODES,
+    LiveGpuTimeouts, ModelCatalog, ModelStage, ResolvedEndpoint, DEFAULT_LIVE_GPU_MAX_WAIT_SECS,
+    MODELS_V1_FILENAME, STANDARD_COMFYUI_NODES,
 };
 use vcue_model::{
     GpuRole, QualityTier, ENV_VCUE_GPU_POLICY_PATH, ENV_VCUE_RESERVED_GPUS,
@@ -143,6 +143,7 @@ struct StrictServerState {
     running: Vec<String>,
     pending: Vec<String>,
     deleted: Vec<String>,
+    interrupt_bodies: Vec<String>,
     interrupt_count: usize,
     ready: bool,
     server_assigned_id: Option<String>,
@@ -315,8 +316,15 @@ fn handle_conn(mut s: TcpStream, state: Arc<Mutex<StrictServerState>>) {
             send_resp(&mut s, 200, "application/json", b"{}");
         }
         ("POST", "/interrupt") => {
+            let bs = String::from_utf8_lossy(body).into_owned();
+            g.interrupt_bodies.push(bs.clone());
             g.interrupt_count += 1;
-            g.running.clear();
+            let v: Value = serde_json::from_str(&bs).unwrap_or(json!({}));
+            if let Some(pid) = v.get("prompt_id").and_then(Value::as_str) {
+                g.running.retain(|id| id != pid);
+            } else {
+                g.running.clear();
+            }
             send_resp(&mut s, 200, "application/json", b"{}");
         }
         ("GET", p) if p.starts_with("/history/") => {
@@ -350,35 +358,91 @@ fn handle_conn(mut s: TcpStream, state: Arc<Mutex<StrictServerState>>) {
 }
 
 #[test]
-fn production_strict_endpoint_validator_only_allows_exact_18191() {
-    assert_eq!(
-        validate_approved_live_endpoint_strict(
-            DEFAULT_APPROVED_COMFYUI_ENDPOINT,
-            DEFAULT_APPROVED_COMFYUI_ENDPOINT
+fn production_strict_endpoint_validator_enforces_policy_and_blocks_18191() {
+    let ws = temp_ws("strict_ep");
+    let missing_policy = ws.join("missing.json");
+
+    // 1. Missing policy -> strict validator fails closed
+    {
+        let _g = PolicyEnvGuard::set(Some("reserved-node:gpu7"), Some(&missing_policy));
+        assert!(validate_approved_live_endpoint_strict(
+            "http://127.0.0.1:18200",
+            "http://127.0.0.1:18200"
         )
-        .unwrap()
-        .port,
-        18191
-    );
-    for bad in [
-        "http://127.0.0.1:18192",
-        "http://127.0.0.1:8188",
-        "http://localhost:18191",
-        "http://0.0.0.0:18191",
-        "https://127.0.0.1:18191",
-        "http://10.0.0.5:18191",
-        "http://127.0.0.1:18191/api",
-        "http://127.0.0.1:*",
-    ] {
-        assert!(
-            validate_approved_live_endpoint_strict(bad, bad).is_err(),
-            "production strict validator must reject '{bad}'"
-        );
+        .is_err());
+        // Under test-loopback with no policy approved_endpoint, non-18191 matching loopback works
+        assert!(validate_approved_live_endpoint("http://127.0.0.1:42123", "http://127.0.0.1:42123").is_ok());
+        assert!(validate_approved_live_endpoint("http://127.0.0.1:42124", "http://127.0.0.1:42123").is_err());
+        // :18191 is PERMANENTLY blocked even under test-loopback!
+        assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
     }
-    // Under test-loopback feature, matching ephemeral loopback port is allowed for tests
-    assert!(validate_approved_live_endpoint("http://127.0.0.1:42123", "http://127.0.0.1:42123").is_ok());
-    assert!(validate_approved_live_endpoint("http://127.0.0.1:42124", "http://127.0.0.1:42123").is_err());
-    assert_eq!(LiveGpuTimeouts::default().max_wait, Duration::from_secs(DEFAULT_LIVE_GPU_MAX_WAIT_SECS));
+
+    // 2. Policy configuring :18191 is unconditionally refused
+    let bad_18191_policy = ws.join("policy_18191.json");
+    fs::write(
+        &bad_18191_policy,
+        r#"{"reserved_gpus":["reserved-node:gpu7"],"approved_endpoint":"http://127.0.0.1:18191"}"#,
+    )
+    .unwrap();
+    {
+        let _g = PolicyEnvGuard::set(None, Some(&bad_18191_policy));
+        assert!(validate_approved_live_endpoint_strict(
+            "http://127.0.0.1:18191",
+            "http://127.0.0.1:18191"
+        )
+        .is_err());
+        assert!(validate_approved_live_endpoint(
+            "http://127.0.0.1:18191",
+            "http://127.0.0.1:18191"
+        )
+        .is_err());
+    }
+
+    // 3. Policy configuring a single approved non-18191 loopback port permits ONLY that exact port
+    let good_policy = ws.join("policy_good.json");
+    fs::write(
+        &good_policy,
+        r#"{"reserved_gpus":["reserved-node:gpu7"],"approved_endpoint":"http://127.0.0.1:18200"}"#,
+    )
+    .unwrap();
+    {
+        let _g = PolicyEnvGuard::set(None, Some(&good_policy));
+        assert_eq!(
+            validate_approved_live_endpoint_strict(
+                "http://127.0.0.1:18200",
+                "http://127.0.0.1:18200"
+            )
+            .unwrap()
+            .port,
+            18200
+        );
+        // Under test-loopback when policy specifies approved_endpoint, mismatch is ALSO refused!
+        assert!(validate_approved_live_endpoint(
+            "http://127.0.0.1:42123",
+            "http://127.0.0.1:42123"
+        )
+        .is_err());
+        for bad in [
+            "http://127.0.0.1:18191",
+            "http://127.0.0.1:18192",
+            "http://127.0.0.1:8188",
+            "http://localhost:18200",
+            "http://0.0.0.0:18200",
+            "https://127.0.0.1:18200",
+            "http://10.0.0.5:18200",
+            "http://127.0.0.1:18200/api",
+            "http://127.0.0.1:*",
+        ] {
+            assert!(
+                validate_approved_live_endpoint_strict(bad, bad).is_err(),
+                "production strict validator must reject '{bad}'"
+            );
+        }
+    }
+    assert_eq!(
+        LiveGpuTimeouts::default().max_wait,
+        Duration::from_secs(DEFAULT_LIVE_GPU_MAX_WAIT_SECS)
+    );
 }
 
 #[test]
@@ -512,12 +576,17 @@ fn targeted_cancel_deletes_pending_without_interrupting_other_running_job() {
     assert_eq!(outcome2, LiveCancelOutcome::NotInQueue);
     assert_eq!(srv.state.lock().unwrap().interrupt_count, 0);
 
-    // 3. Only when OUR prompt_id is in queue_running does cancel call POST /interrupt!
+    // 3. Only when OUR prompt_id is in queue_running does cancel call POST /interrupt with {"prompt_id": ...}!
     let outcome3 =
         LiveComfyAdapter::cancel_prompt_targeted(&srv.url(), &srv.url(), "foreign-running-job", to)
             .expect("cancel running");
     assert_eq!(outcome3, LiveCancelOutcome::InterruptedRunning);
-    assert_eq!(srv.state.lock().unwrap().interrupt_count, 1);
+    {
+        let g = srv.state.lock().unwrap();
+        assert_eq!(g.interrupt_count, 1);
+        let parsed_body: Value = serde_json::from_str(&g.interrupt_bodies[0]).unwrap();
+        assert_eq!(parsed_body["prompt_id"], "foreign-running-job");
+    }
 }
 
 #[test]

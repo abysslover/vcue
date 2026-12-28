@@ -7,6 +7,7 @@ use crate::v4_pipeline_backends::{
     resolve_workspace_path, slugify_id,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -130,6 +131,76 @@ pub(crate) fn resolve_workflow_template_path(
     None
 }
 
+/// Enforces P1-1: production builds require a real external ComfyUI workflow template JSON
+/// rather than falling back to the dummy `video_draft_480p_v1` placeholder graph.
+pub fn validate_workflow_template_requirement(
+    template_abs: Option<&Path>,
+    require_external: bool,
+) -> Result<(), String> {
+    if require_external && template_abs.is_none() {
+        return Err(
+            "live GPU submission refused: production mode requires a real external ComfyUI workflow template JSON (--workflow-template, <workspace>/vcue_workflow_template.json, or VCUE_COMFYUI_WORKFLOW_TEMPLATE); fallback dummy graph 'video_draft_480p_v1' is forbidden"
+                .to_string(),
+        );
+    }
+    if let Some(p) = template_abs {
+        if !p.is_file() {
+            return Err(format!("workflow template file not found: {}", p.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Computes the canonical prompt text for a shot + optional override (shared between initial
+/// submission and resume validation so P1-3 comparisons are exact).
+pub(crate) fn compute_effective_prompt(shot: &Shot, prompt_override: Option<&str>) -> String {
+    prompt_override
+        .map(|p| p.replace('\u{00B7}', " "))
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}: {}",
+                shot.title.replace('\u{00B7}', " "),
+                shot.direction.replace('\u{00B7}', " ")
+            )
+        })
+}
+
+/// P1-2: Returns `true` ONLY when a `LoadImage` node ID in the compiled ComfyUI prompt graph
+/// is actually referenced by at least one other node's input (`["<load_node_id>", <slot>]`).
+pub fn is_load_image_wired_in_workflow(workflow: &Value) -> bool {
+    let Some(nodes) = workflow.as_object() else {
+        return false;
+    };
+    let load_ids: BTreeSet<&str> = nodes
+        .iter()
+        .filter_map(|(id, node)| {
+            (node.get("class_type").and_then(Value::as_str) == Some("LoadImage"))
+                .then_some(id.as_str())
+        })
+        .collect();
+    if load_ids.is_empty() {
+        return false;
+    }
+    for (node_id, node) in nodes {
+        let Some(inputs) = node.get("inputs").and_then(Value::as_object) else {
+            continue;
+        };
+        for val in inputs.values() {
+            if let Some(arr) = val.as_array() {
+                if arr.len() >= 2 {
+                    if let (Some(src_id), Some(_slot)) = (arr[0].as_str(), arr[1].as_u64()) {
+                        if src_id != node_id.as_str() && load_ids.contains(src_id) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Validates guidance + sheet inputs, uploads them via `POST /upload/image` (extracting MP4
 /// frame 0 PNG via `ffmpeg` when needed for `LoadImage`), builds the real standard ComfyUI API
 /// graph (or substitutes placeholders into an external template), and re-scans final JSON.
@@ -145,19 +216,21 @@ pub(crate) fn prepare_and_upload_live_workflow(
     seed_opt: Option<u64>,
     guidance_abs: Option<&Path>,
     template_abs: Option<&Path>,
+    require_external_template: bool,
     endpoint_url: &str,
     approved_endpoint: &str,
     timeouts: LiveGpuTimeouts,
     cancel: &AtomicBool,
 ) -> Result<PreparedLiveWorkflow, String> {
+    validate_workflow_template_requirement(template_abs, require_external_template)?;
     let mut uploaded_files = Vec::new();
     let mut guidance_image_remote: Option<String> = None;
     let mut guidance_video_remote: Option<String> = None;
     let mut sheet_image_remote: Option<String> = None;
 
     // 1. Validate & upload optional guidance file (MP4 or PNG) BEFORE POST /prompt.
-    //    Record `guidance_used` ONLY after successful /upload/image upload!
-    let guidance_used = if let Some(g_abs) = guidance_abs {
+    //    `guidance_used` is later gated on BOTH upload success AND actual graph wiring (P1-2)!
+    let guidance_uploaded = if let Some(g_abs) = guidance_abs {
         let (g_ref, is_mp4) = validate_and_hash_guidance(workspace_dir, g_abs)?;
         let stem = content_addressed_stem(g_abs, &g_ref.sha256);
         if is_mp4 {
@@ -239,7 +312,7 @@ pub(crate) fn prepare_and_upload_live_workflow(
 
     // 3. Assemble prompt, negative prompt, seed, and inputs
     let mut inputs = collect_shot_recipe_inputs(project, &shot.id);
-    if let Some(ref gref) = guidance_used {
+    if let Some(ref gref) = guidance_uploaded {
         inputs.push(gref.clone());
     }
     let mut negative_prompt = collect_shot_negative_prompts(project, &shot.id);
@@ -249,16 +322,7 @@ pub(crate) fn prepare_and_upload_live_workflow(
             negative_prompt.push(clean);
         }
     }
-    let prompt = prompt_override
-        .map(|p| p.replace('\u{00B7}', " "))
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "{}: {}",
-                shot.title.replace('\u{00B7}', " "),
-                shot.direction.replace('\u{00B7}', " ")
-            )
-        });
+    let prompt = compute_effective_prompt(shot, prompt_override);
     let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
     let model_name = std::env::var(ENV_VCUE_COMFYUI_CHECKPOINT)
         .ok()
@@ -328,6 +392,12 @@ pub(crate) fn prepare_and_upload_live_workflow(
     let canon_payload = canonical_json(&workflow);
     validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
     let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
+    let guidance_used =
+        if guidance_uploaded.is_some() && is_load_image_wired_in_workflow(&workflow) {
+            guidance_uploaded
+        } else {
+            None
+        };
 
     Ok(PreparedLiveWorkflow {
         workflow,

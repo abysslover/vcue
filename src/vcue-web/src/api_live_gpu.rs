@@ -18,8 +18,9 @@ use vcue_core::{
     LiveGpuRenderMode, LiveGpuSubmitReport, SingleLiveGpuJobRequest,
 };
 use vcue_job::{
-    LiveGpuTimeouts, ModelCatalog, DEFAULT_APPROVED_COMFYUI_ENDPOINT, MODELS_V1_FILENAME,
+    resolve_live_gpu_endpoint, LiveGpuTimeouts, ModelCatalog, MODELS_V1_FILENAME,
 };
+use vcue_model::load_approved_live_endpoint_from_policy;
 
 #[derive(Default)]
 struct LiveGpuWebInner {
@@ -28,7 +29,7 @@ struct LiveGpuWebInner {
     active_cancel: Option<Arc<AtomicBool>>,
     last_report: Option<LiveGpuSubmitReport>,
     last_error: Option<String>,
-    #[cfg(any(test, feature = "test-loopback"))]
+    #[cfg(feature = "test-loopback")]
     endpoint_override: Option<String>,
 }
 
@@ -44,21 +45,22 @@ impl LiveGpuWebRuntime {
     }
 
     /// Test-only helper to point the Web Studio live GPU route at an ephemeral loopback fake server.
-    #[cfg(any(test, feature = "test-loopback"))]
+    #[cfg(feature = "test-loopback")]
     pub fn set_test_endpoint_override(&self, endpoint: Option<String>) {
         if let Ok(mut g) = self.inner.lock() {
             g.endpoint_override = endpoint;
         }
     }
 
-    fn effective_endpoint(&self) -> String {
-        #[cfg(any(test, feature = "test-loopback"))]
+    fn effective_endpoint(&self) -> Result<String, String> {
+        #[cfg(feature = "test-loopback")]
         if let Ok(g) = self.inner.lock() {
             if let Some(ref ep) = g.endpoint_override {
-                return ep.clone();
+                return resolve_live_gpu_endpoint(ep, ep).map_err(|e| e.to_string());
             }
         }
-        DEFAULT_APPROVED_COMFYUI_ENDPOINT.to_string()
+        let policy_ep = load_approved_live_endpoint_from_policy()?;
+        resolve_live_gpu_endpoint(&policy_ep, &policy_ep).map_err(|e| e.to_string())
     }
 }
 
@@ -102,7 +104,7 @@ fn handle_status(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
     };
     let allow_live_gpu = read_disk_allow_live_gpu(&workspace_dir, is_demo);
     let active_job = inspect_active_live_gpu_job(&workspace_dir).ok().flatten();
-    let endpoint = runtime.effective_endpoint();
+    let endpoint = runtime.effective_endpoint().ok();
     let (in_flight, active_shot_id, last_report, last_error) = match runtime.inner.lock() {
         Ok(g) => (
             g.in_flight,
@@ -187,10 +189,21 @@ fn handle_submit(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpR
         None => default_tier,
     };
 
-    let endpoint = runtime.effective_endpoint();
+    let approved_endpoint = match runtime.effective_endpoint() {
+        Ok(ep) => ep,
+        Err(msg) => return HttpResponse::forbidden(msg),
+    };
     let mut job_req = SingleLiveGpuJobRequest::draft_shot(&shot_id)
         .with_explicit_user_click()
-        .with_approved_endpoint(&endpoint);
+        .with_approved_endpoint(&approved_endpoint);
+    if let Some(req_ep) = body
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        job_req.target_endpoint = req_ep.to_string();
+    }
     job_req.tier = tier;
     if let Some(g) = body
         .get("guidance_path")
@@ -306,7 +319,16 @@ fn handle_cancel(state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
             signaled_in_flight = true;
         }
     }
-    let approved_endpoint = runtime.effective_endpoint();
+    let approved_endpoint = match runtime.effective_endpoint() {
+        Ok(ep) => ep,
+        Err(err) => {
+            return HttpResponse::ok_json(&json!({
+                "ok": true,
+                "signaled_in_flight": signaled_in_flight,
+                "cancel_warning": err,
+            }));
+        }
+    };
     let cancel_report = cancel_active_live_gpu_job(
         &workspace_dir,
         &approved_endpoint,

@@ -5,7 +5,7 @@ use crate::comfyui_adapter::LiveQueueInfo;
 use crate::comfyui_guards::{ExpectedMediaKind, LiveGpuTimeouts, MAX_LIVE_GPU_DOWNLOAD_BYTES};
 use crate::http::{ComfyOutputFile, HistoryEntry, HistoryStatus, ParsedUrl};
 use crate::{JobError, JobResult};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -378,4 +378,71 @@ fn parse_history_outputs(entry: &Value) -> Vec<ComfyOutputFile> {
         }
     }
     out
+}
+
+pub(crate) fn fetch_queue_raw(
+    sock_addr: SocketAddr,
+    parsed: &ParsedUrl,
+    timeouts: LiveGpuTimeouts,
+    cancel: &AtomicBool,
+) -> JobResult<LiveQueueInfo> {
+    let (q_status, q_body) = http_request_cancellable_with_ct(
+        sock_addr, parsed, "GET", "/queue", None, timeouts, cancel,
+    )?;
+    if q_status != 200 {
+        return Err(JobError::Http(format!(
+            "GET /queue during cancel failed with HTTP {q_status}"
+        )));
+    }
+    parse_queue_info(&q_body)
+}
+
+pub(crate) fn post_queue_delete(
+    sock_addr: SocketAddr,
+    parsed: &ParsedUrl,
+    prompt_id: &str,
+    timeouts: LiveGpuTimeouts,
+    cancel: &AtomicBool,
+) -> JobResult<()> {
+    let del_body = serde_json::to_vec(&json!({ "delete": [prompt_id] }))?;
+    let (d_status, _) = http_request_cancellable_with_ct(
+        sock_addr,
+        parsed,
+        "POST",
+        "/queue",
+        Some(("application/json", &del_body)),
+        timeouts,
+        cancel,
+    )?;
+    if d_status != 200 && d_status != 201 && d_status != 204 {
+        return Err(JobError::Http(format!(
+            "POST /queue delete failed with HTTP {d_status}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn post_targeted_interrupt(
+    sock_addr: SocketAddr,
+    parsed: &ParsedUrl,
+    prompt_id: &str,
+    timeouts: LiveGpuTimeouts,
+    cancel: &AtomicBool,
+) -> JobResult<()> {
+    let interrupt_body = serde_json::to_vec(&json!({ "prompt_id": prompt_id }))?;
+    let (i_status, _) = http_request_cancellable_with_ct(
+        sock_addr,
+        parsed,
+        "POST",
+        "/interrupt",
+        Some(("application/json", &interrupt_body)),
+        timeouts,
+        cancel,
+    )?;
+    if i_status != 200 && i_status != 201 && i_status != 204 {
+        return Err(JobError::Http(format!(
+            "POST /interrupt failed with HTTP {i_status}"
+        )));
+    }
+    Ok(())
 }

@@ -20,133 +20,19 @@ use crate::{JobError, JobResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::str::FromStr;
 use std::time::{Duration, Instant};
-use vcue_model::{is_default_reserved_gpu, validate_live_gpu_target, GpuRole, DEFAULT_RESERVED_GPU_KEY};
+use vcue_model::{
+    is_default_reserved_gpu, is_forbidden_local_18191_url, validate_live_gpu_target, GpuRole,
+    DEFAULT_RESERVED_GPU_KEY,
+};
 
 pub const DEFAULT_MAX_TRIES: u32 = 2;
-const FORBIDDEN_LOCAL_COMFYUI_PORT: u16 = 18191;
 
-/// Returns `true` when `url` targets port `:18191` on any loopback, unspecified, or
-/// localhost address (IPv4 `127.0.0.0/8`, `0.0.0.0`, `0`, bracketed IPv6 `[::1]`, `[::]`,
-/// IPv4-mapped/compatible IPv6 such as `[::ffff:127.0.0.1]`, `localhost`, `localhost.`,
-/// or `*.localhost`).
+/// Returns `true` when `url` targets permanently forbidden port `:18191` on any loopback,
+/// unspecified, or localhost address.
 pub fn is_forbidden_local_comfyui_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    let after_scheme = if let Some(idx) = trimmed.find("://") {
-        let scheme = &trimmed[..idx];
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            &trimmed[idx + 3..]
-        } else {
-            return false;
-        }
-    } else {
-        trimmed
-    };
-
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim();
-    if authority.is_empty() {
-        return false;
-    }
-
-    let host_port = authority
-        .rsplit_once('@')
-        .map(|(_, hp)| hp)
-        .unwrap_or(authority);
-
-    let (raw_host, port_str) = if let Some(rest) = host_port.strip_prefix('[') {
-        let Some((ipv6_host, after_bracket)) = rest.split_once(']') else {
-            return false;
-        };
-        let Some(port_part) = after_bracket.strip_prefix(':') else {
-            return false;
-        };
-        (ipv6_host, port_part)
-    } else {
-        let Some((h, p)) = host_port.rsplit_once(':') else {
-            return false;
-        };
-        (h, p)
-    };
-
-    let Ok(port) = port_str.parse::<u16>() else {
-        return false;
-    };
-    if port != FORBIDDEN_LOCAL_COMFYUI_PORT {
-        return false;
-    }
-
-    is_local_or_loopback_host(raw_host)
-}
-
-fn is_local_or_loopback_host(raw_host: &str) -> bool {
-    let host = raw_host.split('%').next().unwrap_or("").trim();
-    if host.is_empty() {
-        return false;
-    }
-
-    let lower = host.to_ascii_lowercase();
-    let trimmed_dot = lower.trim_end_matches('.');
-    if trimmed_dot == "localhost"
-        || trimmed_dot.ends_with(".localhost")
-        || trimmed_dot == "0"
-    {
-        return true;
-    }
-
-    if let Ok(ip) = IpAddr::from_str(host) {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6
-                        .to_ipv4_mapped()
-                        .map(|v4| v4.is_loopback() || v4.is_unspecified())
-                        .unwrap_or(false)
-                    || v6
-                        .to_ipv4()
-                        .map(|v4| v4.is_loopback() || v4.is_unspecified())
-                        .unwrap_or(false)
-            }
-        };
-    }
-
-    if let Some(v4) = parse_shorthand_ipv4(&lower) {
-        return v4.is_loopback() || v4.is_unspecified();
-    }
-
-    false
-}
-
-fn parse_shorthand_ipv4(host: &str) -> Option<Ipv4Addr> {
-    if let Ok(num) = host.parse::<u32>() {
-        return Some(Ipv4Addr::from(num));
-    }
-    if let Some(hex) = host.strip_prefix("0x") {
-        if let Ok(num) = u32::from_str_radix(hex, 16) {
-            return Some(Ipv4Addr::from(num));
-        }
-    }
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() == 2 {
-        let a = parts[0].parse::<u8>().ok()?;
-        let rest = parts[1].parse::<u32>().ok()?;
-        if rest <= 0x00ff_ffff {
-            return Some(Ipv4Addr::from(((a as u32) << 24) | rest));
-        }
-    }
-    None
+    is_forbidden_local_18191_url(url)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -308,9 +194,9 @@ impl JobManager {
     }
 
     fn guard_live_submission(&self, requests: &[JobRequest]) -> JobResult<()> {
-        if self.live_gpu_ticket.is_none() && is_forbidden_local_comfyui_url(&self.endpoint.url) {
+        if is_forbidden_local_comfyui_url(&self.endpoint.url) {
             return Err(JobError::ServerRefused(format!(
-                "forbidden local ComfyUI endpoint '{}' (all loopback/local addresses on :18191 are unconditionally blocked without a validated single-use ticket)",
+                "forbidden local ComfyUI endpoint '{}' (all loopback/local addresses on :18191 are permanently blocked)",
                 self.endpoint.url
             )));
         }

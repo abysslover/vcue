@@ -208,7 +208,12 @@ impl FakeComfy {
                                 send(&mut c, 200, "application/json", json!({"queue_running": r, "queue_pending": []}).to_string().as_bytes());
                             } else if line.starts_with("POST /interrupt") {
                                 g.interrupts += 1;
-                                g.running.clear();
+                                let v: Value = serde_json::from_slice(body).unwrap_or(json!({}));
+                                if let Some(pid) = v.get("prompt_id").and_then(Value::as_str) {
+                                    g.running.retain(|id| id != pid);
+                                } else {
+                                    g.running.clear();
+                                }
                                 send(&mut c, 200, "application/json", b"{}");
                             } else if line.starts_with("GET /history/") {
                                 let id = &line.split_whitespace().nth(1).unwrap()["/history/".len()..];

@@ -89,6 +89,7 @@ fn temp_ws(tag: &str) -> PathBuf {
 #[derive(Clone, Copy)]
 enum FaultMode {
     Ok,
+    Http400OnPrompt,
     Http500OnPrompt,
     CorruptMp4,
     DisconnectOnView,
@@ -178,6 +179,10 @@ impl AuditServer {
                                 send(&mut c, 200, "application/json", br#"{"name":"up.png","subfolder":"","type":"input"}"#);
                             } else if line.starts_with("POST /prompt") {
                                 posts.fetch_add(1, Ordering::SeqCst);
+                                if matches!(cur_mode, FaultMode::Http400OnPrompt) {
+                                    send(&mut c, 400, "application/json", br#"{"error":"bad_prompt"}"#);
+                                    return;
+                                }
                                 if matches!(cur_mode, FaultMode::Http500OnPrompt) {
                                     send(&mut c, 500, "application/json", br#"{"error":"boom"}"#);
                                     return;
@@ -237,7 +242,7 @@ fn atomic_failure_safety_leaves_workspace_files_byte_identical() {
     assert!(submit_single_live_gpu_job(&d, &req, Arc::new(AtomicBool::new(false))).is_err());
     assert_eq!(srv.posts.load(Ordering::SeqCst), 0);
 
-    // Enable allow_live_gpu=true, then test HTTP 500, corrupt MP4, and disconnect
+    // Enable allow_live_gpu=true, then test HTTP 400, HTTP 500, corrupt MP4, and disconnect
     let mut cat = ModelCatalog::default_pre_gpu();
     cat.allow_live_gpu = true;
     cat.save_atomic(d.join(MODELS_V1_FILENAME)).unwrap();
@@ -245,18 +250,35 @@ fn atomic_failure_safety_leaves_workspace_files_byte_identical() {
     let proj_before = fs::read(d.join(PROJECT_V4_FILENAME)).unwrap();
     let hist_before = fs::read(d.join(HISTORY_V4_FILENAME)).unwrap();
 
-    for mode in [
-        FaultMode::Http500OnPrompt,
-        FaultMode::CorruptMp4,
-        FaultMode::DisconnectOnView,
+    for (mode, expect_active_kept) in [
+        (FaultMode::Http400OnPrompt, false),
+        (FaultMode::CorruptMp4, false),
+        (FaultMode::Http500OnPrompt, true),
     ] {
         *srv.mode.lock().unwrap() = mode;
         let err = submit_single_live_gpu_job(&d, &req, Arc::new(AtomicBool::new(false))).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(fs::read(d.join(PROJECT_V4_FILENAME)).unwrap(), proj_before);
         assert_eq!(fs::read(d.join(HISTORY_V4_FILENAME)).unwrap(), hist_before);
-        assert!(inspect_active_live_gpu_job(&d).unwrap().is_none());
+        assert_eq!(
+            inspect_active_live_gpu_job(&d).unwrap().is_some(),
+            expect_active_kept,
+            "unexpected active-job persistence state for fault mode"
+        );
     }
+
+    // Separate workspace for DisconnectOnView: preserves active job and leaves project byte-identical
+    let d_disc = temp_ws("atomic_fail_disc");
+    create_gen09_sample_project(&d_disc).unwrap();
+    cat.save_atomic(d_disc.join(MODELS_V1_FILENAME)).unwrap();
+    let disc_proj_before = fs::read(d_disc.join(PROJECT_V4_FILENAME)).unwrap();
+    let disc_hist_before = fs::read(d_disc.join(HISTORY_V4_FILENAME)).unwrap();
+    *srv.mode.lock().unwrap() = FaultMode::DisconnectOnView;
+    let err = submit_single_live_gpu_job(&d_disc, &req, Arc::new(AtomicBool::new(false))).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(fs::read(d_disc.join(PROJECT_V4_FILENAME)).unwrap(), disc_proj_before);
+    assert_eq!(fs::read(d_disc.join(HISTORY_V4_FILENAME)).unwrap(), disc_hist_before);
+    assert!(inspect_active_live_gpu_job(&d_disc).unwrap().is_some());
 
     // Unconfirmed user click is ALWAYS refused
     req.explicit_user_confirmed = false;

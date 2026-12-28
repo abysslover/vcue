@@ -751,19 +751,14 @@ fn p1_6_all_loopback_and_local_addresses_on_18191_unconditionally_refused() {
         "http://10.0.0.10:18191",
         "http://192.168.1.5:18191",
     ] {
-        assert!(
-            !is_forbidden_local_comfyui_url(allowed),
-            "expected allowed URL: {allowed}"
-        );
+        assert!(!is_forbidden_local_comfyui_url(allowed), "expected allowed URL: {allowed}");
     }
 
     // End-to-end JobManager::submit_all refusal even with allow_live_gpu=true + unlocked catalog
     let dir = temp_dir("p1_6_loopback_18191");
     let mut unlocked = ModelCatalog::default_pre_gpu();
     unlocked.allow_live_gpu = true;
-    unlocked
-        .save_atomic(dir.join(MODELS_V1_FILENAME))
-        .expect("save unlocked catalog");
+    unlocked.save_atomic(dir.join(MODELS_V1_FILENAME)).expect("save unlocked catalog");
 
     for url in [
         "http://127.0.0.2:18191",
@@ -788,9 +783,7 @@ fn p1_6_all_loopback_and_local_addresses_on_18191_unconditionally_refused() {
         let mgr = JobManager::new(&dir, ep)
             .unwrap_or_else(|e| panic!("JobManager::new failed for {url}: {e}"))
             .with_allow_live_gpu(true);
-        let err = mgr
-            .submit_all(&[sample_req()])
-            .expect_err(&format!("submit_all must refuse {url}"));
+        let err = mgr.submit_all(&[sample_req()]).expect_err(&format!("submit_all must refuse {url}"));
         assert!(
             matches!(err, JobError::ServerRefused(ref msg) if msg.contains("18191")),
             "expected ServerRefused for {url}, got {err:?}"

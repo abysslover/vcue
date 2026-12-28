@@ -6,16 +6,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use vcue_job::canonicalize_path_best_effort;
-use vcue_model::{load_json, save_json_atomic};
+use std::time::{SystemTime, UNIX_EPOCH};
+use vcue_audio::read_wav_header;
+use vcue_job::{
+    canonicalize_path_best_effort, validate_approved_live_endpoint, validate_downloaded_media,
+    ExpectedMediaKind, LiveComfyAdapter, LiveGpuTimeouts,
+};
+use vcue_model::{load_json, save_json_atomic, FileRef};
+use vcue_splice::{check_cancelled, find_ffmpeg_bin, probe_video_info_cancellable};
 
 pub const LIVE_GPU_ACTIVE_REL_PATH: &str = "work/live_gpu_active.json";
 const LIVE_GPU_LOCK_REL_PATH: &str = "work/.vcue_live_gpu.lock";
 const WORKSPACE_MUTATION_LOCK_REL_PATH: &str = "work/.vcue_workspace_mutation.lock";
 
 /// Persistent active-job record written to `work/live_gpu_active.json` BEFORE `POST /prompt`
-/// and updated immediately with the server-assigned `prompt_id`.
+/// and updated immediately with the server-assigned `prompt_id`. Preserves original request
+/// metadata (`prompt`, `tier`, `seed`, `workflow_sha`, `mode_kind`) for safe resume (P1-3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveGpuActiveJob {
     pub prompt_id: String,
@@ -24,6 +32,20 @@ pub struct LiveGpuActiveJob {
     pub endpoint: String,
     pub started_at: String,
     pub pid: u32,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
+    pub workflow_sha: String,
+    #[serde(default)]
+    pub mode_kind: String,
+    #[serde(default)]
+    pub inputs: Vec<FileRef>,
+    #[serde(default)]
+    pub guidance_used: Option<FileRef>,
+    #[serde(default)]
+    pub uploaded_files: Vec<String>,
 }
 
 #[cfg(unix)]
@@ -244,4 +266,214 @@ pub fn write_active_live_gpu_job(
 pub fn clear_active_live_gpu_job(workspace_dir: &Path) {
     let path = active_job_path(workspace_dir);
     let _ = fs::remove_file(path);
+}
+
+/// Validated on-disk media properties produced by [`validate_live_media_file`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbedLiveMedia {
+    pub format: String,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: u32,
+    pub sha256: String,
+    pub byte_len: u64,
+}
+
+pub(crate) struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub(crate) fn build_temp_download_path(workspace_dir: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut seq = 0u32;
+    loop {
+        let name = if seq == 0 {
+            format!(".vcue_live_dl_{pid}_{nanos}.mp4")
+        } else {
+            format!(".vcue_live_dl_{pid}_{nanos}_{seq}.mp4")
+        };
+        let candidate = workspace_dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        seq = seq.saturating_add(1);
+    }
+}
+
+/// Validates a downloaded media file on disk (MP4 via pure-Rust container check + `ffprobe`,
+/// PNG via signature + IHDR + IEND, WAV via RIFF/WAVE + `read_wav_header`).
+pub fn validate_live_media_file(
+    path: &Path,
+    expected: ExpectedMediaKind,
+    cancel: Option<&AtomicBool>,
+) -> Result<ProbedLiveMedia, String> {
+    check_cancelled(cancel).map_err(|e| format!("live GPU validation cancelled: {e}"))?;
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("stat downloaded media {}: {e}", path.display()))?;
+    if meta.len() == 0 {
+        return Err(format!(
+            "downloaded media is empty (0 bytes): {}",
+            path.display()
+        ));
+    }
+    let bytes = fs::read(path)
+        .map_err(|e| format!("read downloaded media {}: {e}", path.display()))?;
+    let verified = validate_downloaded_media(&bytes, expected)
+        .map_err(|e| format!("media container check failed: {e}"))?;
+
+    match expected {
+        ExpectedMediaKind::Mp4 => {
+            let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg/ffprobe: {e}"))?;
+            let probed = probe_video_info_cancellable(&ffmpeg, path, cancel)
+                .map_err(|e| format!("ffprobe video verification failed: {e}"))?;
+            if probed.width == 0 || probed.height == 0 || probed.frame_count == 0 {
+                return Err(format!(
+                    "ffprobe reported invalid video stream ({}x{}, {} frames)",
+                    probed.width, probed.height, probed.frame_count
+                ));
+            }
+            Ok(ProbedLiveMedia {
+                format: "mp4".to_string(),
+                width: probed.width,
+                height: probed.height,
+                frame_count: probed.frame_count,
+                sha256: verified.sha256,
+                byte_len: meta.len(),
+            })
+        }
+        ExpectedMediaKind::Png => Ok(ProbedLiveMedia {
+            format: "png".to_string(),
+            width: verified.width,
+            height: verified.height,
+            frame_count: 1,
+            sha256: verified.sha256,
+            byte_len: meta.len(),
+        }),
+        ExpectedMediaKind::Wav => {
+            let hdr = read_wav_header(path)
+                .map_err(|e| format!("WAV header verification failed: {e}"))?;
+            if hdr.sample_rate == 0 || hdr.channels == 0 || hdr.duration_sec() <= 0.0 {
+                return Err(
+                    "WAV header reported zero sample rate, channels, or duration".to_string()
+                );
+            }
+            Ok(ProbedLiveMedia {
+                format: "wav".to_string(),
+                width: 0,
+                height: 0,
+                frame_count: 0,
+                sha256: verified.sha256,
+                byte_len: meta.len(),
+            })
+        }
+    }
+}
+
+pub(crate) fn validate_resume_request_matches(
+    prev: &LiveGpuActiveJob,
+    shot_id: &str,
+    tier: &str,
+    prompt: &str,
+    mode_kind: &str,
+    endpoint: &str,
+) -> Result<(), String> {
+    if prev.shot_id != shot_id {
+        return Err(format!(
+            "active live GPU job already running on server for shot '{}' (prompt_id='{}'); wait or cancel before starting '{}'",
+            prev.shot_id, prev.prompt_id, shot_id
+        ));
+    }
+    if prev.endpoint != endpoint {
+        return Err(format!(
+            "active live GPU job mismatch for prompt_id '{}': active endpoint '{}' != requested '{}'; wait or cancel first",
+            prev.prompt_id, prev.endpoint, endpoint
+        ));
+    }
+    if !prev.tier.eq_ignore_ascii_case(tier) {
+        return Err(format!(
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active tier '{}' != requested tier '{}'; wait or cancel before changing tier",
+            prev.shot_id, prev.prompt_id, prev.tier, tier
+        ));
+    }
+    if !prev.prompt.is_empty() && prev.prompt != prompt {
+        return Err(format!(
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active prompt differs from requested prompt; wait or cancel before changing prompt",
+            prev.shot_id, prev.prompt_id
+        ));
+    }
+    if !prev.mode_kind.is_empty() && prev.mode_kind != mode_kind {
+        return Err(format!(
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active mode '{}' != requested mode '{}'; wait or cancel first",
+            prev.shot_id, prev.prompt_id, prev.mode_kind, mode_kind
+        ));
+    }
+    Ok(())
+}
+
+/// P0-A (`f2`): Fail-closed check whether the server still knows about `active.prompt_id`.
+/// NEVER maps `/queue` or `/history` lookup errors to `Ok(false)`! Propagates `Err(...)` so
+/// VCUE refuses duplicate submission and preserves `work/live_gpu_active.json` when uncertain.
+pub(crate) fn check_server_still_knows_job(
+    active: &LiveGpuActiveJob,
+    approved_endpoint: &str,
+    timeouts: LiveGpuTimeouts,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    validate_approved_live_endpoint(&active.endpoint, approved_endpoint).map_err(|e| {
+        format!(
+            "fail-closed: active live GPU job '{}' targets unapproved/different endpoint '{}' ({e}); refusing duplicate submission",
+            active.prompt_id, active.endpoint
+        )
+    })?;
+    let hist_res = LiveComfyAdapter::get_history_once(
+        &active.endpoint,
+        approved_endpoint,
+        &active.prompt_id,
+        timeouts,
+        cancel,
+    );
+    if let Ok(Some(_)) = hist_res {
+        return Ok(true);
+    }
+    let queue_res =
+        LiveComfyAdapter::get_queue(&active.endpoint, approved_endpoint, timeouts, cancel);
+    match queue_res {
+        Ok(q) if !q.has_queue_fields => Ok(true),
+        Ok(q) if q.contains(&active.prompt_id) => Ok(true),
+        Ok(_) => match hist_res {
+            Ok(None) => Ok(false),
+            Ok(Some(_)) => Ok(true),
+            Err(e) => Err(format!(
+                "fail-closed: cannot verify active live GPU job '{}' because GET /history failed ({e}); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission",
+                active.prompt_id
+            )),
+        },
+        Err(e) => Err(format!(
+            "fail-closed: cannot verify active live GPU job '{}' because GET /queue failed ({e}); keeping {LIVE_GPU_ACTIVE_REL_PATH} and refusing duplicate submission",
+            active.prompt_id
+        )),
+    }
 }

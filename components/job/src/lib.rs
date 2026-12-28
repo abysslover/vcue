@@ -17,17 +17,16 @@ pub mod time;
 
 pub use cluster::{ClusterDispatcher, ResolvedEndpoint, WorkloadKind};
 pub use comfyui_adapter::{
-    LiveCancelOutcome, LiveComfyAdapter, LiveComfyOutput, LiveComfySubmitRequest, LiveQueueInfo,
-    UploadedComfyFile,
+    LiveCancelOutcome, LiveComfyAdapter, LiveComfyOutput, LiveComfySubmitRequest, LivePollError,
+    LivePromptSubmitError, LiveQueueInfo, UploadedComfyFile,
 };
 pub use comfyui_guards::{
-    canonicalize_path_best_effort, is_forbidden_episode_str, validate_approved_live_endpoint,
-    validate_approved_live_endpoint_strict, validate_downloaded_media,
-    validate_live_gpu_opt_in_ticket, validate_no_forbidden_episode, validate_no_reserved_gpu,
-    validate_payload_no_forbidden_episode, ExpectedMediaKind, LiveGpuOptInTicket, LiveGpuTimeouts,
-    VerifiedMediaOutput, APPROVED_COMFYUI_PORT, DEFAULT_APPROVED_COMFYUI_ENDPOINT,
-    DEFAULT_LIVE_GPU_MAX_WAIT_SECS, ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, MAX_LIVE_GPU_DOWNLOAD_BYTES,
-    STANDARD_COMFYUI_NODES,
+    canonicalize_path_best_effort, is_forbidden_episode_str, resolve_live_gpu_endpoint,
+    validate_approved_live_endpoint, validate_approved_live_endpoint_strict,
+    validate_downloaded_media, validate_live_gpu_opt_in_ticket, validate_no_forbidden_episode,
+    validate_no_reserved_gpu, validate_payload_no_forbidden_episode, ExpectedMediaKind,
+    LiveGpuOptInTicket, LiveGpuTimeouts, VerifiedMediaOutput, DEFAULT_LIVE_GPU_MAX_WAIT_SECS,
+    ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, MAX_LIVE_GPU_DOWNLOAD_BYTES, STANDARD_COMFYUI_NODES,
 };
 pub use model_dispatch::{
     plan_production_phase, prepare_gpu_job_ticket, BatchProductionPlan, ComfyUiPayloadBuilder,

@@ -2,9 +2,9 @@
 //! verification for live ComfyUI GPU submissions.
 
 use crate::cluster::ResolvedEndpoint;
-use crate::crypto::{sha256_hex, uuid_v5, VCUE_JOB_NAMESPACE};
+use crate::crypto::{uuid_v5, VCUE_JOB_NAMESPACE};
 use crate::http::ParsedUrl;
-use crate::media::probe_media_bytes;
+pub use crate::media::{validate_downloaded_media, ExpectedMediaKind, VerifiedMediaOutput};
 use crate::models::{ModelCatalog, ModelStage, MODELS_V1_FILENAME};
 use crate::queue::JobRequest;
 use crate::{JobError, JobResult};
@@ -16,15 +16,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use vcue_model::{
-    load_json, save_json_atomic, validate_live_gpu_target, ComputeClusterConfig, GpuRole,
-    QualityTier,
+    is_forbidden_local_18191_url, load_approved_live_endpoint_from_policy,
+    load_json, parse_approved_live_endpoint_url, save_json_atomic, validate_live_gpu_target,
+    ComputeClusterConfig, GpuRole, QualityTier,
 };
-
-/// Single production-approved loopback ComfyUI endpoint (`http://127.0.0.1:18191`).
-pub const DEFAULT_APPROVED_COMFYUI_ENDPOINT: &str = "http://127.0.0.1:18191";
-
-/// Production-approved local ComfyUI port.
-pub const APPROVED_COMFYUI_PORT: u16 = 18191;
+#[cfg(feature = "test-loopback")]
+use vcue_model::load_optional_approved_live_endpoint_from_policy;
 
 /// Hard upper bound on a single HTTP response body downloaded from ComfyUI (512 MiB).
 pub const MAX_LIVE_GPU_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
@@ -47,24 +44,6 @@ pub const STANDARD_COMFYUI_NODES: &[&str] = &[
     "CreateVideo",
     "LoadImage",
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExpectedMediaKind {
-    Mp4,
-    Png,
-    Wav,
-}
-
-impl ExpectedMediaKind {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Mp4 => "mp4",
-            Self::Png => "png",
-            Self::Wav => "wav",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveGpuTimeouts {
@@ -190,7 +169,7 @@ impl LiveGpuOptInTicket {
             shot_id: shot,
             stage,
             tier,
-            approved_endpoint: DEFAULT_APPROVED_COMFYUI_ENDPOINT.to_string(),
+            approved_endpoint: String::new(),
             allow_live_gpu: false,
             explicit_user_confirmed: false,
             episode_or_chapter_id: ep,
@@ -320,17 +299,6 @@ fn acquire_blocking_file_lock(_path: &Path) -> JobResult<()> {
     Ok(())
 }
 
-/// Pure-Rust verified container metadata + SHA-256 digest for a downloaded ComfyUI artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerifiedMediaOutput {
-    pub format: String,
-    pub width: u32,
-    pub height: u32,
-    pub frames: u32,
-    pub sha256: String,
-    pub byte_len: usize,
-}
-
 /// Returns `true` if `value` references the permanently protected `gen_08` episode.
 pub fn is_forbidden_episode_str(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
@@ -423,89 +391,93 @@ pub fn validate_no_reserved_gpu(
 }
 
 /// Strictly parses a single loopback ComfyUI endpoint URL (`http://127.0.0.1:<port>`).
-/// Rejects `0.0.0.0`, `localhost`, wildcards, IPv6, remote hosts, `https://`, userinfo,
-/// query strings, fragments, and sub-paths BEFORE any socket is opened.
+/// Unconditionally rejects `:18191` (and all `:18191` loopback aliases), `0.0.0.0`, `localhost`,
+/// wildcards, IPv6, remote hosts, `https://`, userinfo, query strings, fragments, and sub-paths
+/// BEFORE any socket is opened.
 fn parse_strict_loopback_http_endpoint(raw: &str, label: &str) -> JobResult<ParsedUrl> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if is_forbidden_local_18191_url(raw) {
         return Err(JobError::ServerRefused(format!(
-            "{label} endpoint must not be empty"
+            "{label} endpoint '{raw}' refused: local port 18191 is permanently blocked"
         )));
     }
-    if trimmed.contains(['*', '@', '?', '#']) {
-        return Err(JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' contains forbidden wildcard/userinfo/query/fragment"
-        )));
-    }
-    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
-        JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' must use http://127.0.0.1:<port>"
-        ))
-    })?;
-    let authority = rest.strip_suffix('/').unwrap_or(rest);
-    if authority.contains('/') {
-        return Err(JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' must not have path segments"
-        )));
-    }
-    let (host, port_str) = authority.rsplit_once(':').ok_or_else(|| {
-        JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' must include explicit numeric port"
-        ))
-    })?;
-    if host != "127.0.0.1" {
-        return Err(JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' refused: host '{host}' is not exact loopback 127.0.0.1"
-        )));
-    }
-    let port: u16 = port_str.parse().map_err(|_| {
-        JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' has invalid port '{port_str}'"
-        ))
-    })?;
-    if port == 0 {
-        return Err(JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' refused: port 0 forbidden"
-        )));
-    }
+    let normalized = parse_approved_live_endpoint_url(raw)
+        .map_err(|e| JobError::ServerRefused(format!("{label}: {e}")))?;
+    let port: u16 = normalized
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|p| p.parse().ok())
+        .ok_or_else(|| {
+            JobError::ServerRefused(format!("{label} endpoint '{raw}' failed port parse"))
+        })?;
     Ok(ParsedUrl {
-        host: host.to_string(),
+        host: "127.0.0.1".to_string(),
         port,
         base_path: String::new(),
     })
 }
 
-/// Production-strict endpoint validator: ONLY permits exact `http://127.0.0.1:18191`, rejecting
-/// every other port (including SSH tunnels or alternate local ports) regardless of `approved_endpoint`.
+/// Production-strict endpoint validator:
+/// - Unconditionally rejects `:18191` (and all `:18191` loopback aliases).
+/// - Loads the single approved endpoint from `gpu_policy.json` (`load_approved_live_endpoint_from_policy`)
+///   fail-closed (missing/corrupt/absent/`:18191` all refused).
+/// - Requires BOTH `endpoint_url` and `approved_endpoint` to strictly match the policy endpoint.
 pub fn validate_approved_live_endpoint_strict(
     endpoint_url: &str,
     approved_endpoint: &str,
 ) -> JobResult<ParsedUrl> {
+    if is_forbidden_local_18191_url(endpoint_url) || is_forbidden_local_18191_url(approved_endpoint)
+    {
+        return Err(JobError::ServerRefused(format!(
+            "unapproved live GPU endpoint '{endpoint_url}': local port 18191 is permanently blocked"
+        )));
+    }
+    let policy_ep = load_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+    let policy_parsed = parse_strict_loopback_http_endpoint(&policy_ep, "policy")?;
     let approved = parse_strict_loopback_http_endpoint(approved_endpoint, "approved")?;
     let target = parse_strict_loopback_http_endpoint(endpoint_url, "target")?;
-    if approved.port != APPROVED_COMFYUI_PORT || target.port != APPROVED_COMFYUI_PORT {
+    if approved.port != policy_parsed.port || target.port != policy_parsed.port {
         return Err(JobError::ServerRefused(format!(
-            "unapproved live GPU endpoint '{endpoint_url}': production mode ONLY permits '{DEFAULT_APPROVED_COMFYUI_ENDPOINT}'"
+            "unapproved live GPU endpoint '{endpoint_url}': policy only permits '{policy_ep}'"
         )));
     }
     Ok(target)
 }
 
 /// Validates live GPU endpoint before any socket open:
-/// - Production builds (`not(any(test, feature = "test-loopback"))`): ONLY exact `http://127.0.0.1:18191`.
-/// - Test builds (`any(test, feature = "test-loopback")`): exact `http://127.0.0.1:<port>` matching `approved_endpoint`.
+/// - Permanently rejects `:18191` (and all `:18191` loopback aliases) in ALL builds.
+/// - Production builds (`not(feature = "test-loopback")`): requires exact match against
+///   `gpu_policy.json` `"approved_endpoint"` (fail-closed if unset/corrupt/mismatched).
+/// - Dev/test builds (`feature = "test-loopback"`): if `gpu_policy.json` specifies
+///   `"approved_endpoint"`, enforces exact match; if omitted, permits `127.0.0.1:<non-18191>`
+///   ONLY when `endpoint_url == approved_endpoint`.
 pub fn validate_approved_live_endpoint(
     endpoint_url: &str,
     approved_endpoint: &str,
 ) -> JobResult<ParsedUrl> {
-    #[cfg(not(any(test, feature = "test-loopback")))]
+    if is_forbidden_local_18191_url(endpoint_url) || is_forbidden_local_18191_url(approved_endpoint)
+    {
+        return Err(JobError::ServerRefused(format!(
+            "unapproved live GPU endpoint '{endpoint_url}': local port 18191 is permanently blocked"
+        )));
+    }
+    #[cfg(not(feature = "test-loopback"))]
     {
         validate_approved_live_endpoint_strict(endpoint_url, approved_endpoint)
     }
-    #[cfg(any(test, feature = "test-loopback"))]
+    #[cfg(feature = "test-loopback")]
     {
+        let policy_opt =
+            load_optional_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
         let approved = parse_strict_loopback_http_endpoint(approved_endpoint, "approved")?;
         let target = parse_strict_loopback_http_endpoint(endpoint_url, "target")?;
+        if let Some(policy_ep) = policy_opt {
+            let policy_parsed = parse_strict_loopback_http_endpoint(&policy_ep, "policy")?;
+            if approved.port != policy_parsed.port || target.port != policy_parsed.port {
+                return Err(JobError::ServerRefused(format!(
+                    "unapproved live GPU endpoint '{endpoint_url}': policy only permits '{policy_ep}'"
+                )));
+            }
+            return Ok(target);
+        }
         if target.host != approved.host || target.port != approved.port {
             return Err(JobError::ServerRefused(format!(
                 "unapproved live GPU endpoint '{endpoint_url}': only 'http://{}:{}' is permitted",
@@ -513,6 +485,60 @@ pub fn validate_approved_live_endpoint(
             )));
         }
         Ok(target)
+    }
+}
+
+/// Resolves the effective live GPU endpoint for a request (using `gpu_policy.json`
+/// `"approved_endpoint"` when caller left endpoints empty, rejecting any mismatch or `:18191`
+/// fail-closed).
+pub fn resolve_live_gpu_endpoint(
+    requested_target: &str,
+    requested_approved: &str,
+) -> JobResult<String> {
+    if is_forbidden_local_18191_url(requested_target)
+        || is_forbidden_local_18191_url(requested_approved)
+    {
+        return Err(JobError::ServerRefused(
+            "unapproved live GPU endpoint: local port 18191 is permanently blocked".to_string(),
+        ));
+    }
+    #[cfg(not(feature = "test-loopback"))]
+    {
+        let policy_ep =
+            load_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+        let eff_target = if requested_target.trim().is_empty() {
+            policy_ep.as_str()
+        } else {
+            requested_target
+        };
+        let eff_approved = if requested_approved.trim().is_empty() {
+            policy_ep.as_str()
+        } else {
+            requested_approved
+        };
+        let parsed = validate_approved_live_endpoint_strict(eff_target, eff_approved)?;
+        Ok(format!("http://{}:{}", parsed.host, parsed.port))
+    }
+    #[cfg(feature = "test-loopback")]
+    {
+        if let Some(policy_ep) =
+            load_optional_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?
+        {
+            let eff_target = if requested_target.trim().is_empty() {
+                policy_ep.as_str()
+            } else {
+                requested_target
+            };
+            let eff_approved = if requested_approved.trim().is_empty() {
+                policy_ep.as_str()
+            } else {
+                requested_approved
+            };
+            let parsed = validate_approved_live_endpoint(eff_target, eff_approved)?;
+            return Ok(format!("http://{}:{}", parsed.host, parsed.port));
+        }
+        let parsed = validate_approved_live_endpoint(requested_target, requested_approved)?;
+        Ok(format!("http://{}:{}", parsed.host, parsed.port))
     }
 }
 
@@ -634,139 +660,6 @@ pub fn check_workspace_catalog_and_cluster(
                 cluster_path.display()
             )));
         }
-    }
-    Ok(())
-}
-
-/// Validates downloaded media bytes (MP4/PNG/WAV) for non-emptiness, strict container/magic
-/// integrity, and computes their SHA-256 digest.
-pub fn validate_downloaded_media(
-    bytes: &[u8],
-    expected: ExpectedMediaKind,
-) -> JobResult<VerifiedMediaOutput> {
-    if bytes.is_empty() {
-        return Err(JobError::OutputVerification(
-            "downloaded media payload is empty (0 bytes)".to_string(),
-        ));
-    }
-    let sha256 = sha256_hex(bytes);
-    match expected {
-        ExpectedMediaKind::Mp4 => {
-            if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-                return Err(JobError::OutputVerification(
-                    "invalid MP4 payload: missing ISO-BMFF ftyp header".to_string(),
-                ));
-            }
-            let meta = probe_media_bytes(bytes)?;
-            if meta.format != "mp4" || meta.width == 0 || meta.height == 0 || meta.frames == 0 {
-                return Err(JobError::OutputVerification(
-                    "corrupt MP4 container metadata".to_string(),
-                ));
-            }
-            Ok(VerifiedMediaOutput {
-                format: "mp4".to_string(),
-                width: meta.width,
-                height: meta.height,
-                frames: meta.frames,
-                sha256,
-                byte_len: bytes.len(),
-            })
-        }
-        ExpectedMediaKind::Png => {
-            if bytes.len() < 33 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
-                return Err(JobError::OutputVerification(
-                    "invalid PNG payload: missing PNG signature".to_string(),
-                ));
-            }
-            let meta = probe_media_bytes(bytes)?;
-            if meta.format != "png"
-                || meta.width == 0
-                || meta.height == 0
-                || !png_has_valid_iend(bytes)
-            {
-                return Err(JobError::OutputVerification(
-                    "invalid PNG payload: corrupt IHDR or missing IEND chunk".to_string(),
-                ));
-            }
-            Ok(VerifiedMediaOutput {
-                format: "png".to_string(),
-                width: meta.width,
-                height: meta.height,
-                frames: 1,
-                sha256,
-                byte_len: bytes.len(),
-            })
-        }
-        ExpectedMediaKind::Wav => {
-            validate_wav_bytes(bytes)?;
-            Ok(VerifiedMediaOutput {
-                format: "wav".to_string(),
-                width: 0,
-                height: 0,
-                frames: 0,
-                sha256,
-                byte_len: bytes.len(),
-            })
-        }
-    }
-}
-
-fn png_has_valid_iend(bytes: &[u8]) -> bool {
-    let mut off = 8usize;
-    while off + 12 <= bytes.len() {
-        let len = u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
-            as usize;
-        let tag = &bytes[off + 4..off + 8];
-        let Some(end) = off.checked_add(12).and_then(|v| v.checked_add(len)) else {
-            return false;
-        };
-        if end > bytes.len() {
-            return false;
-        }
-        if tag == b"IEND" && len == 0 {
-            return true;
-        }
-        off = end;
-    }
-    false
-}
-
-fn validate_wav_bytes(bytes: &[u8]) -> JobResult<()> {
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(JobError::OutputVerification(
-            "invalid WAV: missing RIFF/WAVE header".to_string(),
-        ));
-    }
-    let (mut off, mut has_fmt, mut has_data) = (12usize, false, false);
-    while off + 8 <= bytes.len() {
-        let tag = &bytes[off..off + 4];
-        let size = u32::from_le_bytes([
-            bytes[off + 4],
-            bytes[off + 5],
-            bytes[off + 6],
-            bytes[off + 7],
-        ]) as usize;
-        let Some(end) = off.checked_add(8).and_then(|v| v.checked_add(size)) else {
-            return Err(JobError::OutputVerification(
-                "corrupt WAV: chunk size overflow".to_string(),
-            ));
-        };
-        if end > bytes.len() {
-            return Err(JobError::OutputVerification(
-                "truncated WAV: chunk exceeds buffer".to_string(),
-            ));
-        }
-        if tag == b"fmt " && size >= 16 {
-            has_fmt = true;
-        } else if tag == b"data" && size > 0 {
-            has_data = true;
-        }
-        off = end + (size % 2);
-    }
-    if !has_fmt || !has_data {
-        return Err(JobError::OutputVerification(
-            "invalid WAV: missing fmt or data chunk".to_string(),
-        ));
     }
     Ok(())
 }
