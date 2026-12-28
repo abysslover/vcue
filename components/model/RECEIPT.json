@@ -1,13 +1,13 @@
 {
   "component": "vcue-model",
-  "content_hash": "6481ad4ab61cf7c52ed168e517422f630d19c5f025ca5c7bbd76ad8b815b3b7f",
+  "content_hash": "ab88c3ed6096682267a0ba204cfb6b243737bfb11eb6f46f420ae2eb5f3e7355",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 4.9,
-    "wall_s": 0.31
+    "peak_mib": 5.4,
+    "wall_s": 0.32
   },
   "inputs": {
     "dependencies": [],
@@ -34,7 +34,7 @@
       ],
       [
         "src/lib.rs",
-        "b06c0ebef2fdc1ef62b62f44ccc58bcf5f02028895f28ee5cec38b9569a4e78c"
+        "5a7440e5f4ed4367388df7793ee206062b2f1877d08e9e34ffe93d616f2f81b2"
       ],
       [
         "src/story.rs",
@@ -46,7 +46,7 @@
       ],
       [
         "src/v4.rs",
-        "adebf5328fa5c26199a8cf76f286985ab3bcd3801723b511379baa3e6c350494"
+        "1cfa7384ffde30968a59c9ce96140b7682d696217c6aaa22ca1f0dcddf993e27"
       ],
       [
         "src/v4_blocking.rs",
@@ -78,23 +78,23 @@
       ],
       [
         "tests/v4_blocking_contract.rs",
-        "06492750db9665acd4225352dd53e3df91a0630431ad9c5517a46862a23635a5"
+        "946225c96d3be291afdfb8a0bf86ab5bb182933fcbf62c62f45c64783d5089a8"
       ],
       [
         "tests/v4_contract.rs",
-        "21ead41856039eed9af53ecd4a96483f4c81b3ca44c6831abd62231a36702428"
+        "9835e5da0e4e35f8fdaa706d4eb696bdd81980831ceb8e6399642518ff0f3296"
       ],
       [
         "tests/v4_r3_audit.rs",
-        "45483d8ea7f88fbfd30fab657d4e19a8805af002d02c1803aa11a1aa12af988a"
+        "5cd38b77bbab816c77f5cc6e2deb0598b7bf53da98610f4bca7911ad6243e997"
       ],
       [
         "tests/v4_r4_audit.rs",
-        "2a8dec32dda69fe6060afb759fe883282ba6a6ba33efee8dbe400d77b17dfd25"
+        "e3d1b4a3e951ff0c31bdb18f0b0bb88998ffd107e6d030063e6ed78c9e6b64f9"
       ],
       [
         "tests/v4_r5_audit.rs",
-        "a57b1b1855e093fdf3859f01789238138c65c46a9f51ff111c09b4e96157e3fa"
+        "5005c5e277f45c0b3f7244ae5fd0b00769f876022556e5f1b9d18ea3432f609f"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -107,7 +107,7 @@
     "passed": 28
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "d2e30864606bdeb280c3516d6efef507a719c84c59373c858106c71b492882af",
+  "surface_hash": "f8ca12213c3209dcae51d37aa5fba9ee599b28217e961d0090e4445f7d7af26d",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
