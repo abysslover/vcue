@@ -685,6 +685,7 @@ pub(crate) fn spawn_mock_shot_video_job(
                     prompt: shot_direction,
                     seed,
                     inputs,
+                    role_inputs: Vec::new(),
                 }),
                 first_frame_sha256,
             };

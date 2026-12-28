@@ -18,12 +18,13 @@
 //!   `approved_take_id` safe.
 
 use crate::v4_live_gpu_film::{
-    collect_film_guard_paths, prepare_film_workflow, resolve_request_prompt,
+    collect_film_guard_paths, compute_incoming_resume_fingerprint, prepare_film_workflow,
+    resolve_request_prompt,
 };
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
     read_active_live_gpu_job, validate_resume_request_matches, write_active_live_gpu_job,
-    LiveGpuActiveJob, ServerJobPresence, TempFileGuard, WorkspaceLiveLock,
+    LiveGpuActiveJob, ResumeMatchSpec, ServerJobPresence, TempFileGuard, WorkspaceLiveLock,
     SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
 };
 use crate::v4_live_gpu_workflow::{
@@ -319,6 +320,29 @@ pub fn submit_single_live_gpu_job(
 
     let incoming_tier = req.tier.as_str();
     let incoming_mode_kind = req.mode.kind_str();
+    let incoming_fp = compute_incoming_resume_fingerprint(
+        workspace_dir,
+        &project_ro,
+        &shot_ro,
+        profile,
+        req,
+        prompt_file_ref.as_ref(),
+        guidance_abs_opt.as_deref(),
+    )?;
+    let resume_spec = ResumeMatchSpec {
+        shot_id: &req.shot_id,
+        tier: incoming_tier,
+        prompt: &incoming_prompt,
+        mode_kind: incoming_mode_kind,
+        endpoint: &effective_endpoint,
+        seed: incoming_fp.seed,
+        steps: Some(incoming_fp.steps),
+        width: Some(incoming_fp.width),
+        height: Some(incoming_fp.height),
+        frames: Some(incoming_fp.frames),
+        input_sha256s: &incoming_fp.input_sha256s,
+        role_inputs: &incoming_fp.role_inputs,
+    };
 
     let mut resumed_existing_job = false;
     let mut existing_job_to_resume: Option<LiveGpuActiveJob> = None;
@@ -331,14 +355,7 @@ pub fn submit_single_live_gpu_job(
         )?;
         match presence {
             ServerJobPresence::ConfirmedPresent => {
-                validate_resume_request_matches(
-                    &prev,
-                    &req.shot_id,
-                    incoming_tier,
-                    &incoming_prompt,
-                    incoming_mode_kind,
-                    &effective_endpoint,
-                )?;
+                validate_resume_request_matches(&prev, &resume_spec)?;
                 if prev.is_submission_uncertain() {
                     prev.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
                     write_active_live_gpu_job(workspace_dir, &prev)?;
@@ -347,14 +364,7 @@ pub fn submit_single_live_gpu_job(
                 existing_job_to_resume = Some(prev);
             }
             ServerJobPresence::IndeterminatePresent => {
-                validate_resume_request_matches(
-                    &prev,
-                    &req.shot_id,
-                    incoming_tier,
-                    &incoming_prompt,
-                    incoming_mode_kind,
-                    &effective_endpoint,
-                )?;
+                validate_resume_request_matches(&prev, &resume_spec)?;
                 resumed_existing_job = true;
                 existing_job_to_resume = Some(prev);
             }
@@ -380,6 +390,7 @@ pub fn submit_single_live_gpu_job(
         prompt_text,
         seed_used,
         inputs_used,
+        role_inputs_used,
         guidance_used,
         uploaded_files,
     ) = if let Some(prev) = existing_job_to_resume {
@@ -396,6 +407,7 @@ pub fn submit_single_live_gpu_job(
             orig_prompt,
             prev.seed,
             prev.inputs,
+            prev.role_inputs,
             prev.guidance_used,
             prev.uploaded_files,
         )
@@ -469,6 +481,11 @@ pub fn submit_single_live_gpu_job(
             inputs: prepared.inputs.clone(),
             guidance_used: prepared.guidance_used.clone(),
             uploaded_files: prepared.uploaded_files.clone(),
+            steps: Some(incoming_fp.steps),
+            width: Some(incoming_fp.width),
+            height: Some(incoming_fp.height),
+            frames: Some(incoming_fp.frames),
+            role_inputs: prepared.role_inputs.clone(),
         };
         write_active_live_gpu_job(workspace_dir, &active_rec)?;
 
@@ -548,6 +565,7 @@ pub fn submit_single_live_gpu_job(
             prepared.prompt,
             prepared.seed,
             prepared.inputs,
+            prepared.role_inputs,
             prepared.guidance_used,
             prepared.uploaded_files,
         )
@@ -701,6 +719,7 @@ pub fn submit_single_live_gpu_job(
             prompt: prompt_text,
             seed: seed_used,
             inputs: inputs_used,
+            role_inputs: role_inputs_used,
         }),
         quality_tier: Some(tier_used),
         first_frame_sha256: None,

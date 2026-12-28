@@ -111,11 +111,47 @@ fn parse_optional_string_arg(args: &Value, key: &str, flag: &str) -> Result<Opti
     Ok(Some(s))
 }
 
+const ALLOWED_LIVE_GPU_SHOT_KEYS: &[&str] = &[
+    "shot",
+    "tier",
+    "prompt_file",
+    "seed",
+    "steps",
+    "first",
+    "last",
+    "ref",
+    "guide_video",
+    "voice",
+    "node",
+    "gpu",
+    "guidance",
+    "workflow_template",
+    "max_wait_secs",
+    "endpoint",
+    "confirm_single_click",
+    "discard_active",
+    "film_builder",
+];
+
+fn validate_known_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
+    if let Some(map) = args.as_object() {
+        for key in map.keys() {
+            if !allowed.contains(&key.as_str()) {
+                return Err(format!("unknown flag '--{}'", key.replace('_', "-")));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn cmd_live_gpu_shot(
     root: &Path,
     args: &Value,
     opts: &DispatchOptions,
 ) -> CommandOutcome {
+    if let Err(e) = validate_known_keys(args, ALLOWED_LIVE_GPU_SHOT_KEYS) {
+        return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e);
+    }
     let confirmed = args
         .get("confirm_single_click")
         .and_then(|v| v.as_bool())
@@ -177,11 +213,19 @@ pub(crate) fn cmd_live_gpu_shot(
             "missing required flag --shot <id>",
         );
     };
-    let tier = match args.get("tier").and_then(|v| v.as_str()) {
-        Some(raw) => match parse_tier_arg(raw) {
+    let tier = match args.get("tier") {
+        Some(Value::String(raw)) => match parse_tier_arg(raw) {
             Ok(t) => t,
             Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
         },
+        Some(_) => {
+            return CommandOutcome::err(
+                "live-gpu-shot",
+                2,
+                opts.dry_run,
+                "flag --tier requires a single value (draft|standard|highlight)",
+            )
+        }
         None => QualityTier::Draft,
     };
 
@@ -254,6 +298,10 @@ pub(crate) fn cmd_live_gpu_shot(
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     };
+    let guidance = match parse_optional_path_arg(args, "guidance", "--guidance") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
 
     let has_film_media_flags = first_frame.is_some()
         || last_frame.is_some()
@@ -275,6 +323,15 @@ pub(crate) fn cmd_live_gpu_shot(
             || prompt_file.is_some()
             || seed.is_some()
             || steps_override.is_some());
+
+    if guidance.is_some() && use_film_builder {
+        return CommandOutcome::err(
+            "live-gpu-shot",
+            2,
+            opts.dry_run,
+            "--guidance cannot be combined with film builder flags (--seed/--prompt-file/--steps/--first/--last/--ref/--guide-video/--voice); use --first for a first-frame image or --guide-video for a guide video",
+        );
+    }
 
     let mut req = if use_film_builder {
         SingleLiveGpuJobRequest::film_shot(
@@ -306,30 +363,22 @@ pub(crate) fn cmd_live_gpu_shot(
         req.target_gpu_index = gpu_idx;
     }
     if !use_film_builder {
-        if let Some(g) = args
-            .get("guidance")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            req.mode = LiveGpuRenderMode::GuidedI2vOrV2v {
-                guidance_path: PathBuf::from(g),
-            };
+        if let Some(g) = guidance {
+            req.mode = LiveGpuRenderMode::GuidedI2vOrV2v { guidance_path: g };
         }
     }
     if let Some(tpl) = workflow_template {
         req.workflow_template_path = Some(tpl);
     }
-    if let Some(secs) = args.get("max_wait_secs").and_then(|v| v.as_u64()) {
-        req.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400));
+    match parse_optional_u64_arg(args, "max_wait_secs", "--max-wait-secs") {
+        Ok(Some(secs)) => req.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400)),
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     }
-    if let Some(ep) = args
-        .get("endpoint")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req = req.with_approved_endpoint(ep);
+    match parse_optional_string_arg(args, "endpoint", "--endpoint") {
+        Ok(Some(ep)) => req = req.with_approved_endpoint(ep),
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     }
 
     if opts.dry_run {
@@ -368,6 +417,7 @@ pub(crate) fn cmd_live_gpu_shot(
                     "prompt": report.prompt,
                     "workflow_sha": report.workflow_sha,
                     "inputs": report.inputs,
+                    "role_inputs": report.role_inputs,
                     "workflow": report.workflow,
                 });
                 CommandOutcome::ok("live-gpu-shot", true, data, human)

@@ -486,3 +486,65 @@ pub fn default_cluster() -> ComputeClusterConfig {
     });
     serde_json::from_value(raw).expect("valid default ComputeClusterConfig")
 }
+
+/// Flags explicitly permitted to appear multiple times on the CLI (accumulated into a JSON array).
+const REPEATABLE_CLI_FLAGS: &[&str] = &["ref", "image", "spec", "jobs"];
+
+/// Parses CLI flags after the subcommand name into `(DispatchOptions, args_json)`, rejecting
+/// duplicate occurrences of any non-repeatable flag (including `--root`).
+pub(crate) fn parse_cli_flags(raw_flags: &[String]) -> Result<(DispatchOptions, Value), String> {
+    let mut opts = DispatchOptions::default();
+    let mut kv: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    let mut i = 0usize;
+    while i < raw_flags.len() {
+        let tok = raw_flags[i].as_str();
+        match tok {
+            "--json" => opts.json = true,
+            "--dry-run" => opts.dry_run = true,
+            "--root" if i + 1 < raw_flags.len() => {
+                if opts.root.is_some() {
+                    return Err("duplicate flag '--root' is not allowed".to_string());
+                }
+                opts.root = Some(PathBuf::from(&raw_flags[i + 1]));
+                i += 1;
+            }
+            flag if flag.starts_with("--") => {
+                let key = flag.trim_start_matches("--").replace('-', "_");
+                let repeatable = REPEATABLE_CLI_FLAGS.contains(&key.as_str());
+                if kv.contains_key(&key) && !repeatable {
+                    return Err(format!("duplicate flag '{flag}' is not allowed"));
+                }
+                let parsed = if i + 1 < raw_flags.len() && !raw_flags[i + 1].starts_with("--") {
+                    let v = &raw_flags[i + 1];
+                    i += 1;
+                    if let Ok(n) = v.parse::<u64>() {
+                        json!(n)
+                    } else if let Ok(f) = v.parse::<f64>() {
+                        json!(f)
+                    } else {
+                        json!(v)
+                    }
+                } else {
+                    json!(true)
+                };
+                if repeatable {
+                    match kv.get_mut(&key) {
+                        Some(Value::Array(arr)) => arr.push(parsed),
+                        Some(prev) => {
+                            let old = prev.take();
+                            *prev = Value::Array(vec![old, parsed]);
+                        }
+                        None => {
+                            kv.insert(key, parsed);
+                        }
+                    }
+                } else {
+                    kv.insert(key, parsed);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok((opts, Value::Object(kv.into_iter().collect())))
+}

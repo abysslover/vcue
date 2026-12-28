@@ -1,7 +1,7 @@
 //! Command dispatcher and CLI argument runner wiring all VCUE Layer-0 and Layer-1 components.
 
 use crate::cmd_helpers::{
-    default_cluster, is_flag_true, resolve_input_path, resolve_splice_span,
+    default_cluster, is_flag_true, parse_cli_flags, resolve_input_path, resolve_splice_span,
     run_audio_from_timeline, run_audio_self_test, run_audio_wav, sample_timeline,
 };
 use crate::import_director::{import_director_episode, validate_episode_id};
@@ -20,7 +20,6 @@ use crate::v4_cli_pipeline::{
 use crate::v4_remarks_cli::cmd_remarks;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_block::{route_camera_by_yaw, validate_method_allowed, BlenderCommand};
@@ -727,51 +726,24 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
     }
 
     let cmd_id = raw_args[0].as_str();
-    let mut opts = DispatchOptions::default();
-    let mut kv: BTreeMap<String, Value> = BTreeMap::new();
-
-    let mut i = 1usize;
-    while i < raw_args.len() {
-        let tok = raw_args[i].as_str();
-        match tok {
-            "--json" => opts.json = true,
-            "--dry-run" => opts.dry_run = true,
-            "--root" if i + 1 < raw_args.len() => {
-                opts.root = Some(PathBuf::from(&raw_args[i + 1]));
-                i += 1;
+    let want_json = raw_args.iter().any(|a| a == "--json");
+    let (opts, args_val) = match parse_cli_flags(&raw_args[1..]) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            let dry = raw_args.iter().any(|a| a == "--dry-run");
+            let out = CommandOutcome::err(cmd_id, 2, dry, msg);
+            if want_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out.data).unwrap_or_else(|_| "{}".into())
+                );
+            } else {
+                eprintln!("{}", out.human_text);
             }
-            flag if flag.starts_with("--") => {
-                let key = flag.trim_start_matches("--").replace('-', "_");
-                if i + 1 < raw_args.len() && !raw_args[i + 1].starts_with("--") {
-                    let v = &raw_args[i + 1];
-                    let parsed = if let Ok(n) = v.parse::<u64>() {
-                        json!(n)
-                    } else if let Ok(f) = v.parse::<f64>() {
-                        json!(f)
-                    } else {
-                        json!(v)
-                    };
-                    match kv.get_mut(&key) {
-                        Some(Value::Array(arr)) => arr.push(parsed),
-                        Some(prev) => {
-                            let old = prev.take();
-                            *prev = Value::Array(vec![old, parsed]);
-                        }
-                        None => {
-                            kv.insert(key, parsed);
-                        }
-                    }
-                    i += 1;
-                } else {
-                    kv.insert(key, json!(true));
-                }
-            }
-            _ => {}
+            return 2;
         }
-        i += 1;
-    }
+    };
 
-    let args_val = Value::Object(kv.into_iter().collect());
     let outcome = dispatch(cmd_id, &args_val, &opts);
     if opts.json {
         println!(

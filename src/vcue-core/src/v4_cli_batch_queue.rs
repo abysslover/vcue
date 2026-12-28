@@ -43,11 +43,35 @@ fn collect_job_files(args: &Value) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+const ALLOWED_RENDER_BATCH_QUEUE_KEYS: &[&str] = &[
+    "jobs",
+    "node",
+    "machine",
+    "gpu",
+    "endpoint",
+    "budget_secs",
+    "pause_ms",
+    "retry_delay_ms",
+    "max_wait_secs",
+];
+
 pub(crate) fn cmd_render_batch_queue(
     root: &Path,
     args: &Value,
     opts: &DispatchOptions,
 ) -> CommandOutcome {
+    if let Some(map) = args.as_object() {
+        for key in map.keys() {
+            if !ALLOWED_RENDER_BATCH_QUEUE_KEYS.contains(&key.as_str()) {
+                return CommandOutcome::err(
+                    "render-batch-queue",
+                    2,
+                    opts.dry_run,
+                    format!("unknown flag '--{}'", key.replace('_', "-")),
+                );
+            }
+        }
+    }
     let job_files = match collect_job_files(args) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),

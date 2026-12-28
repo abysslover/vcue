@@ -62,11 +62,43 @@ fn parse_u64_opt(args: &Value, key: &str, flag: &str) -> Result<Option<u64>, Str
     Err(format!("flag {flag} requires an integer"))
 }
 
+const ALLOWED_LIVE_GPU_STILL_KEYS: &[&str] = &[
+    "shot",
+    "out",
+    "prompt_file",
+    "change",
+    "prompt",
+    "style",
+    "image",
+    "seed",
+    "width",
+    "height",
+    "node",
+    "gpu",
+    "endpoint",
+    "max_wait_secs",
+    "confirm_single_click",
+    "write_jobs",
+    "spec",
+];
+
 pub(crate) fn cmd_live_gpu_still(
     root: &Path,
     args: &Value,
     opts: &DispatchOptions,
 ) -> CommandOutcome {
+    if let Some(map) = args.as_object() {
+        for key in map.keys() {
+            if !ALLOWED_LIVE_GPU_STILL_KEYS.contains(&key.as_str()) {
+                return CommandOutcome::err(
+                    "live-gpu-still",
+                    2,
+                    opts.dry_run,
+                    format!("unknown flag '--{}'", key.replace('_', "-")),
+                );
+            }
+        }
+    }
     // Mode 1: Pure local correction job-list builder (replaces `ed.py`)
     if let Some(out_jobs) = args
         .get("write_jobs")

@@ -35,7 +35,7 @@ use vcue_job::{
     LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError, RenderBatchJob,
     DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
-use vcue_model::{load_json, save_json_atomic, FileRef, GpuRole, Recipe};
+use vcue_model::{load_json, save_json_atomic, FileRef, GpuRole, Recipe, RoleBoundInput};
 
 pub const MAX_BATCH_TRIES_PER_JOB: u32 = 3;
 pub const MAX_BATCH_CONSECUTIVE_ERRORS: u32 = 4;
@@ -130,6 +130,8 @@ struct BatchActiveCheckpoint {
     prompt: String,
     seed: u64,
     inputs: Vec<FileRef>,
+    #[serde(default)]
+    role_inputs: Vec<RoleBoundInput>,
     shot_id: Option<String>,
     tier: Option<String>,
     started_at: String,
@@ -302,6 +304,7 @@ fn try_resume_active_checkpoint(
         prompt: active.prompt,
         seed: active.seed,
         inputs: active.inputs,
+        role_inputs: active.role_inputs,
     };
     persist_output_and_register(
         workspace_dir,
@@ -510,6 +513,7 @@ fn run_one_batch_job(
         prompt: prep.prompt.clone(),
         seed: prep.seed,
         inputs: prep.inputs.clone(),
+        role_inputs: prep.role_inputs.clone(),
         shot_id: job.shot_id.clone(),
         tier: job.tier.clone(),
         started_at: now_rfc3339(),
@@ -583,6 +587,7 @@ fn run_one_batch_job(
         prompt: prep.prompt,
         seed: prep.seed,
         inputs: prep.inputs,
+        role_inputs: prep.role_inputs,
     };
     persist_output_and_register(
         workspace_dir,

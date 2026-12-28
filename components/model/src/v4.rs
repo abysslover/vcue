@@ -309,6 +309,14 @@ pub enum TakeOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RoleBoundInput {
+    pub role: String,
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     pub engine: String,
     pub workflow_sha: String,
@@ -316,6 +324,8 @@ pub struct Recipe {
     pub seed: u64,
     #[serde(default)]
     pub inputs: Vec<FileRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_inputs: Vec<RoleBoundInput>,
 }
 
 /// Immutable take record. Once appended to `ProjectV4::takes`, a `Take` is never overwritten.

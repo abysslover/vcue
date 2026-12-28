@@ -8,6 +8,7 @@ pub mod registry;
 mod render_batch_prepare;
 pub mod render_batch_queue;
 pub mod still_image_correction;
+mod still_image_correction_jobs;
 pub mod v4_bgm_duck;
 pub mod v4_bgm_ops;
 mod v4_bgm_validate;

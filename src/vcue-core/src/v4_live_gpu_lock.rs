@@ -15,7 +15,7 @@ use vcue_job::{
     validate_downloaded_media, ExpectedMediaKind, LiveCancelOutcome, LiveComfyAdapter,
     LiveGpuTimeouts,
 };
-use vcue_model::{load_json, save_json_atomic, FileRef};
+use vcue_model::{load_json, save_json_atomic, FileRef, RoleBoundInput};
 use vcue_splice::{check_cancelled, find_ffmpeg_bin, probe_video_info_cancellable};
 
 pub const LIVE_GPU_ACTIVE_REL_PATH: &str = "work/live_gpu_active.json";
@@ -55,6 +55,16 @@ pub struct LiveGpuActiveJob {
     pub guidance_used: Option<FileRef>,
     #[serde(default)]
     pub uploaded_files: Vec<String>,
+    #[serde(default)]
+    pub steps: Option<u32>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub frames: Option<u32>,
+    #[serde(default)]
+    pub role_inputs: Vec<RoleBoundInput>,
 }
 
 impl LiveGpuActiveJob {
@@ -420,43 +430,120 @@ pub fn validate_live_media_file(
 
 const RESUME_ACTION_HINT: &str = "collect previous result (resume with original prompt/tier) or cancel/discard (--discard-active) / 이전 결과 받기(원래 프롬프트/등급으로 재개) 또는 취소/기록 폐기(--discard-active)";
 
+pub(crate) struct ResumeMatchSpec<'a> {
+    pub shot_id: &'a str,
+    pub tier: &'a str,
+    pub prompt: &'a str,
+    pub mode_kind: &'a str,
+    pub endpoint: &'a str,
+    pub seed: u64,
+    pub steps: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub frames: Option<u32>,
+    pub input_sha256s: &'a [String],
+    pub role_inputs: &'a [RoleBoundInput],
+}
+
 pub(crate) fn validate_resume_request_matches(
     prev: &LiveGpuActiveJob,
-    shot_id: &str,
-    tier: &str,
-    prompt: &str,
-    mode_kind: &str,
-    endpoint: &str,
+    incoming: &ResumeMatchSpec<'_>,
 ) -> Result<(), String> {
-    if prev.shot_id != shot_id {
+    if prev.shot_id != incoming.shot_id {
         return Err(format!(
             "active live GPU job already running on server for shot '{}' (prompt_id='{}'); before starting '{}', {RESUME_ACTION_HINT}",
-            prev.shot_id, prev.prompt_id, shot_id
+            prev.shot_id, prev.prompt_id, incoming.shot_id
         ));
     }
-    if prev.endpoint != endpoint {
+    if prev.endpoint != incoming.endpoint {
         return Err(format!(
             "active live GPU job mismatch for prompt_id '{}': active endpoint '{}' != requested '{}'; {RESUME_ACTION_HINT}",
-            prev.prompt_id, prev.endpoint, endpoint
+            prev.prompt_id, prev.endpoint, incoming.endpoint
         ));
     }
-    if !prev.tier.eq_ignore_ascii_case(tier) {
+    if !prev.tier.eq_ignore_ascii_case(incoming.tier) {
         return Err(format!(
             "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active tier '{}' != requested tier '{}'; {RESUME_ACTION_HINT}",
-            prev.shot_id, prev.prompt_id, prev.tier, tier
+            prev.shot_id, prev.prompt_id, prev.tier, incoming.tier
         ));
     }
-    if !prev.prompt.is_empty() && prev.prompt != prompt {
+    if !prev.prompt.is_empty() && prev.prompt != incoming.prompt {
         return Err(format!(
             "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active prompt differs from requested prompt; {RESUME_ACTION_HINT}",
             prev.shot_id, prev.prompt_id
         ));
     }
-    if !prev.mode_kind.is_empty() && prev.mode_kind != mode_kind {
+    if !prev.mode_kind.is_empty() && prev.mode_kind != incoming.mode_kind {
         return Err(format!(
             "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active mode '{}' != requested mode '{}'; {RESUME_ACTION_HINT}",
-            prev.shot_id, prev.prompt_id, prev.mode_kind, mode_kind
+            prev.shot_id, prev.prompt_id, prev.mode_kind, incoming.mode_kind
         ));
+    }
+    if prev.seed != incoming.seed {
+        return Err(format!(
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active seed {} != requested seed {}; {RESUME_ACTION_HINT}",
+            prev.shot_id, prev.prompt_id, prev.seed, incoming.seed
+        ));
+    }
+    if let (Some(ps), Some(is)) = (prev.steps, incoming.steps) {
+        if ps != is {
+            return Err(format!(
+                "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active steps {} != requested steps {}; {RESUME_ACTION_HINT}",
+                prev.shot_id, prev.prompt_id, ps, is
+            ));
+        }
+    }
+    if let (Some(pw), Some(iw)) = (prev.width, incoming.width) {
+        if pw != iw {
+            return Err(format!(
+                "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active width {} != requested width {}; {RESUME_ACTION_HINT}",
+                prev.shot_id, prev.prompt_id, pw, iw
+            ));
+        }
+    }
+    if let (Some(ph), Some(ih)) = (prev.height, incoming.height) {
+        if ph != ih {
+            return Err(format!(
+                "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active height {} != requested height {}; {RESUME_ACTION_HINT}",
+                prev.shot_id, prev.prompt_id, ph, ih
+            ));
+        }
+    }
+    if let (Some(pf), Some(inf)) = (prev.frames, incoming.frames) {
+        if pf != inf {
+            return Err(format!(
+                "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active frames {} != requested frames {}; {RESUME_ACTION_HINT}",
+                prev.shot_id, prev.prompt_id, pf, inf
+            ));
+        }
+    }
+    if !prev.role_inputs.is_empty() {
+        let prev_pairs: Vec<(&str, &str)> = prev
+            .role_inputs
+            .iter()
+            .map(|r| (r.role.as_str(), r.sha256.as_str()))
+            .collect();
+        let inc_pairs: Vec<(&str, &str)> = incoming
+            .role_inputs
+            .iter()
+            .map(|r| (r.role.as_str(), r.sha256.as_str()))
+            .collect();
+        if prev_pairs != inc_pairs {
+            return Err(format!(
+                "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active role-bound inputs differ from requested inputs; {RESUME_ACTION_HINT}",
+                prev.shot_id, prev.prompt_id
+            ));
+        }
+    } else if !prev.inputs.is_empty() || !incoming.input_sha256s.is_empty() {
+        // Legacy live_gpu_active.json without role_inputs: compare input sha256 list
+        let prev_shas: Vec<&str> = prev.inputs.iter().map(|f| f.sha256.as_str()).collect();
+        let inc_shas: Vec<&str> = incoming.input_sha256s.iter().map(String::as_str).collect();
+        if prev_shas != inc_shas {
+            return Err(format!(
+                "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active input sha256 list differs from requested inputs; {RESUME_ACTION_HINT}",
+                prev.shot_id, prev.prompt_id
+            ));
+        }
     }
     Ok(())
 }

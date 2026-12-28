@@ -26,7 +26,7 @@ use vcue_job::{
 };
 use vcue_model::{
     load_json, load_max_batch_jobs_from_policy, sha256_bytes, sha256_file, ComputeClusterConfig,
-    FileRef, QualityTier, Recipe, Take, TakeOrigin,
+    FileRef, QualityTier, Recipe, RoleBoundInput, Take, TakeOrigin,
 };
 
 pub(crate) struct PreparedBatchJob {
@@ -36,6 +36,7 @@ pub(crate) struct PreparedBatchJob {
     pub prompt: String,
     pub seed: u64,
     pub inputs: Vec<FileRef>,
+    pub role_inputs: Vec<RoleBoundInput>,
 }
 
 /// Loads one or more `jobs/*.json` files into a flat list of [`RenderBatchJob`]s.
@@ -148,11 +149,19 @@ pub(crate) fn validate_and_prepare_job(
         };
 
     let mut inputs: Vec<FileRef> = Vec::new();
+    let mut role_inputs: Vec<RoleBoundInput> = Vec::new();
     let mut seen_inputs: BTreeSet<(String, String)> = BTreeSet::new();
     let mut push_inp = |fref: FileRef| {
         if seen_inputs.insert((fref.path.clone(), fref.sha256.clone())) {
             inputs.push(fref);
         }
+    };
+    let mut push_role = |role: String, fref: &FileRef| {
+        role_inputs.push(RoleBoundInput {
+            role,
+            path: fref.path.clone(),
+            sha256: fref.sha256.clone(),
+        });
     };
 
     let (expected_media, workflow) = if job.make.eq_ignore_ascii_case("still") {
@@ -173,8 +182,9 @@ pub(crate) fn validate_and_prepare_job(
             validated.push((abs, fref, ext, mime));
         }
         let mut remote_imgs = Vec::with_capacity(validated.len());
-        for (abs, fref, ext, mime) in &validated {
+        for (idx, (abs, fref, ext, mime)) in validated.iter().enumerate() {
             remote_imgs.push(upload_or_name(abs, fref, ext, mime)?);
+            push_role(format!("image:{}", idx + 1), fref);
             push_inp(fref.clone());
         }
         let width = args
@@ -288,6 +298,7 @@ pub(crate) fn validate_and_prepare_job(
 
         let first_remote = match first_val.as_ref() {
             Some((abs, fref, ext, mime)) => {
+                push_role("first".to_string(), fref);
                 push_inp(fref.clone());
                 Some(upload_or_name(abs, fref, ext, mime)?)
             }
@@ -295,6 +306,7 @@ pub(crate) fn validate_and_prepare_job(
         };
         let last_remote = match last_val.as_ref() {
             Some((abs, fref, ext, mime)) => {
+                push_role("last".to_string(), fref);
                 push_inp(fref.clone());
                 Some(upload_or_name(abs, fref, ext, mime)?)
             }
@@ -302,18 +314,21 @@ pub(crate) fn validate_and_prepare_job(
         };
         let guide_remote = match guide_val.as_ref() {
             Some((abs, fref)) => {
+                push_role("guide_video".to_string(), fref);
                 push_inp(fref.clone());
                 Some(upload_or_name(abs, fref, "mp4", "video/mp4")?)
             }
             None => None,
         };
         let mut ref_remotes = Vec::with_capacity(refs_val.len());
-        for (abs, fref, ext, mime) in &refs_val {
+        for (idx, (abs, fref, ext, mime)) in refs_val.iter().enumerate() {
+            push_role(format!("ref:{idx}"), fref);
             push_inp(fref.clone());
             ref_remotes.push(upload_or_name(abs, fref, ext, mime)?);
         }
         let voice_remote = match voice_val.as_ref() {
             Some((abs, fref)) => {
+                push_role("voice".to_string(), fref);
                 push_inp(fref.clone());
                 Some(upload_or_name(abs, fref, "wav", "audio/wav")?)
             }
@@ -347,6 +362,7 @@ pub(crate) fn validate_and_prepare_job(
         prompt,
         seed,
         inputs,
+        role_inputs,
     })
 }
 

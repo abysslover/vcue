@@ -435,6 +435,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
         prompt: "test".to_string(),
         seed: 1,
         inputs: vec![],
+        role_inputs: vec![],
     });
 
     // s3 uses _mock_ in ID -> MockOnly!
@@ -467,6 +468,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
         prompt: "p".to_string(),
         seed: 1,
         inputs: vec![],
+        role_inputs: vec![],
     });
     assert!(wf_mock.is_mock_or_synthetic());
 
@@ -512,6 +514,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
                 prompt: "fix seam".to_string(),
                 seed: 7,
                 inputs: vec![],
+                role_inputs: vec![],
             }),
             quality_tier: Some(QualityTier::Highlight),
             first_frame_sha256: None,

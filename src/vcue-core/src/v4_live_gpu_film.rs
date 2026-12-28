@@ -29,7 +29,7 @@ use vcue_job::{
 };
 use vcue_model::{
     load_json, sha256_bytes, sha256_file, ComputeClusterConfig, FileRef, ProjectV4, QualityTier,
-    Shot,
+    RoleBoundInput, Shot,
 };
 
 /// Explicit file inputs for `LiveGpuRenderMode::FilmGraph` (`comfy.py::film()`).
@@ -61,7 +61,114 @@ pub struct LiveGpuDryRunReport {
     pub allow_live_gpu: bool,
     pub workflow_sha: String,
     pub inputs: Vec<FileRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_inputs: Vec<RoleBoundInput>,
     pub workflow: Value,
+}
+
+/// Incoming request fingerprint computed locally (without uploading) before checking
+/// `work/live_gpu_active.json` so resume validates seed, steps, dimensions, frames, and
+/// role-bound input sha256s accurately.
+pub(crate) struct IncomingResumeFingerprint {
+    pub seed: u64,
+    pub steps: u32,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub input_sha256s: Vec<String>,
+    pub role_inputs: Vec<RoleBoundInput>,
+}
+
+pub(crate) fn compute_incoming_resume_fingerprint(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot: &Shot,
+    profile: &ModelProfile,
+    req: &SingleLiveGpuJobRequest,
+    prompt_file_ref: Option<&FileRef>,
+    guidance_abs: Option<&Path>,
+) -> Result<IncomingResumeFingerprint, String> {
+    let seed = req
+        .seed
+        .unwrap_or_else(|| deterministic_seed(&shot.id, req.tier, 1));
+    let steps = req.steps_override.unwrap_or(profile.steps);
+    let mut inputs = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut role_inputs = Vec::new();
+    let mut push_entry = |role: Option<String>, fref: &FileRef| {
+        if let Some(r) = role {
+            role_inputs.push(RoleBoundInput {
+                role: r,
+                path: fref.path.clone(),
+                sha256: fref.sha256.clone(),
+            });
+        }
+        if seen.insert((fref.path.clone(), fref.sha256.clone())) {
+            inputs.push(fref.sha256.clone());
+        }
+    };
+
+    match &req.mode {
+        LiveGpuRenderMode::FilmGraph(film) => {
+            if let Some(pf) = prompt_file_ref {
+                push_entry(None, pf);
+            }
+            if let Some(ref p) = film.first_frame {
+                let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
+                let (fref, _, _) = validate_and_hash_image_file(workspace_dir, &abs, "--first")?;
+                push_entry(Some("first".to_string()), &fref);
+            }
+            if let Some(ref p) = film.last_frame {
+                let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
+                let (fref, _, _) = validate_and_hash_image_file(workspace_dir, &abs, "--last")?;
+                push_entry(Some("last".to_string()), &fref);
+            }
+            for (idx, p) in film.ref_images.iter().enumerate() {
+                let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
+                let (fref, _, _) =
+                    validate_and_hash_image_file(workspace_dir, &abs, &format!("--ref[{idx}]"))?;
+                push_entry(Some(format!("ref:{idx}")), &fref);
+            }
+            if let Some(ref p) = film.guide_video {
+                let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
+                let fref = validate_and_hash_mp4_file(workspace_dir, &abs, "--guide-video")?;
+                push_entry(Some("guide_video".to_string()), &fref);
+            }
+            if let Some(ref p) = film.voice_audio {
+                let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
+                let fref = validate_and_hash_wav_file(workspace_dir, &abs, "--voice")?;
+                push_entry(Some("voice".to_string()), &fref);
+            }
+            for fref in collect_shot_recipe_inputs(project, &shot.id) {
+                push_entry(None, &fref);
+            }
+        }
+        _ => {
+            for fref in collect_shot_recipe_inputs(project, &shot.id) {
+                push_entry(None, &fref);
+            }
+            if let Some(pf) = prompt_file_ref {
+                push_entry(None, pf);
+            }
+            if let Some(g_abs) = guidance_abs {
+                if let Ok((g_ref, _)) =
+                    crate::v4_live_gpu_workflow::validate_and_hash_guidance(workspace_dir, g_abs)
+                {
+                    push_entry(Some("guidance".to_string()), &g_ref);
+                }
+            }
+        }
+    }
+
+    Ok(IncomingResumeFingerprint {
+        seed,
+        steps,
+        width: profile.width,
+        height: profile.height,
+        frames: shot.duration_frames,
+        input_sha256s: inputs,
+        role_inputs,
+    })
 }
 
 fn stored_rel_or_abs(workspace_dir: &Path, abs_path: &Path) -> String {
@@ -276,12 +383,11 @@ pub(crate) fn prepare_film_workflow(
     film: &LiveGpuFilmInputs,
     upload: Option<(&str, &str, LiveGpuTimeouts, &AtomicBool)>,
 ) -> Result<PreparedLiveWorkflow, String> {
-    if let Some(s) = steps_override {
-        if s != 4 && s != 8 {
-            return Err(format!(
-                "film graph refused: invalid --steps {s} (expected 4 or 8)"
-            ));
-        }
+    let effective_steps = steps_override.unwrap_or(profile.steps);
+    if effective_steps != 4 && effective_steps != 8 {
+        return Err(format!(
+            "film graph refused: steps must be 4 or 8 (got {effective_steps}; pass --steps 4 or --steps 8)"
+        ));
     }
     if prompt.trim().is_empty() {
         return Err("film graph refused: prompt must not be empty".to_string());
@@ -416,9 +522,8 @@ pub(crate) fn prepare_film_workflow(
         None => None,
     };
 
-    // 3. Build exact MiniMax H3 graph from ModelProfile dims/steps (with optional --steps 4|8 override)
+    // 3. Build exact MiniMax H3 graph from ModelProfile dims + validated 4|8 steps
     let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
-    let effective_steps = steps_override.unwrap_or(profile.steps);
     let filename_prefix = format!("vcue_{}_{}", slugify_id(&shot.id), tier.as_str());
     let spec = FilmGraphSpec {
         prompt: prompt.clone(),
@@ -441,30 +546,43 @@ pub(crate) fn prepare_film_workflow(
     validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
     let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
 
-    // 4. Record every input (path + sha256) in recipe.inputs (deduplicated preserving order)
+    // 4. Record every input (path + sha256) in recipe.inputs AND role-bound recipe.role_inputs
     let mut inputs = Vec::new();
+    let mut role_inputs = Vec::new();
     let mut seen_inputs: BTreeSet<(String, String)> = BTreeSet::new();
     let mut push_input = |fref: FileRef| {
         if seen_inputs.insert((fref.path.clone(), fref.sha256.clone())) {
             inputs.push(fref);
         }
     };
+    let mut push_role = |role: String, fref: &FileRef| {
+        role_inputs.push(RoleBoundInput {
+            role,
+            path: fref.path.clone(),
+            sha256: fref.sha256.clone(),
+        });
+    };
     if let Some(pf) = prompt_file_ref {
         push_input(pf);
     }
     if let Some(ref it) = first_item {
+        push_role("first".to_string(), &it.file_ref);
         push_input(it.file_ref.clone());
     }
     if let Some(ref it) = last_item {
+        push_role("last".to_string(), &it.file_ref);
         push_input(it.file_ref.clone());
     }
-    for it in &ref_items {
+    for (idx, it) in ref_items.iter().enumerate() {
+        push_role(format!("ref:{idx}"), &it.file_ref);
         push_input(it.file_ref.clone());
     }
     if let Some(ref it) = guide_item {
+        push_role("guide_video".to_string(), &it.file_ref);
         push_input(it.file_ref.clone());
     }
     if let Some(ref it) = voice_item {
+        push_role("voice".to_string(), &it.file_ref);
         push_input(it.file_ref.clone());
     }
     for fref in collect_shot_recipe_inputs(project, &shot.id) {
@@ -481,6 +599,7 @@ pub(crate) fn prepare_film_workflow(
         prompt,
         seed,
         inputs,
+        role_inputs,
         guidance_used,
         uploaded_files,
     })
@@ -630,6 +749,7 @@ pub fn dry_run_single_live_gpu_job(
         allow_live_gpu: catalog.allow_live_gpu,
         workflow_sha: prepared.payload_sha256,
         inputs: prepared.inputs,
+        role_inputs: prepared.role_inputs,
         workflow: prepared.workflow,
     })
 }

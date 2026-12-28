@@ -114,10 +114,11 @@ pub fn validate_film_graph_spec(spec: &FilmGraphSpec) -> JobResult<()> {
             spec.frames
         )));
     }
-    if spec.steps == 0 {
-        return Err(JobError::Task(
-            "film graph refused: steps must be > 0".to_string(),
-        ));
+    if spec.steps != 4 && spec.steps != 8 {
+        return Err(JobError::Task(format!(
+            "film graph refused: steps must be 4 or 8 (got {})",
+            spec.steps
+        )));
     }
     if spec.ref_images.len() > MAX_FILM_REF_IMAGES {
         return Err(JobError::Task(format!(

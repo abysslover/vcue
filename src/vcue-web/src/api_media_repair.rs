@@ -298,6 +298,7 @@ fn synthesize_shot_take_inner(
             prompt: shot.direction.clone(),
             seed,
             inputs,
+            role_inputs: Vec::new(),
         }),
         first_frame_sha256: shot.current_first_frame_sha256(),
     };

@@ -32,6 +32,7 @@ pub(crate) struct PreparedLiveWorkflow {
     pub prompt: String,
     pub seed: u64,
     pub inputs: Vec<FileRef>,
+    pub role_inputs: Vec<vcue_model::RoleBoundInput>,
     pub guidance_used: Option<FileRef>,
     pub uploaded_files: Vec<String>,
 }
@@ -433,6 +434,14 @@ pub(crate) fn prepare_and_upload_live_workflow(
     let canon_payload = canonical_json(&workflow);
     validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
     let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
+    let mut role_inputs = Vec::new();
+    if let Some(ref g) = guidance_uploaded {
+        role_inputs.push(vcue_model::RoleBoundInput {
+            role: "guidance".to_string(),
+            path: g.path.clone(),
+            sha256: g.sha256.clone(),
+        });
+    }
     let guidance_used =
         if guidance_uploaded.is_some() && is_load_image_wired_in_workflow(&workflow) {
             guidance_uploaded
@@ -446,6 +455,7 @@ pub(crate) fn prepare_and_upload_live_workflow(
         prompt,
         seed,
         inputs,
+        role_inputs,
         guidance_used,
         uploaded_files,
     })
@@ -715,6 +725,14 @@ pub(crate) fn prepare_non_film_dry_run_workflow(
     let canon_payload = canonical_json(&workflow);
     validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
     let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
+    let mut role_inputs = Vec::new();
+    if let Some(ref g) = guidance_ref {
+        role_inputs.push(vcue_model::RoleBoundInput {
+            role: "guidance".to_string(),
+            path: g.path.clone(),
+            sha256: g.sha256.clone(),
+        });
+    }
     let guidance_used = if guidance_ref.is_some() && is_load_image_wired_in_workflow(&workflow) {
         guidance_ref
     } else {
@@ -726,6 +744,7 @@ pub(crate) fn prepare_non_film_dry_run_workflow(
         prompt: prompt.to_string(),
         seed,
         inputs,
+        role_inputs,
         guidance_used,
         uploaded_files: Vec::new(),
     })
