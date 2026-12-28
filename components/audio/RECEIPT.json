@@ -1,19 +1,19 @@
 {
   "component": "vcue-audio",
-  "content_hash": "63311383a2614b9c8d2c6066d871f7fa5194dd6e0a57d22a7f2838a2dc22c568",
+  "content_hash": "2a195091b0960175e9fc5a9af51174feb539243649b8efdbc4ab4fc57969603f",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 18.1,
-    "wall_s": 3.48
+    "peak_mib": 38.5,
+    "wall_s": 4.22
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "75010506404ae9267ea3d0bd2f14f61f7ec217ec76e57eb6222a205842ad211b"
+        "surface_hash": "d46c53d8f07d66ae5d1f92e9a74d89afc99b489dbf6511f705b0e840466b4133"
       }
     ],
     "files": [
@@ -27,11 +27,11 @@
       ],
       [
         "src/ducking.rs",
-        "476dc043490f9666ff27455f7d56ccf64ff475f45a0df16845ff50517ef4e6dd"
+        "29c6d78bc23dd45c56fe974563621f26e43a0b25d0b3fd08a26f314ee8567fb3"
       ],
       [
         "src/lib.rs",
-        "837c95d4ad160d054ac8f22f8cac3acf4dc76b7625d04dbe923752710ecb2b21"
+        "e1e2ea33aab58daa7918809af71ef4e2836e8320cfb36ffbec215018e791b1d1"
       ],
       [
         "src/lip_gate.rs",
@@ -55,7 +55,7 @@
       ],
       [
         "src/sync.rs",
-        "5adcbf4f2dca7306d8275176091e80028ad6173ebf5193071fc09293ba839f94"
+        "5840a9af931d634a3d24f6b279b8fe85256bf1329e1465f5e849c2da7a1ee438"
       ],
       [
         "src/wav.rs",
@@ -66,12 +66,16 @@
         "091199ceaf6888ff8406d25ea790a66a2e7cff42292af8a45d6d344e849d7e99"
       ],
       [
+        "tests/bgm_deterministic_mix.rs",
+        "60738a7c331329402ad096ac6b4736763109f767b459a3eb07c75775bff953da"
+      ],
+      [
         "tests/contract.rs",
-        "27d0511f177d7443640742854cbf7c7b44505e3159f258f7aae53def28414477"
+        "51a849482c40aa12538ee494271a27eac6aa96fbda986e09d03cc8efafb6c97c"
       ],
       [
         "tests/playback_and_prefilter.rs",
-        "bb0f66d25cbb81c98d6fba858d60387a763a3780c835b2d60a91436c870cfba7"
+        "3ee099fc442fe0ddb40104865bc06687882c97c4fdb86c4d8b75b9fe6ceecfeb"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -81,10 +85,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 16
+    "passed": 18
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "0ee782ac2dbed1b7cd55ba383cf84ad01e17fa78c88926c5ac1f3b4a722264e1",
+  "surface_hash": "4b4f58dc3a82318bea2cc4a86c103144b21163421cdd78dd14164fd2032063a4",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }

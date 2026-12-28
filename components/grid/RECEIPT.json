@@ -1,19 +1,19 @@
 {
   "component": "vcue-grid",
-  "content_hash": "14ed98e6bc577f2b254cf5beecae4b4a1642e3927f1ad87b718eb34e531b1251",
+  "content_hash": "3f3972a255831d460cd73aecb503a749ec6f2bd62490ffddcecc0c6c36b91ca9",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
     "peak_mib": 0.0,
-    "wall_s": 0.11
+    "wall_s": 0.06
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "75010506404ae9267ea3d0bd2f14f61f7ec217ec76e57eb6222a205842ad211b"
+        "surface_hash": "d46c53d8f07d66ae5d1f92e9a74d89afc99b489dbf6511f705b0e840466b4133"
       }
     ],
     "files": [
@@ -44,7 +44,7 @@
     "passed": 3
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "11a98f3e7e2f43c36134acdea668e711096952ccd722054c403954c3eab8e3ae",
+  "surface_hash": "535d77b4776bad7209aaafe5a76109e84a8e019181ddf70469c8248d4bd2af29",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
