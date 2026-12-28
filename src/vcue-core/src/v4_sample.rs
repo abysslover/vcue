@@ -554,6 +554,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 selected_take_id: Some(take_shot1.id.clone()),
                 approved_take_id: Some(take_shot1.id.clone()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: SAMPLE_SHOT2_ID.to_string(),
@@ -565,11 +566,13 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 selected_take_id: Some(take_shot2.id.clone()),
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
+                blocking: None,
             },
         ],
         takes: vec![take_shot1, take_shot2],
         repairs: Vec::new(),
         sheets: vec![sheet_shem, sheet_japheth],
+        sets: Vec::new(),
     };
 
     project

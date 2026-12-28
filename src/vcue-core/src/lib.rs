@@ -5,6 +5,9 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+mod v4_blocking_blender;
+pub mod v4_blocking_ops;
+mod v4_blocking_starter;
 mod v4_cli;
 mod v4_cli_pipeline;
 mod v4_crud;
@@ -26,6 +29,14 @@ pub mod v4_workflow;
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use v4_blocking_ops::{
+    add_2d_keyframe, build_blender_scene_spec, default_shot_blocking_for_shot, delete_spatial_set,
+    discover_blender, evaluate_all_shots_blocking, evaluate_shot_blocking, import_2d_clip,
+    open_shot_in_blender_gui, parse_guidance_mode, pose_presets_catalog,
+    reimport_blender_passes_for_shot, remove_2d_keyframe, render_2d_animatic,
+    render_blender_passes_for_shot, set_shot_guidance_mode, update_shot_blocking,
+    upsert_spatial_set, BlenderDiscoveryInfo, PosePresetInfo,
+};
 pub use v4_import::{import_director_to_v4, ImportV4Report};
 pub use v4_pipeline::{
     prepare_live_gpu_ticket_guarded, promote_shot_tier, run_production_phase, run_stage,

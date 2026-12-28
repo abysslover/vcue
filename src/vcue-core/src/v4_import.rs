@@ -526,6 +526,7 @@ pub fn import_director_to_v4(
             selected_take_id: None,
             approved_take_id: None,
             quality_tier,
+            blocking: None,
         });
     }
 
@@ -549,6 +550,7 @@ pub fn import_director_to_v4(
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets,
+        sets: Vec::new(),
     };
 
     project

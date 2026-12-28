@@ -17,8 +17,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vcue_core::{
-    load_v4_workspace_recovering_history, save_v4_workspace_pair, validate_chapter_line_timings,
-    LineTimingViolation,
+    discover_blender, evaluate_all_shots_blocking, load_v4_workspace_recovering_history,
+    pose_presets_catalog, save_v4_workspace_pair, validate_chapter_line_timings,
+    BlenderDiscoveryInfo, LineTimingViolation,
 };
 use vcue_gui_primitives::i18n::{I18n, DEFAULT_LANG};
 use vcue_gui_primitives::prefs::{UserPrefs, MAX_RECENT_PLANS, MAX_RECENT_PROJECTS};
@@ -103,6 +104,7 @@ pub struct WebStudioState {
     pub line_audio_previews: BTreeMap<String, LineAudioMeta>,
     pub export_summary: Option<WebExportSummary>,
     pub last_anchors: Option<AnchorExtractionSnapshot>,
+    pub blender_info: BlenderDiscoveryInfo,
     pub status_message: String,
     pub limits: Limits,
 }
@@ -111,6 +113,7 @@ impl WebStudioState {
     pub fn load_workspace(workspace_dir: &Path, lang_override: Option<&str>) -> Self {
         let dir = workspace_dir.to_path_buf();
         let (i18n, prefs) = init_i18n_and_prefs(&dir, lang_override);
+        let blender_info = discover_blender(prefs.blender_bin.as_deref(), Some(&dir));
         let mut state = Self {
             workspace_dir: dir.clone(),
             missing_project: true,
@@ -131,6 +134,7 @@ impl WebStudioState {
             line_audio_previews: BTreeMap::new(),
             export_summary: None,
             last_anchors: None,
+            blender_info,
             status_message: String::new(),
             limits: Limits::default(),
         };
@@ -184,6 +188,7 @@ impl WebStudioState {
             .unwrap_or_else(|_| empty_cluster());
         self.model_catalog = load_or_init_model_catalog(&dir);
         self.jobs = load_real_jobs(&dir);
+        self.refresh_blender_info();
         self.refresh_derived();
 
         if project_loaded {
@@ -255,6 +260,13 @@ impl WebStudioState {
                     .push(self.i18n.tf("status.missing_file", &[("path", missing)]));
             }
         }
+    }
+
+    pub fn refresh_blender_info(&mut self) {
+        self.blender_info = discover_blender(
+            self.prefs.blender_bin.as_deref(),
+            Some(&self.workspace_dir),
+        );
     }
 
     pub fn save_prefs_best_effort(&self) {
@@ -514,7 +526,11 @@ impl WebStudioState {
                 "last_plan_dir": self.prefs.last_plan_dir,
                 "last_media_dir": self.prefs.last_media_dir,
                 "last_project_dir": self.prefs.last_project_dir,
+                "blender_bin": self.prefs.blender_bin,
             },
+            "blender": self.blender_info,
+            "pose_presets": pose_presets_catalog(),
+            "blocking_evals": evaluate_all_shots_blocking(&self.project),
             "project": self.project,
             "computed_spans": computed_spans_json,
             "total_frames": self.project.total_frames(),

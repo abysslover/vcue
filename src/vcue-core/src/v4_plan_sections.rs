@@ -1,6 +1,7 @@
 //! Section-level extractors for structured Markdown chapter plans:
 //! characters table, visual prompts, ACT timeline table, headings, and dialogue blocks.
 
+use crate::v4_blocking_starter::build_starter_set_elements;
 use crate::v4_plan_import::{ParsedCharacter, ParsedLine, ParsedShot};
 use crate::v4_plan_text::{
     classify_h2_heading, clean_prompt_text, clean_spoken_text, detect_shot_tier, extract_tables,
@@ -9,6 +10,7 @@ use crate::v4_plan_text::{
     strip_trailing_timecode_paren, SectionKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use vcue_model::SpatialSet;
 
 pub(crate) const DEFAULT_SHOT_SECS: u32 = 15;
 
@@ -599,4 +601,125 @@ pub(crate) fn parse_dialogue_lines(
         });
         last_line_active = true;
     }
+}
+
+fn is_sets_heading_text(raw: &str) -> bool {
+    let low = strip_md_inline(raw).to_ascii_lowercase();
+    low.contains("spatial set")
+        || low.contains("sets")
+        || low == "set"
+        || low.contains("배경 세트")
+        || low.contains("세트 목록")
+        || low.contains("세트")
+}
+
+fn extract_set_id_token(raw_label: &str) -> Option<String> {
+    let clean = strip_md_inline(raw_label);
+    clean
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .find(|tok| {
+            let low = tok.to_ascii_lowercase();
+            low.starts_with("set_") && tok.len() > 4
+        })
+        .map(ToOwned::to_owned)
+}
+
+fn humanize_set_name(set_id: &str, raw_label: &str) -> String {
+    let clean = strip_md_inline(raw_label);
+    let extra = clean.replace(set_id, "");
+    let trimmed_extra = extra.trim_matches(|c: char| matches!(c, ' ' | '(' | ')' | '-' | ':'));
+    if !trimmed_extra.is_empty() {
+        return trimmed_extra.to_string();
+    }
+    let body = set_id
+        .strip_prefix("set_")
+        .or_else(|| set_id.strip_prefix("SET_"))
+        .unwrap_or(set_id);
+    let words: Vec<String> = body
+        .split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), ch.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        set_id.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+pub(crate) fn parse_sets_from_section(
+    heading: Option<&str>,
+    lines: &[&str],
+    seen_ids: &mut BTreeSet<String>,
+) -> Vec<SpatialSet> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    let mut in_explicit_sets = heading.is_some_and(is_sets_heading_text);
+
+    for raw in lines {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(h3) = trimmed.strip_prefix("### ") {
+            let low = strip_md_inline(h3).to_ascii_lowercase();
+            if is_sets_heading_text(h3) {
+                in_explicit_sets = true;
+            } else if low.contains("프롬프트") || low.contains("prompt") {
+                in_explicit_sets = false;
+            }
+            continue;
+        }
+        let Some(body) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        else {
+            continue;
+        };
+        let Some((raw_label, raw_val)) = split_label_and_value(body) else {
+            continue;
+        };
+        let explicit_token = extract_set_id_token(&raw_label);
+        let set_id = if let Some(tok) = explicit_token {
+            tok
+        } else if in_explicit_sets && parse_act_or_scene_number(&raw_label).is_none() {
+            let slug = slugify_ascii(&strip_md_inline(&raw_label));
+            if slug.is_empty() {
+                continue;
+            }
+            if slug.starts_with("set_") {
+                slug
+            } else {
+                format!("set_{slug}")
+            }
+        } else {
+            continue;
+        };
+
+        let dedup_key = set_id.to_ascii_lowercase();
+        if !seen_ids.insert(dedup_key) {
+            continue;
+        }
+        let name = humanize_set_name(&set_id, &raw_label);
+        let description = strip_md_inline(&raw_val);
+        let elements = build_starter_set_elements(&set_id, &name, &description);
+        out.push(SpatialSet {
+            id: set_id,
+            name,
+            description,
+            ground_y: 0.0,
+            elements,
+        });
+    }
+    out
 }

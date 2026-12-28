@@ -385,6 +385,7 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
             selected_take_id: Some("t1".to_string()),
             approved_take_id: Some("t1".to_string()),
             quality_tier: QualityTier::Standard,
+            blocking: None,
         }],
         takes: vec![Take {
             id: "t1".to_string(),
@@ -403,6 +404,7 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
         }],
         repairs: Vec::new(),
         sheets: Vec::new(),
+        sets: Vec::new(),
     };
 
     let out_mp4 = dir.join("exports/in_frame_white.mp4");

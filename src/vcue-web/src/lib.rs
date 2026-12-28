@@ -2,6 +2,7 @@
 //!
 //! Uses only `std::net::TcpListener` with zero heavy web framework dependencies.
 
+pub mod api_blocking;
 pub mod api_edit;
 mod api_edit_audio;
 pub mod api_media_repair;

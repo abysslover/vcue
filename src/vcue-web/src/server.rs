@@ -1,6 +1,7 @@
 //! Pure-Rust localhost HTTP server (`std::net::TcpListener`) with auto-port fallback,
 //! thread-per-connection dispatch, strict localhost CSRF guard, and graceful shutdown.
 
+use crate::api_blocking;
 use crate::api_edit;
 use crate::api_media_repair;
 use crate::api_project;
@@ -202,6 +203,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
 
     // Shot, character, line, audio/BGM editing routes
     if let Some(resp) = api_edit::try_route(method, req, state) {
+        return resp;
+    }
+
+    // 2D/3D spatial blocking, shared sets, 2D animatics, and Blender bridge routes
+    if let Some(resp) = api_blocking::try_route(method, req, state) {
         return resp;
     }
 

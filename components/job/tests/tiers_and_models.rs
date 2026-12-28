@@ -138,6 +138,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 selected_take_id: Some("t1_draft".to_string()),
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
+                blocking: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -152,6 +153,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 selected_take_id: None,
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -163,6 +165,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 selected_take_id: Some("t3_draft".to_string()),
                 approved_take_id: Some("t3_draft".to_string()),
                 quality_tier: QualityTier::Draft,
+                blocking: None,
             },
         ],
         takes: vec![
@@ -215,6 +218,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
             forbid: vec!["저고리".to_string(), "금속 단추".to_string()],
             locked: false,
         }],
+        sets: vec![],
     }
 }
 

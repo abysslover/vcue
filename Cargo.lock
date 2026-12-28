@@ -1827,6 +1827,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vcue-audio",
+ "vcue-block",
  "vcue-core",
  "vcue-gui-primitives",
  "vcue-job",

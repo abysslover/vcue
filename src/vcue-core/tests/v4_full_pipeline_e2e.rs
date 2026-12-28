@@ -90,6 +90,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_take_id: None,
                 approved_take_id: None,
                 quality_tier: QualityTier::Draft,
+                blocking: None,
             },
             Shot {
                 id: "sh_std".to_string(),
@@ -104,6 +105,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_take_id: None,
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "sh_hero".to_string(),
@@ -118,6 +120,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_take_id: None,
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
+                blocking: None,
             },
         ],
         takes: Vec::new(),
@@ -142,6 +145,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 locked: false,
             },
         ],
+        sets: Vec::new(),
     };
 
     let history = ProjectHistoryV4::new();

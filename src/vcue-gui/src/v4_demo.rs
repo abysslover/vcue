@@ -33,6 +33,7 @@ pub(crate) fn empty_project() -> ProjectV4 {
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets: Vec::new(),
+        sets: Vec::new(),
     }
 }
 
@@ -239,6 +240,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 sheet_ids: vec!["sheet_noah_elder".to_string()],
                 selected_take_id: Some("t1_base".to_string()),
                 approved_take_id: Some("t1_base".to_string()),
+                blocking: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -253,6 +255,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 sheet_ids: vec!["sheet_noah_elder".to_string()],
                 selected_take_id: Some("t2_base".to_string()),
                 approved_take_id: None,
+                blocking: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -264,6 +267,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 sheet_ids: vec!["sheet_shem_adult".to_string()],
                 selected_take_id: Some("t3_base".to_string()),
                 approved_take_id: Some("t3_base".to_string()),
+                blocking: None,
             },
             Shot {
                 id: "s4".to_string(),
@@ -281,6 +285,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 ],
                 selected_take_id: Some("t4_base".to_string()),
                 approved_take_id: Some("t4_base".to_string()),
+                blocking: None,
             },
         ],
         takes: vec![
@@ -446,6 +451,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 locked: false,
             },
         ],
+        sets: Vec::new(),
     }
 }
 

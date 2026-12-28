@@ -100,10 +100,12 @@ pub fn create_blank_v4_project(
             selected_take_id: None,
             approved_take_id: None,
             quality_tier: QualityTier::Standard,
+            blocking: None,
         }],
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets: Vec::new(),
+        sets: Vec::new(),
     };
     project
         .validate()
@@ -166,6 +168,7 @@ pub fn add_shot_to_project(
         selected_take_id: None,
         approved_take_id: None,
         quality_tier: tier,
+        blocking: None,
     });
     project.chapter.shot_ids.push(shot_id.clone());
     history.selected_shot_id = Some(shot_id);

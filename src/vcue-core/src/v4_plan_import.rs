@@ -4,9 +4,11 @@
 //! character tables, English visual prompts, ACT timeline tables, and bilingual dialogue
 //! sections) as well as simpler `## Scene` / `Speaker: text` Markdown scripts.
 
+use crate::v4_blocking_starter::build_starter_shot_blocking;
 use crate::v4_plan_sections::{
     parse_characters_from_section, parse_dialogue_lines, parse_prompts_from_lines,
-    parse_shots_from_headings, parse_shots_from_timeline_table, split_sections, DEFAULT_SHOT_SECS,
+    parse_sets_from_section, parse_shots_from_headings, parse_shots_from_timeline_table,
+    split_sections, DEFAULT_SHOT_SECS,
 };
 use crate::v4_plan_text::{sanitize_plan_text, slugify_ascii, strip_md_inline, SectionKind};
 use crate::v4_workflow::save_v4_workspace_pair;
@@ -18,7 +20,7 @@ use vcue_grid::DEFAULT_FPS;
 use vcue_job::{ModelCatalog, MODELS_V1_FILENAME};
 use vcue_model::{
     Chapter, FourViews, Line, ProjectHistoryV4, ProjectV4, QualityTier, Sheet, Shot, ShotLineRef,
-    PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
+    SpatialSet, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
 };
 
 const DEFAULT_WIDTH: u32 = 1280;
@@ -54,13 +56,15 @@ pub struct ParsedLine {
     pub voice_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParsedChapterPlan {
     pub title: String,
     pub fps: u32,
     pub shots: Vec<ParsedShot>,
     pub characters: Vec<ParsedCharacter>,
     pub lines: Vec<ParsedLine>,
+    #[serde(default)]
+    pub sets: Vec<SpatialSet>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,11 +114,20 @@ pub fn parse_markdown_chapter_plan(md_text: &str, fps: u32) -> Result<ParsedChap
         }
     }
 
-    // 2. Collect visual characters from Characters sections.
+    // 2. Collect visual characters from Characters sections and spatial sets from Section 3 / Sets.
     let mut characters = Vec::new();
+    let mut sets = Vec::new();
+    let mut seen_set_ids = BTreeSet::new();
     for sec in &sections {
         if sec.kind == SectionKind::Characters {
             characters.extend(parse_characters_from_section(&sec.lines));
+        }
+        if sec.kind != SectionKind::Ignored {
+            sets.extend(parse_sets_from_section(
+                sec.heading.as_deref(),
+                &sec.lines,
+                &mut seen_set_ids,
+            ));
         }
     }
 
@@ -196,6 +209,7 @@ pub fn parse_markdown_chapter_plan(md_text: &str, fps: u32) -> Result<ParsedChap
         shots,
         characters,
         lines,
+        sets,
     })
 }
 
@@ -230,7 +244,7 @@ fn build_project_entities(
     used_shot_ids: &mut BTreeSet<String>,
     used_line_ids: &mut BTreeSet<String>,
     used_sheet_ids: &mut BTreeSet<String>,
-) -> (Vec<Shot>, Vec<Line>, Vec<Sheet>) {
+) -> (Vec<Shot>, Vec<Line>, Vec<Sheet>, Vec<SpatialSet>) {
     let mut sheets = Vec::with_capacity(plan.characters.len());
     let mut char_matchers: Vec<(String, Vec<String>)> = Vec::with_capacity(plan.characters.len());
 
@@ -269,6 +283,7 @@ fn build_project_entities(
             selected_take_id: None,
             approved_take_id: None,
             quality_tier: ps.quality_tier,
+            blocking: None,
         });
     }
 
@@ -329,6 +344,7 @@ fn build_project_entities(
         .iter()
         .map(|l| (l.id.as_str(), l.speaker.as_str()))
         .collect();
+    let sets = plan.sets.clone();
     for shot in &mut shots {
         let mut corpus = format!("{} {}", shot.title, shot.direction).to_ascii_lowercase();
         for lr in &shot.lines {
@@ -344,9 +360,17 @@ fn build_project_entities(
                 shot.sheet_ids.push(sheet_id.clone());
             }
         }
+        if !sets.is_empty() || !shot.sheet_ids.is_empty() {
+            shot.blocking = Some(build_starter_shot_blocking(
+                shot,
+                &sheets,
+                &line_speakers,
+                &sets,
+            ));
+        }
     }
 
-    (shots, lines, sheets)
+    (shots, lines, sheets, sets)
 }
 
 /// Import a Markdown chapter plan into an existing `ProjectV4` with full undo support.
@@ -379,7 +403,7 @@ pub fn import_markdown_plan_into_project(
         project.sheets.iter().map(|s| s.id.clone()).collect()
     };
 
-    let (new_shots, new_lines, new_sheets) = build_project_entities(
+    let (new_shots, new_lines, new_sheets, new_sets) = build_project_entities(
         &plan,
         &mut used_shot_ids,
         &mut used_line_ids,
@@ -403,6 +427,7 @@ pub fn import_markdown_plan_into_project(
         candidate.shots = new_shots;
         candidate.lines = new_lines;
         candidate.sheets = new_sheets;
+        candidate.sets = new_sets;
     } else {
         for s in &new_shots {
             candidate.chapter.shot_ids.push(s.id.clone());
@@ -410,6 +435,11 @@ pub fn import_markdown_plan_into_project(
         candidate.shots.extend(new_shots);
         candidate.lines.extend(new_lines);
         candidate.sheets.extend(new_sheets);
+        for set in new_sets {
+            if candidate.set(&set.id).is_none() {
+                candidate.sets.push(set);
+            }
+        }
     }
 
     candidate
@@ -471,7 +501,7 @@ pub fn create_project_from_markdown_plan(
     let mut used_shots = BTreeSet::new();
     let mut used_lines = BTreeSet::new();
     let mut used_sheets = BTreeSet::new();
-    let (shots, lines, sheets) =
+    let (shots, lines, sheets, sets) =
         build_project_entities(&plan, &mut used_shots, &mut used_lines, &mut used_sheets);
 
     let stem_slug = plan_path
@@ -504,6 +534,7 @@ pub fn create_project_from_markdown_plan(
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets,
+        sets,
     };
     project
         .validate()

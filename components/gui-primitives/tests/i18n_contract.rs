@@ -283,6 +283,7 @@ fn user_prefs_path_memory_roundtrip_and_legacy_backwards_compatibility() {
     assert_eq!(legacy.last_media_dir, None);
     assert_eq!(legacy.last_project_dir, None);
     assert!(legacy.recent_plans.is_empty());
+    assert_eq!(legacy.blender_bin, None);
 
     // 2. Full path memory round-trip, deduplication, and 8-entry cap
     let mut prefs = UserPrefs::default();
@@ -315,6 +316,7 @@ fn user_prefs_path_memory_roundtrip_and_legacy_backwards_compatibility() {
 
     prefs.record_media_dir(Path::new("/mnt/cloud_mount/media/voices \"v2\""));
     prefs.record_project_dir(Path::new("/mnt/cloud_mount/projects"));
+    prefs.set_blender_bin(Some("/opt/blender/4.2/blender"));
     assert_eq!(
         prefs.last_media_dir.as_deref(),
         Some("/mnt/cloud_mount/media/voices \"v2\"")
@@ -323,6 +325,10 @@ fn user_prefs_path_memory_roundtrip_and_legacy_backwards_compatibility() {
         prefs.last_project_dir.as_deref(),
         Some("/mnt/cloud_mount/projects")
     );
+    assert_eq!(
+        prefs.blender_bin.as_deref(),
+        Some("/opt/blender/4.2/blender")
+    );
 
     prefs.save().expect("save full prefs.json");
     let reloaded = UserPrefs::load();
@@ -330,7 +336,7 @@ fn user_prefs_path_memory_roundtrip_and_legacy_backwards_compatibility() {
 
     // 3. Explicit null fields parse back cleanly as None
     let null_fields = UserPrefs::parse_json(
-        r#"{"lang":"en","theme":"dark","recent_projects":[],"last_plan_path":null,"last_plan_dir":null,"last_media_dir":null,"last_project_dir":null,"recent_plans":[]}"#,
+        r#"{"lang":"en","theme":"dark","recent_projects":[],"last_plan_path":null,"last_plan_dir":null,"last_media_dir":null,"last_project_dir":null,"recent_plans":[],"blender_bin":null}"#,
     )
     .expect("parse null optional fields");
     assert_eq!(null_fields, UserPrefs::default());

@@ -99,6 +99,7 @@ pub fn empty_project() -> ProjectV4 {
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets: Vec::new(),
+        sets: Vec::new(),
     }
 }
 
@@ -182,6 +183,7 @@ pub fn demo_project() -> ProjectV4 {
                 selected_take_id: None,
                 approved_take_id: None,
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "shot_02".to_string(),
@@ -196,6 +198,7 @@ pub fn demo_project() -> ProjectV4 {
                 selected_take_id: None,
                 approved_take_id: None,
                 quality_tier: QualityTier::Highlight,
+                blocking: None,
             },
         ],
         takes: Vec::new(),
@@ -209,6 +212,7 @@ pub fn demo_project() -> ProjectV4 {
             forbid: vec!["modern clothing".to_string()],
             locked: false,
         }],
+        sets: Vec::new(),
     }
 }
 

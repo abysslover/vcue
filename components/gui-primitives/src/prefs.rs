@@ -47,6 +47,7 @@ pub struct UserPrefs {
     pub last_media_dir: Option<String>,
     pub last_project_dir: Option<String>,
     pub recent_plans: Vec<String>,
+    pub blender_bin: Option<String>,
 }
 
 impl Default for UserPrefs {
@@ -60,6 +61,7 @@ impl Default for UserPrefs {
             last_media_dir: None,
             last_project_dir: None,
             recent_plans: Vec::new(),
+            blender_bin: None,
         }
     }
 }
@@ -160,6 +162,14 @@ impl UserPrefs {
         }
     }
 
+    /// Set or clear the user-configured Blender executable path verbatim.
+    pub fn set_blender_bin(&mut self, path: Option<&str>) {
+        self.blender_bin = path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+    }
+
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\n  \"lang\": ");
         push_json_string(&mut out, &self.lang);
@@ -173,6 +183,7 @@ impl UserPrefs {
         push_json_opt_field(&mut out, "last_project_dir", self.last_project_dir.as_deref());
         out.push_str(",\n  \"recent_plans\": ");
         push_json_string_array(&mut out, &self.recent_plans, MAX_RECENT_PLANS);
+        push_json_opt_field(&mut out, "blender_bin", self.blender_bin.as_deref());
         out.push_str("\n}\n");
         out
     }
@@ -229,6 +240,9 @@ impl UserPrefs {
                 }
                 "recent_plans" => {
                     prefs.recent_plans = parse_string_array(&mut cur, MAX_RECENT_PLANS)?;
+                }
+                "blender_bin" => {
+                    prefs.blender_bin = parse_optional_string(&mut cur)?;
                 }
                 _ => {
                     cur.skip_value()?;
