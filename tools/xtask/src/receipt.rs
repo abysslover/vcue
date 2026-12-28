@@ -377,7 +377,7 @@ pub fn run_and_measure(cmd: &mut Command) -> Result<(std::process::Output, f64, 
     Ok((output, wall_s, peak_mib))
 }
 
-fn parse_test_counts(stdout: &str) -> (u64, u64, u64) {
+pub fn parse_test_counts(stdout: &str) -> (u64, u64, u64) {
     let (mut passed, mut failed, mut ignored) = (0u64, 0u64, 0u64);
     for line in stdout.lines() {
         let trimmed = line.trim();

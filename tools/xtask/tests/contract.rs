@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use vcue_xtask::{budget, check, receipt, surface};
+use vcue_xtask::{budget, check, receipt, surface, test_runner};
 
 fn make_temp_ws(tag: &str) -> PathBuf {
     let base = std::env::var("TMPDIR")
@@ -146,4 +146,93 @@ fn contract_budget_measures_small_binary_under_100_mib() {
     assert!(rep.binary_bytes > 0);
     assert!(rep.peak_rss_mib <= 100.0);
     assert!(rep.passed);
+}
+
+#[test]
+fn contract_test_runner_parses_fast_stale_all_and_selects_fast_suites() {
+    let sv = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    // 1. CLI parsing: default (--all), --stale --record, --fast, and mutual-exclusion guards
+    let def = test_runner::parse_test_args(&sv(&[])).expect("default");
+    assert_eq!(def.mode, test_runner::TestMode::All);
+    assert!(!def.record);
+    assert!(def.target_name.is_none());
+
+    let stale = test_runner::parse_test_args(&sv(&["--stale", "--record", "vcue-job"]))
+        .expect("stale record");
+    assert_eq!(stale.mode, test_runner::TestMode::Stale);
+    assert!(stale.record);
+    assert_eq!(stale.target_name.as_deref(), Some("vcue-job"));
+
+    let fast = test_runner::parse_test_args(&sv(&["--fast"])).expect("fast");
+    assert_eq!(fast.mode, test_runner::TestMode::Fast);
+    assert!(!fast.record);
+    assert!(fast.target_name.is_none());
+
+    let fast_pkg = test_runner::parse_test_args(&sv(&["--fast", "vcue-model"])).expect("fast pkg");
+    assert_eq!(fast_pkg.mode, test_runner::TestMode::Fast);
+    assert_eq!(fast_pkg.target_name.as_deref(), Some("vcue-model"));
+
+    assert!(test_runner::parse_test_args(&sv(&["--fast", "--record"])).is_err());
+    assert!(test_runner::parse_test_args(&sv(&["--fast", "--stale"])).is_err());
+    assert!(test_runner::parse_test_args(&sv(&["--fast", "--all"])).is_err());
+    assert!(test_runner::parse_test_args(&sv(&["--unknown"])).is_err());
+
+    // 2. Fast suite selection excludes slow ffmpeg/Blender/GUI-audit suites & keeps pure-Rust tests
+    let ws = make_temp_ws("fast_select");
+    seed_two_component_workspace(&ws);
+    write_file(&ws.join("components/alpha/tests/contract.rs"), "");
+    write_file(&ws.join("components/alpha/tests/audit_r3.rs"), "");
+    write_file(&ws.join("components/alpha/tests/synth_media_e2e.rs"), "");
+    write_file(&ws.join("components/alpha/tests/blender_cli_e2e.rs"), "");
+    write_file(&ws.join("components/beta/tests/tiers_and_models.rs"), "");
+    write_file(&ws.join("components/beta/tests/web_api_e2e.rs"), "");
+    write_file(&ws.join("components/beta/tests/v4_full_pipeline_e2e.rs"), "");
+    write_file(&ws.join("components/beta/tests/common/mod.rs"), "");
+
+    let plans = test_runner::discover_fast_plan(&ws, None).expect("discover fast plan");
+    assert_eq!(plans.len(), 2);
+
+    let alpha = plans.iter().find(|p| p.name == "vcue-alpha").unwrap();
+    assert!(alpha.has_lib);
+    assert!(!alpha.has_bin);
+    assert_eq!(alpha.integration_tests, vec!["contract"]);
+    assert_eq!(
+        alpha.excluded_tests,
+        vec!["audit_r3", "blender_cli_e2e", "synth_media_e2e"]
+    );
+
+    let beta = plans.iter().find(|p| p.name == "vcue-beta").unwrap();
+    assert_eq!(beta.integration_tests, vec!["tiers_and_models"]);
+    assert_eq!(
+        beta.excluded_tests,
+        vec!["v4_full_pipeline_e2e", "web_api_e2e"]
+    );
+
+    let filtered = test_runner::discover_fast_plan(&ws, Some("vcue-beta")).expect("filtered");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].name, "vcue-beta");
+    assert!(test_runner::discover_fast_plan(&ws, Some("no-such-pkg")).is_err());
+
+    // Verify all required slow suites are excluded
+    for slow in [
+        "audit_r3",
+        "audit_r4",
+        "audit_r5",
+        "audit_r6",
+        "genesis9_ux_e2e",
+        "synth_media_e2e",
+        "proxy_and_span_e2e",
+        "animatic_2d_e2e",
+        "blender_cli_e2e",
+        "web_api_e2e",
+        "v4_full_pipeline_e2e",
+    ] {
+        assert!(
+            test_runner::is_fast_excluded_test(slow),
+            "expected '{slow}' to be excluded in --fast"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&ws);
 }

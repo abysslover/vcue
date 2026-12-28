@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use vcue_xtask::{budget, check, receipt};
+use vcue_xtask::{budget, check, receipt, test_runner};
 
 fn workspace_root() -> PathBuf {
     // When run via `cargo xtask`, CARGO_MANIFEST_DIR is `<root>/tools/xtask`
@@ -19,7 +19,7 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  cargo xtask check");
     eprintln!("  cargo xtask hash <component>");
-    eprintln!("  cargo xtask test [--stale|--all] [--record] [<component>]");
+    eprintln!("  cargo xtask test [--stale|--all|--fast] [--record] [<component>]");
     eprintln!("  cargo xtask budget [--bin <path>] [--max-mib <N>]");
 }
 
@@ -68,83 +68,36 @@ fn cmd_hash(root: &Path, args: &[String]) -> i32 {
 }
 
 fn cmd_test(root: &Path, args: &[String]) -> i32 {
-    let mut only_stale = false;
-    let mut record = false;
-    let mut target_name: Option<String> = None;
-
-    for arg in args {
-        match arg.as_str() {
-            "--stale" => only_stale = true,
-            "--all" => only_stale = false,
-            "--record" => record = true,
-            s if s.starts_with('-') => {
-                eprintln!("unknown flag: {s}");
-                return 2;
-            }
-            name => target_name = Some(name.to_string()),
-        }
-    }
-
-    let tc = receipt::rustc_toolchain();
-    let (all, hashes) = match receipt::hash_all_components(root, &tc) {
+    let parsed = match test_runner::parse_test_args(args) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("xtask test discovery error: {e}");
-            return 1;
+            eprintln!("xtask test argument error: {e}");
+            return 2;
         }
     };
 
-    let selected: Vec<_> = if let Some(ref name) = target_name {
-        all.into_iter().filter(|c| &c.name == name).collect()
-    } else {
-        all
-    };
-    if selected.is_empty() {
-        eprintln!("no matching component found");
-        return 1;
-    }
-
-    let mut tested = 0usize;
-    let mut skipped = 0usize;
-    let mut failures = 0usize;
-
-    for c in &selected {
-        let h = &hashes[&c.name];
-        if only_stale {
-            if receipt::check_receipt_stale(c, h).is_none() {
-                println!("SKIP {} (fresh receipt, surface={})", c.name, &h.surface_hash[..12]);
-                skipped += 1;
-                continue;
-            }
-        }
-        print!("TEST {} ... ", c.name);
-        match receipt::run_component_tests(root, c) {
-            Ok(run) => {
-                println!(
-                    "ok ({} passed, {:.2}s, {:.1} MiB)",
-                    run.passed, run.wall_s, run.peak_mib
-                );
-                tested += 1;
-                if record {
-                    if let Err(e) = receipt::write_receipt(c, h, &run) {
-                        eprintln!("  receipt write error: {e}");
-                        failures += 1;
-                    }
+    match parsed.mode {
+        test_runner::TestMode::Fast => {
+            match test_runner::run_fast_suite(root, parsed.target_name.as_deref()) {
+                Ok(sum) => {
+                    println!(
+                        "xtask test --fast summary: packages={}, passed={}, ignored={}, excluded_suites={}, elapsed={:.2}s",
+                        sum.packages, sum.passed, sum.ignored, sum.excluded_suites, sum.wall_s
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("xtask test --fast FAILED:\n{e}");
+                    1
                 }
             }
-            Err(e) => {
-                println!("FAILED");
-                eprintln!("  {e}");
-                failures += 1;
-            }
         }
-    }
-
-    println!("xtask test summary: tested={tested}, skipped={skipped}, failed={failures}");
-    if failures == 0 {
-        0
-    } else {
-        1
+        test_runner::TestMode::Stale => {
+            test_runner::run_component_suite(root, true, parsed.record, parsed.target_name.as_deref())
+        }
+        test_runner::TestMode::All => {
+            test_runner::run_component_suite(root, false, parsed.record, parsed.target_name.as_deref())
+        }
     }
 }
 
