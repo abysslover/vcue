@@ -300,7 +300,7 @@ pub fn compute_chapter_waveform_summary(
             continue;
         };
         for lref in &shot.lines {
-            let Some(line) = project.line(&lref.line_id) else {
+            let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) else {
                 continue;
             };
             let start_f = span
@@ -418,7 +418,7 @@ pub fn compute_chapter_waveform_summary(
                 continue;
             };
             for lref in &shot.lines {
-                let Some(line) = project.line(&lref.line_id) else {
+                let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) else {
                     continue;
                 };
                 let Some(ref audio) = line.audio else {

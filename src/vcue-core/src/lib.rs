@@ -30,6 +30,7 @@ mod v4_repair_detached;
 pub mod v4_review_timeline;
 pub mod v4_sample;
 pub mod v4_script;
+pub mod v4_subtitles;
 pub mod v4_waveform;
 pub mod v4_workflow;
 
@@ -82,6 +83,7 @@ pub use v4_review_timeline::{
 };
 pub use v4_sample::{create_gen09_sample_project, SampleProjectReport};
 pub use v4_script::effective_chapter_script;
+pub use v4_subtitles::{build_chapter_srt_string, export_v4_subtitles_srt};
 pub use v4_waveform::{
     compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, MAX_WAVEFORM_BUCKETS,
 };

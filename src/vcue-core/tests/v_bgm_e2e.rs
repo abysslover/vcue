@@ -140,6 +140,7 @@ fn build_four_shot_project(ws: &Path) -> (ProjectV4, ProjectHistoryV4) {
             voice_id: "v_narr".to_string(),
             audio: Some(FileRef::from_file(&ws.join(narr_rel), narr_rel).unwrap()),
             audio_text_sha256: Some(sha256_bytes(narr_text.as_bytes())),
+            subtitle_only: false,
         },
         Line {
             id: "l_god".to_string(),
@@ -149,6 +150,7 @@ fn build_four_shot_project(ws: &Path) -> (ProjectV4, ProjectHistoryV4) {
             voice_id: "v_god".to_string(),
             audio: Some(FileRef::from_file(&ws.join(god_rel), god_rel).unwrap()),
             audio_text_sha256: Some(sha256_bytes(god_text.as_bytes())),
+            subtitle_only: false,
         },
     ];
 

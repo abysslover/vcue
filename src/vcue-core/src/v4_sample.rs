@@ -547,6 +547,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
             audio_text_sha256: Some(sha256_bytes(
                 "내가 내 무지개를 구름 속에 두었나니".as_bytes(),
             )),
+            subtitle_only: false,
         }],
         shots: vec![
             Shot {

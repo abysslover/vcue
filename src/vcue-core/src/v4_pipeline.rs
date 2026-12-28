@@ -190,7 +190,7 @@ pub fn run_production_phase(
 
     match phase {
         ProductionPhase::DraftPass => {
-            if project.lines.iter().any(|l| l.audio.is_none()) {
+            if project.lines.iter().any(|l| !l.subtitle_only && l.audio.is_none()) {
                 stage_reports.push(run_stage(
                     root,
                     &StageRunRequest {
@@ -216,7 +216,7 @@ pub fn run_production_phase(
             }
         }
         ProductionPhase::StandardFillPass => {
-            if project.lines.iter().any(|l| l.audio.is_none()) {
+            if project.lines.iter().any(|l| !l.subtitle_only && l.audio.is_none()) {
                 stage_reports.push(run_stage(
                     root,
                     &StageRunRequest {
@@ -309,7 +309,7 @@ fn run_highlight_shot_sequence(
         let missing_line_audio = shot
             .lines
             .iter()
-            .any(|lr| cur_proj.line(&lr.line_id).is_some_and(|l| l.audio.is_none()));
+            .any(|lr| cur_proj.line(&lr.line_id).is_some_and(|l| !l.subtitle_only && l.audio.is_none()));
         if missing_line_audio {
             stage_reports.push(run_stage(
                 root,

@@ -100,6 +100,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 voice_id: "narrator_default".to_string(),
                 audio: Some(v1_ref),
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "line_02".to_string(),
@@ -109,6 +110,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 voice_id: "god_default".to_string(),
                 audio: Some(v2_ref),
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
         ],
         shots: vec![

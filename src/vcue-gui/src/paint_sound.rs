@@ -361,21 +361,25 @@ fn paint_dialogue_lines(
         // Second row: Shot assignment badge + prefilter badge + WAV floor metrics
         let preview = state.line_audio_cache.get(&line.id);
         let prefilter = state.prefilter_cache.get(&line.id);
-        let (pf_label, pf_color, pf_ink) = match prefilter {
-            Some(rep) if rep.passed => {
-                let sc = format!("{:.0}", rep.score_0_100);
-                (i18n.tf("audio.prefilter_score_pass", &[("score", &sc)]), STATUS_PASS, 0xFF0A_0D12)
-            }
-            Some(rep) => {
-                let sc = format!("{:.0}", rep.score_0_100);
-                (i18n.tf("audio.prefilter_score_review", &[("score", &sc)]), STATUS_LOOK, 0xFF0A_0D12)
-            }
-            None => match preview {
-                Some(p) if p.has_real_wav => {
-                    (i18n.t("audio.prefilter_pending").to_string(), ACCENT_BLUE, TEXT_PRIMARY)
+        let (pf_label, pf_color, pf_ink) = if line.subtitle_only {
+            (i18n.t("audio.subtitle_only_badge").to_string(), 0xFF2B_3A4F, TEXT_PRIMARY)
+        } else {
+            match prefilter {
+                Some(rep) if rep.passed => {
+                    let sc = format!("{:.0}", rep.score_0_100);
+                    (i18n.tf("audio.prefilter_score_pass", &[("score", &sc)]), STATUS_PASS, 0xFF0A_0D12)
                 }
-                _ => (i18n.t("audio.prefilter_missing").to_string(), STATUS_LOCKED, TEXT_PRIMARY),
-            },
+                Some(rep) => {
+                    let sc = format!("{:.0}", rep.score_0_100);
+                    (i18n.tf("audio.prefilter_score_review", &[("score", &sc)]), STATUS_LOOK, 0xFF0A_0D12)
+                }
+                None => match preview {
+                    Some(p) if p.has_real_wav => {
+                        (i18n.t("audio.prefilter_pending").to_string(), ACCENT_BLUE, TEXT_PRIMARY)
+                    }
+                    _ => (i18n.t("audio.prefilter_missing").to_string(), STATUS_LOCKED, TEXT_PRIMARY),
+                },
+            }
         };
 
         let mut px = row[0] + 10.0;
@@ -398,17 +402,21 @@ fn paint_dialogue_lines(
             &pf_label, pf_color, color_from_argb(pf_ink),
         ) + 8.0;
 
-        let floor_text = match preview {
-            Some(p) if p.has_real_wav => {
-                let dur = format!("{:.2}", p.duration_sec);
-                let lufs = format!("{:.1}", p.lufs);
-                if p.silence_floor_ok {
-                    i18n.tf("audio.floor_stable", &[("dur", &dur), ("lufs", &lufs)])
-                } else {
-                    i18n.tf("audio.floor_tail", &[("dur", &dur), ("lufs", &lufs)])
+        let floor_text = if line.subtitle_only {
+            i18n.t("audio.subtitle_only_hint").to_string()
+        } else {
+            match preview {
+                Some(p) if p.has_real_wav => {
+                    let dur = format!("{:.2}", p.duration_sec);
+                    let lufs = format!("{:.1}", p.lufs);
+                    if p.silence_floor_ok {
+                        i18n.tf("audio.floor_stable", &[("dur", &dur), ("lufs", &lufs)])
+                    } else {
+                        i18n.tf("audio.floor_tail", &[("dur", &dur), ("lufs", &lufs)])
+                    }
                 }
+                _ => i18n.t("audio.no_wav_hint").to_string(),
             }
-            _ => i18n.t("audio.no_wav_hint").to_string(),
         };
         controls.text_styled(
             fs, swash, buf, width, height, px, py + 2.0,
@@ -442,15 +450,19 @@ fn paint_dialogue_lines(
             color_from_argb(TEXT_PRIMARY),
             Action::ToggleLineShotAssignment(idx),
         );
-        controls.button(
-            fs, swash, buf, width, height,
-            [btn_col_x, row[1] + 38.0, btn_col_x + btn_col_w, row[1] + 64.0],
-            i18n.t("audio.voice_mock_short"),
-            SURFACE_ALT, color_from_argb(TEXT_PRIMARY), Action::GenerateVoiceMock(idx),
-        );
+        if !line.subtitle_only {
+            controls.button(
+                fs, swash, buf, width, height,
+                [btn_col_x, row[1] + 38.0, btn_col_x + btn_col_w, row[1] + 64.0],
+                i18n.t("audio.voice_mock_short"),
+                SURFACE_ALT, color_from_argb(TEXT_PRIMARY), Action::GenerateVoiceMock(idx),
+            );
+        }
 
         let wave_rect: Rect = [row[2] - wave_w - 8.0, row[1] + 10.0, row[2] - 8.0, row[3] - 10.0];
-        paint_real_wav_bars(state, controls, fs, swash, buf, width, height, wave_rect, preview);
+        paint_real_wav_bars(
+            state, controls, fs, swash, buf, width, height, wave_rect, preview, line.subtitle_only,
+        );
 
         y += row_h + row_gap;
     }
@@ -492,6 +504,7 @@ fn paint_real_wav_bars(
     height: usize,
     bounds: Rect,
     preview: Option<&crate::state::LineAudioPreview>,
+    subtitle_only: bool,
 ) {
     let x0 = bounds[0] as i32;
     let y0 = bounds[1] as i32;
@@ -502,7 +515,12 @@ fn paint_real_wav_bars(
     let mid_y = y0 + h / 2;
     hline(buf, width, height, x0 + 1, mid_y, w - 2, 0xFF23_2B3A);
 
-    let Some(p) = preview.filter(|p| p.has_real_wav && !p.peaks.is_empty()) else {
+    let Some(p) = preview.filter(|p| !subtitle_only && p.has_real_wav && !p.peaks.is_empty()) else {
+        let msg = if subtitle_only {
+            state.i18n.t("audio.subtitle_only_box")
+        } else {
+            state.i18n.t("audio.no_wav_box")
+        };
         controls.text_styled(
             fs,
             swash,
@@ -512,10 +530,10 @@ fn paint_real_wav_bars(
             bounds[0] + 10.0,
             (mid_y - 8) as f32,
             (bounds[2] - 6.0) as i32,
-            state.i18n.t("audio.no_wav_box"),
+            msg,
             false,
             78,
-            color_from_argb(STATUS_LOCKED),
+            color_from_argb(if subtitle_only { TEXT_MUTED } else { STATUS_LOCKED }),
         );
         return;
     };

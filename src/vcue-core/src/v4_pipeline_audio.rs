@@ -274,6 +274,9 @@ pub fn run_chapter_prefilter(
     let mut sample_wav_for_stubs: Option<(String, std::path::PathBuf, QualityTier)> = None;
 
     for line in &project.lines {
+        if line.subtitle_only {
+            continue;
+        }
         if let Some(ref allowed) = allowed_line_ids {
             if !allowed.contains(&line.id) {
                 continue;

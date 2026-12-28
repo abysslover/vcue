@@ -346,6 +346,9 @@ impl ProjectV4 {
 
         for line_ref in &shot.lines {
             if let Some(line) = self.line(&line_ref.line_id) {
+                if line.subtitle_only {
+                    continue;
+                }
                 if let Some(audio) = &line.audio {
                     current_pairs.insert((audio.path.as_str(), audio.sha256.as_str()));
                     let exact = recipe
@@ -531,6 +534,9 @@ impl ProjectV4 {
     fn collect_shot_line_stale_reasons(&self, shot: &Shot, reasons: &mut Vec<String>) {
         for line_ref in &shot.lines {
             if let Some(line) = self.line(&line_ref.line_id) {
+                if line.subtitle_only {
+                    continue;
+                }
                 if line.audio.is_none() {
                     reasons.push(format!("대사 음성 누락: {}", line.id));
                 } else if line.is_audio_stale_for_text() {
@@ -622,6 +628,9 @@ impl ProjectV4 {
         let stale_line_count = if let Some(disk_ctx) = disk.as_deref_mut() {
             let mut count = 0usize;
             for line in &self.lines {
+                if line.subtitle_only {
+                    continue;
+                }
                 match &line.audio {
                     None => count += 1,
                     Some(audio) => {
@@ -651,7 +660,7 @@ impl ProjectV4 {
         } else {
             self.lines
                 .iter()
-                .filter(|l| l.audio.is_none() || l.is_audio_stale_for_text())
+                .filter(|l| !l.subtitle_only && (l.audio.is_none() || l.is_audio_stale_for_text()))
                 .count()
         };
 
@@ -670,7 +679,7 @@ impl ProjectV4 {
         let indeterminate_line_count = self
             .lines
             .iter()
-            .filter(|l| l.is_audio_text_indeterminate())
+            .filter(|l| !l.subtitle_only && l.is_audio_text_indeterminate())
             .count();
 
         let file_issues = missing_files.len() + disk_changed_files.len();

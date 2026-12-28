@@ -44,20 +44,25 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
           lines.map((ln, idx) => {
             const asgn = findLineAssignment(shots, ln.id);
             const meta = previews[ln.id] || {};
-            let pfPill = '<span class="pill">' + esc(t("audio.prefilter_missing", "No Audio")) + "</span>";
-            if (meta.has_wav) {
-              if (meta.prefilter_passed === true) {
-                pfPill = '<span class="pill pill-ok">' + esc(tf("audio.prefilter_score_pass", { score: meta.prefilter_score != null ? meta.prefilter_score : 100 })) + "</span>";
-              } else if (meta.prefilter_passed === false) {
-                pfPill = '<span class="pill pill-warn">' + esc(tf("audio.prefilter_score_review", { score: meta.prefilter_score != null ? meta.prefilter_score : 0 })) + "</span>";
-              } else {
-                pfPill = '<span class="pill pill-standard">' + esc(t("audio.prefilter_pending", "Ready")) + "</span>";
-              }
+            const isSubOnly = Boolean(ln.subtitle_only);
+            let pfPill = isSubOnly
+              ? '<span class="pill pill-standard">' + esc(t("audio.subtitle_only_badge", "Subtitle Only")) + "</span>"
+              : '<span class="pill">' + esc(t("audio.prefilter_missing", "No Audio")) + "</span>";
+            if (!isSubOnly && meta.has_wav) {
+              pfPill = meta.prefilter_passed === true
+                ? '<span class="pill pill-ok">' + esc(tf("audio.prefilter_score_pass", { score: meta.prefilter_score != null ? meta.prefilter_score : 100 })) + "</span>"
+                : meta.prefilter_passed === false
+                  ? '<span class="pill pill-warn">' + esc(tf("audio.prefilter_score_review", { score: meta.prefilter_score != null ? meta.prefilter_score : 0 })) + "</span>"
+                  : '<span class="pill pill-standard">' + esc(t("audio.prefilter_pending", "Ready")) + "</span>";
             }
-            const audioEl = ln.audio && ln.audio.path && !d.is_demo
-              ? '<audio controls preload="metadata" src="' + esc(mediaUrl(ln.audio.path, ln.audio.sha256)) + '"></audio>' +
-                (meta.duration_sec ? '<span class="mono section-sub">' + esc(meta.duration_sec) + "s</span>" : "")
-              : '<span class="section-sub">' + esc(t("audio.no_wav_hint", "No voice WAV yet")) + "</span>";
+            const audioEl = isSubOnly
+              ? '<span class="section-sub">' + esc(t("audio.subtitle_only_hint", "Subtitle only (no voice audio)")) + "</span>"
+              : ln.audio && ln.audio.path && !d.is_demo
+                ? '<audio controls preload="metadata" src="' + esc(mediaUrl(ln.audio.path, ln.audio.sha256)) + '"></audio>' + (meta.duration_sec ? '<span class="mono section-sub">' + esc(meta.duration_sec) + "s</span>" : "")
+                : '<span class="section-sub">' + esc(t("audio.no_wav_hint", "No voice WAV yet")) + "</span>";
+            const audioBtns = isSubOnly ? "" :
+              '<button class="btn btn-sm" data-act="line-import-wav" data-line-idx="' + idx + '">' + esc(t("audio.import_wav_short", "Import WAV")) + "</button>" +
+              '<button class="btn btn-sm" data-act="line-mock-voice" data-line-idx="' + idx + '">' + esc(t("audio.voice_mock_short", "Mock Voice")) + "</button>";
 
             return '<article class="dialogue-card">' +
               '<div class="dialogue-top">' +
@@ -85,10 +90,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
               '<textarea rows="2" data-orig="' + esc(ln.text || "") + '" data-blur="line-text" data-line-idx="' + idx + '" placeholder="' + esc(t("audio.dialogue_placeholder", "Dialogue text...")) + '">' + esc(ln.text || "") + "</textarea>" +
               '<div class="row-between">' +
                 '<div class="row" style="flex:1;min-width:200px">' + audioEl + "</div>" +
-                '<div class="row">' +
-                  '<button class="btn btn-sm" data-act="line-import-wav" data-line-idx="' + idx + '">' + esc(t("audio.import_wav_short", "Import WAV")) + "</button>" +
-                  '<button class="btn btn-sm" data-act="line-mock-voice" data-line-idx="' + idx + '">' + esc(t("audio.voice_mock_short", "Mock Voice")) + "</button>" +
-                "</div>" +
+                '<div class="row">' + audioBtns + "</div>" +
               "</div>" +
             "</article>";
           }).join("") +

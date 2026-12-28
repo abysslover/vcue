@@ -2,7 +2,7 @@
 //! and fallback synthesis for non-`import-v4` projects.
 
 use crate::director_schema::{DirAct, DirStory};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use vcue_model::{ProjectV4, ScriptEntry};
 
 fn sanitize_script_text(raw: &str) -> String {
@@ -36,6 +36,7 @@ pub(crate) fn merge_story_script(
     story: &DirStory,
     ordered_shot_ids: &[String],
     shot_act_labels: &BTreeMap<String, String>,
+    subtitle_only_adapted_ids: &BTreeSet<String>,
 ) -> Vec<ScriptEntry> {
     let shot_rank: BTreeMap<&str, usize> = ordered_shot_ids
         .iter()
@@ -102,13 +103,18 @@ pub(crate) fn merge_story_script(
         let act_label = shot_id
             .as_deref()
             .and_then(|sid| shot_act_labels.get(sid).cloned());
+        let say = if subtitle_only_adapted_ids.contains(&item.id) {
+            "subtitle_only".to_string()
+        } else {
+            "voice".to_string()
+        };
         keyed.push((
             (rank, 1, seq),
             ScriptEntry {
                 id: item.id.clone(),
                 verse: None,
                 speaker: sanitize_script_text(&item.speaker),
-                say: "voice".to_string(),
+                say,
                 shot_id,
                 text: sanitize_script_text(&item.text),
                 act_label,
@@ -145,7 +151,11 @@ pub fn effective_chapter_script(project: &ProjectV4) -> Vec<ScriptEntry> {
                 id: line.id.clone(),
                 verse: Some(format!("{}:{}", shot_idx + 1, line_idx + 1)),
                 speaker: line.speaker.clone(),
-                say: "voice".to_string(),
+                say: if line.subtitle_only {
+                    "subtitle_only".to_string()
+                } else {
+                    "voice".to_string()
+                },
                 shot_id: Some(shot.id.clone()),
                 text: line.text.clone(),
                 act_label: shot.act_label.clone(),

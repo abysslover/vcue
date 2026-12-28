@@ -75,6 +75,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 voice_id: "vc_noah".to_string(),
                 audio: Some(line1_wav.clone()),
                 audio_text_sha256: Some(sha256_bytes("무지개가 구름 속에 있나니".as_bytes())),
+                subtitle_only: false,
             },
             Line {
                 id: "l2".to_string(),
@@ -84,6 +85,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 voice_id: "vc_narrator".to_string(),
                 audio: Some(line2_wav.clone()),
                 audio_text_sha256: Some(sha256_bytes("언약을 세우시니라".as_bytes())),
+                subtitle_only: false,
             },
         ],
         shots: vec![

@@ -270,6 +270,7 @@ fn p0_3_unassigned_lines_blocked_in_final_master_and_assignment_helpers_work() {
             sha256: sha256_file(&extra_voice_abs).expect("sha256 extra voice"),
         }),
         audio_text_sha256: Some(sha256_bytes(extra_text.as_bytes())),
+        subtitle_only: false,
     });
 
     assert_eq!(proj.unassigned_line_ids(), vec!["line_narr_02"]);

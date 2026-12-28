@@ -134,7 +134,7 @@ pub fn plan_production_phase(
     match phase {
         ProductionPhase::DraftPass => {
             for line in &project.lines {
-                if line.audio.is_none() {
+                if !line.subtitle_only && line.audio.is_none() {
                     b.push_job(
                         None,
                         Some(line.id.clone()),
@@ -162,7 +162,7 @@ pub fn plan_production_phase(
             let mut scheduled_sheets = BTreeSet::new();
 
             for line in &project.lines {
-                if line.audio.is_none() && scheduled_lines.insert(line.id.clone()) {
+                if !line.subtitle_only && line.audio.is_none() && scheduled_lines.insert(line.id.clone()) {
                     b.push_job(
                         None,
                         Some(line.id.clone()),
@@ -225,7 +225,7 @@ pub fn plan_production_phase(
                 if let Some(shot) = project.shot(shot_id) {
                     for line_ref in &shot.lines {
                         if let Some(line) = project.line(&line_ref.line_id) {
-                            if line.audio.is_none() && scheduled_lines.insert(line.id.clone()) {
+                            if !line.subtitle_only && line.audio.is_none() && scheduled_lines.insert(line.id.clone()) {
                                 b.push_job(
                                     Some(shot.id.clone()),
                                     Some(line.id.clone()),

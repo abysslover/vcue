@@ -89,6 +89,7 @@ pub fn create_blank_v4_project(
             voice_id: "voice_narrator".to_string(),
             audio: None,
             audio_text_sha256: None,
+            subtitle_only: false,
         }],
         shots: vec![Shot {
             id: "shot_01".to_string(),
@@ -327,6 +328,7 @@ pub fn add_line_to_project(
         voice_id,
         audio: None,
         audio_text_sha256: None,
+        subtitle_only: false,
     });
 
     if let Some(shot_idx) = assign_shot_idx {

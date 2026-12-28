@@ -72,6 +72,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 voice_id: "voice_god".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "line_noah_01".to_string(),
@@ -81,6 +82,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 voice_id: "voice_noah".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
         ],
         shots: vec![

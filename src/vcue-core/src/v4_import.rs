@@ -115,49 +115,39 @@ fn voice_id_for_speaker(speaker_key: &str) -> String {
     }
 }
 
+fn non_empty_trimmed(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() { None } else { Some(t.to_string()) }
+}
+
 fn resolve_line_content(
     shot: &DirShot,
     line: &DirShotLine,
     reading_map: &BTreeMap<&str, &DirReadingItem>,
     adapted_map: &BTreeMap<&str, &DirAdaptedItem>,
 ) -> (String, Option<String>, Option<String>) {
-    let default_speaker = shot
+    let shot_speaker = shot
         .speaker
-        .clone()
+        .as_deref()
+        .and_then(non_empty_trimmed)
         .unwrap_or_else(|| "narrator".to_string());
 
     if let Some(ref rid) = line.reading {
         if let Some(item) = reading_map.get(rid.as_str()) {
-            let text = line
-                .text_slice
-                .clone()
-                .unwrap_or_else(|| item.text.clone());
-            let tts = if line.text_slice.is_some() {
-                None
-            } else {
-                item.tts_text.clone()
-            };
-            let speaker = shot
-                .speaker
-                .clone()
-                .unwrap_or_else(|| item.speaker.clone());
+            let text = line.text_slice.clone().unwrap_or_else(|| item.text.clone());
+            let tts = if line.text_slice.is_some() { None } else { item.tts_text.clone() };
+            let speaker = non_empty_trimmed(&item.speaker).unwrap_or(shot_speaker);
             return (speaker, Some(text), tts);
         }
     }
     if let Some(ref aid) = line.adapted {
         if let Some(item) = adapted_map.get(aid.as_str()) {
-            let text = line
-                .text_slice
-                .clone()
-                .unwrap_or_else(|| item.text.clone());
-            let speaker = shot
-                .speaker
-                .clone()
-                .unwrap_or_else(|| item.speaker.clone());
+            let text = line.text_slice.clone().unwrap_or_else(|| item.text.clone());
+            let speaker = non_empty_trimmed(&item.speaker).unwrap_or(shot_speaker);
             return (speaker, Some(text), None);
         }
     }
-    (default_speaker, line.text_slice.clone(), None)
+    (shot_speaker, line.text_slice.clone(), None)
 }
 
 #[derive(Default)]
@@ -564,6 +554,7 @@ pub fn import_director_to_v4(
 
     let act_labels_by_scene = build_act_labels_by_scene(&story.acts);
     let mut shot_act_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut subtitle_only_adapted_ids: BTreeSet<String> = BTreeSet::new();
     let mut lines: Vec<Line> = Vec::new();
     let mut shots: Vec<Shot> = Vec::with_capacity(ordered_shot_ids.len());
 
@@ -573,8 +564,18 @@ pub fn import_director_to_v4(
         let mut shot_lines: Vec<ShotLineRef> = Vec::new();
 
         for (idx, line_ref) in dir_shot.lines.iter().enumerate() {
-            if line_ref.track.as_deref() == Some("subtitle_only") {
-                continue;
+            let reading_item_say = line_ref
+                .reading
+                .as_deref()
+                .and_then(|rid| reading_map.get(rid))
+                .and_then(|item| item.say.as_deref())
+                .map(str::trim);
+            let subtitle_only = line_ref.track.as_deref().map(str::trim) == Some("subtitle_only")
+                || reading_item_say == Some("subtitle_only");
+            if subtitle_only {
+                if let Some(ref aid) = line_ref.adapted {
+                    subtitle_only_adapted_ids.insert(aid.clone());
+                }
             }
             let (raw_speaker, resolved_text, resolved_tts) =
                 resolve_line_content(dir_shot, line_ref, &reading_map, &adapted_map);
@@ -593,10 +594,11 @@ pub fn import_director_to_v4(
                 id: line_id.clone(),
                 speaker: speaker_label_ko(&speaker_key),
                 text: sanitize_text(&text),
-                tts_text: resolved_tts.map(|s| sanitize_text(&s)),
-                voice_id: voice_id_for_speaker(&speaker_key),
+                tts_text: if subtitle_only { None } else { resolved_tts.map(|s| sanitize_text(&s)) },
+                voice_id: if subtitle_only { String::new() } else { voice_id_for_speaker(&speaker_key) },
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only,
             });
             shot_lines.push(ShotLineRef {
                 line_id,
@@ -660,7 +662,12 @@ pub fn import_director_to_v4(
         });
     }
 
-    let chapter_script = merge_story_script(&story, &ordered_shot_ids, &shot_act_labels);
+    let chapter_script = merge_story_script(
+        &story,
+        &ordered_shot_ids,
+        &shot_act_labels,
+        &subtitle_only_adapted_ids,
+    );
     let chapter_id = format!("ch_{}", slugify(&story.id));
     let chapter_title = sanitize_text(&story.title_ko);
     let mut project = ProjectV4 {

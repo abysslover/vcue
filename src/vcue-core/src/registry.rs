@@ -94,6 +94,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-audio", "vcue-splice"],
         ),
         spec(
+            "export-subtitles",
+            "Export deterministic UTF-8 .srt subtitles (voiced + subtitle_only lines) for a v0.0.4 chapter",
+            "vcue export-subtitles --root <dir> --out <file.srt> [--json] [--dry-run]",
+            &["vcue-model", "vcue-audio"],
+        ),
+        spec(
             "v4-status",
             "Inspect v0.0.4 chapter shots, selected takes, stale impact, unapproved shots, and undo depth",
             "vcue v4-status --root <dir> [--json]",

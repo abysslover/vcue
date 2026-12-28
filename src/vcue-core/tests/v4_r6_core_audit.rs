@@ -309,6 +309,7 @@ fn p0_4_line_timing_validation_blocks_final_master_and_helpers_place_cleanly() {
         voice_id: "voice_shem".to_string(),
         audio: Some(ref_a),
         audio_text_sha256: Some(sha256_bytes(text_a.as_bytes())),
+        subtitle_only: false,
     };
     let line_b = Line {
         id: "line_short_b".to_string(),
@@ -318,6 +319,7 @@ fn p0_4_line_timing_validation_blocks_final_master_and_helpers_place_cleanly() {
         voice_id: "voice_japheth".to_string(),
         audio: Some(ref_b),
         audio_text_sha256: Some(sha256_bytes(text_b.as_bytes())),
+        subtitle_only: false,
     };
     assert_eq!(line_audio_duration_frames(&dir, &line_a, 24), Some(24));
     assert_eq!(line_audio_duration_frames(&dir, &line_b, 24), Some(24));

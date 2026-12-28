@@ -358,6 +358,10 @@ impl WorkbenchState {
             self.status_line = "No dialogue line selected".to_string();
             return;
         }
+        if self.project.lines[line_idx].subtitle_only {
+            self.status_line = self.i18n.t("audio.subtitle_only_hint").to_string();
+            return;
+        }
         let lid = self.project.lines[line_idx].id.clone();
         self.history
             .push_undo(format!("(Mock) Generate voice: {lid}"), self.project.clone());
@@ -452,11 +456,13 @@ impl WorkbenchState {
 
         let passed = self.prefilter_cache.values().filter(|r| r.passed).count();
         let failed = self.prefilter_cache.values().filter(|r| !r.passed).count();
-        let missing = self
+        let voiced_total = self
             .project
             .lines
-            .len()
-            .saturating_sub(self.prefilter_cache.len());
+            .iter()
+            .filter(|l| !l.subtitle_only)
+            .count();
+        let missing = voiced_total.saturating_sub(self.prefilter_cache.len());
         self.status_line = format!(
             "Audio prefilter complete: {passed} passed / {failed} review / {missing} missing"
         );
@@ -528,6 +534,9 @@ impl WorkbenchState {
             .get(line_idx)
             .cloned()
             .ok_or_else(|| "대사 인덱스 범위 초과".to_string())?;
+        if line.subtitle_only {
+            return Err("subtitle_only line does not require voice audio".to_string());
+        }
         let (seq, rel_path, abs_path) = loop {
             let seq = self.history.allocate_asset_seq();
             let rel = format!("audio/mock/{}_mock_{seq:04}.wav", line.id);

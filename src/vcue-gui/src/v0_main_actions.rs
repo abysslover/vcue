@@ -81,11 +81,38 @@ impl WorkbenchState {
         None
     }
 
-    /// Returns the live subtitle overlay string for the currently displayed shot.
+    /// Returns the live subtitle overlay string for the currently displayed shot,
+    /// selecting the active `offset_frames` (`at_frame`) caption group at `self.playhead_frame`.
     pub fn current_shot_subtitle_text(&self) -> String {
         let Some(shot) = self.current_shot() else {
             return String::new();
         };
+        if !shot.lines.is_empty() {
+            let mut timed: Vec<(u32, usize, &str)> = shot
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, lr)| {
+                    let text = self.project.line(&lr.line_id)?.text.trim();
+                    (!text.is_empty()).then_some((lr.offset_frames, idx, text))
+                })
+                .collect();
+            if !timed.is_empty() {
+                timed.sort_by_key(|&(off, idx, _)| (off, idx));
+                let active_off = timed
+                    .iter()
+                    .rev()
+                    .find(|&&(off, _, _)| off <= self.playhead_frame)
+                    .map(|&(off, _, _)| off)
+                    .unwrap_or(timed[0].0);
+                let active_texts: Vec<&str> = timed
+                    .into_iter()
+                    .filter(|&(off, _, _)| off == active_off)
+                    .map(|(_, _, text)| text)
+                    .collect();
+                return active_texts.join(" ");
+            }
+        }
         let script = effective_chapter_script(&self.project);
         let from_script: Vec<&str> = script
             .iter()
@@ -93,17 +120,7 @@ impl WorkbenchState {
             .map(|e| e.text.trim())
             .filter(|t| !t.is_empty())
             .collect();
-        if !from_script.is_empty() {
-            return from_script.join(" ");
-        }
-        let from_lines: Vec<&str> = shot
-            .lines
-            .iter()
-            .filter_map(|lr| self.project.line(&lr.line_id))
-            .map(|l| l.text.trim())
-            .filter(|t| !t.is_empty())
-            .collect();
-        from_lines.join(" ")
+        from_script.join(" ")
     }
 
     /// Find the index of the active shot's script entry in `script` (falling back to the
@@ -181,7 +198,7 @@ impl WorkbenchState {
             if shot.lines.iter().any(|lr| {
                 self.project
                     .line(&lr.line_id)
-                    .is_some_and(|l| is_god_speaker(&l.speaker))
+                    .is_some_and(|l| !l.subtitle_only && is_god_speaker(&l.speaker))
             }) {
                 return (None, None, None);
             }

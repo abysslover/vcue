@@ -236,6 +236,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 voice_id: "voice_narrator".to_string(),
                 audio: Some(voice_1),
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "l2".to_string(),
@@ -245,6 +246,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 voice_id: "voice_god".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "l3".to_string(),
@@ -254,6 +256,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 voice_id: "voice_noah".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "l4".to_string(),
@@ -263,6 +266,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 voice_id: "voice_narrator".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
         ],
         shots: vec![
@@ -668,6 +672,106 @@ fn v4_import_merges_story_acts_reading_and_adapted_in_shot_order() {
     fallback_proj.chapter.script.clear();
     let synth = effective_chapter_script(&fallback_proj);
     assert_eq!(synth.len(), 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v9_subtitle_overlay_switches_at_frame_including_subtitle_only_and_renders() {
+    let _guard = serial_guard();
+    let dir = temp_dir("v9_at_frame");
+    let mk_line = |id: &str, spk: &str, txt: &str, vid: &str, sub: bool| Line {
+        id: id.into(),
+        speaker: spk.into(),
+        text: txt.into(),
+        tts_text: None,
+        voice_id: vid.into(),
+        audio: None,
+        audio_text_sha256: None,
+        subtitle_only: sub,
+    };
+
+    let proj = ProjectV4 {
+        schema: SCHEMA_PROJECT_V4.to_string(),
+        chapter: Chapter {
+            schema: "vcue.chapter/v4".to_string(),
+            id: "ch_v9_sub".to_string(),
+            title: "V9 At-Frame Subtitle Test".to_string(),
+            fps: 24,
+            width: 1280,
+            height: 720,
+            shot_ids: vec!["s_multi".to_string()],
+            bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
+            script: Vec::new(),
+        },
+        lines: vec![
+            mk_line("l_open", "야벳", "첫 번째 음성 대사", "voice_japheth", false),
+            mk_line("l_mid_sub", "내레이터", "중간 자막 전용 캡션", "", true),
+            mk_line("l_close_a", "내레이터", "마지막 질문 첫줄", "", true),
+            mk_line("l_close_b", "내레이터", "마지막 질문 둘째줄", "", true),
+        ],
+        shots: vec![Shot {
+            id: "s_multi".to_string(),
+            title: "Multi-Caption Shot".to_string(),
+            direction: "Test at_frame switching".to_string(),
+            duration_frames: 96,
+            lines: vec![
+                ShotLineRef { line_id: "l_mid_sub".to_string(), offset_frames: 36 },
+                ShotLineRef { line_id: "l_open".to_string(), offset_frames: 12 },
+                ShotLineRef { line_id: "l_close_a".to_string(), offset_frames: 72 },
+                ShotLineRef { line_id: "l_close_b".to_string(), offset_frames: 72 },
+            ],
+            sheet_ids: Vec::new(),
+            selected_take_id: None,
+            approved_take_id: None,
+            quality_tier: QualityTier::Standard,
+            blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: true,
+            act_label: Some("5막".to_string()),
+        }],
+        takes: Vec::new(),
+        repairs: Vec::new(),
+        sheets: Vec::new(),
+        sets: Vec::new(),
+    };
+    save_v4_workspace_pair(&dir, &proj, &ProjectHistoryV4::new()).expect("save v9 workspace");
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&dir), Some("ko"));
+    state.use_null_audio_backend();
+    // Frame 0 < earliest offset (12): immediately shows earliest opening caption
+    assert_eq!(state.playhead_frame, 0);
+    assert_eq!(state.current_shot_subtitle_text(), "첫 번째 음성 대사");
+
+    state.playhead_frame = 35;
+    assert_eq!(state.current_shot_subtitle_text(), "첫 번째 음성 대사");
+
+    // Frame 36: switches cleanly to subtitle_only caption
+    state.playhead_frame = 36;
+    assert_eq!(state.current_shot_subtitle_text(), "중간 자막 전용 캡션");
+
+    // Frame 72: joins multiple lines sharing offset_frames == 72 in stable order
+    state.playhead_frame = 72;
+    assert_eq!(
+        state.current_shot_subtitle_text(),
+        "마지막 질문 첫줄 마지막 질문 둘째줄"
+    );
+
+    // Renders both Watch (V0) and Audio (Tab 3 with Subtitle Only pill) cleanly <= 100 MiB
+    let png_v0 = dir.join("v9_watch.png");
+    let rep_v0 = render_frame_to_png(&mut state, 1280, 720, &png_v0).expect("render V0");
+    assert!(rep_v0.rss_mib <= 100.0);
+    verify_png(&png_v0, 1280, 720);
+
+    state.active_tab = WorkbenchTab::Sound;
+    let png_snd = dir.join("v9_sound.png");
+    let rep_snd = render_frame_to_png(&mut state, 1280, 720, &png_snd).expect("render Sound");
+    assert!(rep_snd.rss_mib <= 100.0);
+    verify_png(&png_snd, 1280, 720);
 
     let _ = fs::remove_dir_all(&dir);
 }

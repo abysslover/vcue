@@ -244,7 +244,7 @@ pub fn compute_god_bgm_mute_windows(
                 .filter(|lr| {
                     project
                         .line(&lr.line_id)
-                        .is_some_and(|l| is_god_speaker(&l.speaker))
+                        .is_some_and(|l| !l.subtitle_only && is_god_speaker(&l.speaker))
                 })
                 .map(|lr| lr.offset_frames.min(shot_dur))
                 .min()

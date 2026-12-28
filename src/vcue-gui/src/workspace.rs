@@ -279,6 +279,9 @@ pub(crate) fn build_line_audio_cache(
 ) -> BTreeMap<String, LineAudioPreview> {
     let mut out = BTreeMap::new();
     for line in &project.lines {
+        if line.subtitle_only {
+            continue;
+        }
         let Some(ref fref) = line.audio else {
             out.insert(line.id.clone(), LineAudioPreview::missing());
             continue;
@@ -298,6 +301,9 @@ pub(crate) fn run_line_prefilter_cache(
     let eval = DspBaselineEvaluator::new();
     let mut out = BTreeMap::new();
     for line in &project.lines {
+        if line.subtitle_only {
+            continue;
+        }
         let Some(ref fref) = line.audio else {
             continue;
         };
@@ -438,7 +444,7 @@ pub(crate) fn prepare_shot_audio_preview_wav(
 
     let mut voice_spans = Vec::new();
     for lref in &shot.lines {
-        if let Some(line) = project.line(&lref.line_id) {
+        if let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) {
             if let Some(ref audio) = line.audio {
                 let p = resolve_workspace_path(workspace_dir, &audio.path);
                 if p.is_file() {

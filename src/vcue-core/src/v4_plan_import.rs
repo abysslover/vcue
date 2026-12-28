@@ -324,6 +324,7 @@ fn build_project_entities(
             voice_id: pl.voice_id.clone(),
             audio: None,
             audio_text_sha256: None,
+            subtitle_only: false,
         });
     }
 

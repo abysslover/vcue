@@ -381,6 +381,9 @@ pub fn synthesize_voice_for_line_with_undo(
         .get(line_idx)
         .cloned()
         .ok_or_else(|| format!("line_idx {line_idx} out of bounds"))?;
+    if line.subtitle_only {
+        return Err("subtitle_only line does not require voice audio".to_string());
+    }
     let (seq, rel_path, abs_path) = loop {
         let seq = st.history.allocate_asset_seq();
         let rel = format!("audio/mock/{}_mock_{seq:04}.wav", line.id);

@@ -574,9 +574,14 @@ fn build_timeline(
         let max_cue_ms = ((duration_frames as u64) * 1000) / (fps as u64);
 
         for (line_idx, line) in shot.lines.iter().enumerate() {
-            if line.track.as_deref() == Some("subtitle_only") {
-                continue;
-            }
+            let reading_item_say = line
+                .reading
+                .as_deref()
+                .and_then(|rid| reading_map.get(rid))
+                .and_then(|item| item.say.as_deref())
+                .map(str::trim);
+            let subtitle_only = line.track.as_deref().map(str::trim) == Some("subtitle_only")
+                || reading_item_say == Some("subtitle_only");
             let (resolved_speaker, resolved_text, resolved_tts) =
                 resolve_line_content(shot, line, &reading_map, &adapted_map);
             let Some(text) = resolved_text else {
@@ -604,8 +609,8 @@ fn build_timeline(
                 id: cue_id.clone(),
                 speaker: canonical_speaker_id(&resolved_speaker),
                 text,
-                tts_text: resolved_tts,
-                wav_path: Some(format!("assets/audio/lines/{cue_id}.wav")),
+                tts_text: if subtitle_only { None } else { resolved_tts },
+                wav_path: if subtitle_only { None } else { Some(format!("assets/audio/lines/{cue_id}.wav")) },
                 start_ms,
                 end_ms,
                 speech_spans_ms: vec![[0, cue_dur_ms]],
@@ -678,49 +683,39 @@ fn select_latent_grid(shot: &DirShot) -> LatentGrid {
     }
 }
 
+fn non_empty_trimmed(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() { None } else { Some(t.to_string()) }
+}
+
 fn resolve_line_content(
     shot: &DirShot,
     line: &DirShotLine,
     reading_map: &BTreeMap<&str, &DirReadingItem>,
     adapted_map: &BTreeMap<&str, &DirAdaptedItem>,
 ) -> (String, Option<String>, Option<String>) {
-    let default_speaker = shot
+    let shot_speaker = shot
         .speaker
-        .clone()
+        .as_deref()
+        .and_then(non_empty_trimmed)
         .unwrap_or_else(|| "narrator".to_string());
 
     if let Some(ref rid) = line.reading {
         if let Some(item) = reading_map.get(rid.as_str()) {
-            let text = line
-                .text_slice
-                .clone()
-                .unwrap_or_else(|| item.text.clone());
-            let tts = if line.text_slice.is_some() {
-                None
-            } else {
-                item.tts_text.clone()
-            };
-            let speaker = shot
-                .speaker
-                .clone()
-                .unwrap_or_else(|| item.speaker.clone());
+            let text = line.text_slice.clone().unwrap_or_else(|| item.text.clone());
+            let tts = if line.text_slice.is_some() { None } else { item.tts_text.clone() };
+            let speaker = non_empty_trimmed(&item.speaker).unwrap_or(shot_speaker);
             return (speaker, Some(text), tts);
         }
     }
     if let Some(ref aid) = line.adapted {
         if let Some(item) = adapted_map.get(aid.as_str()) {
-            let text = line
-                .text_slice
-                .clone()
-                .unwrap_or_else(|| item.text.clone());
-            let speaker = shot
-                .speaker
-                .clone()
-                .unwrap_or_else(|| item.speaker.clone());
+            let text = line.text_slice.clone().unwrap_or_else(|| item.text.clone());
+            let speaker = non_empty_trimmed(&item.speaker).unwrap_or(shot_speaker);
             return (speaker, Some(text), None);
         }
     }
-    (default_speaker, line.text_slice.clone(), None)
+    (shot_speaker, line.text_slice.clone(), None)
 }
 
 fn route_shot_views(

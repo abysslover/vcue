@@ -118,6 +118,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 voice_id: "vc_noah".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "l2".to_string(),
@@ -127,6 +128,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
                 voice_id: "vc_narrator".to_string(),
                 audio: Some(fref("audio/l2.wav", "sha_l2")),
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
         ],
         shots: vec![

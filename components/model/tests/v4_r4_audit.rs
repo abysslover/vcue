@@ -79,6 +79,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
             tts_text: None,
             voice_id: "vc_noah".to_string(),
             audio: Some(line1_wav),
+            subtitle_only: false,
         }],
         shots: vec![
             Shot {

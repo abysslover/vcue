@@ -9,6 +9,7 @@ use crate::v4_bgm_ops::{
     build_selected_bgm_mix_span, compute_god_bgm_mute_windows, resolve_bgm_regions_to_mix_spans,
     validate_selected_bgm_candidate_for_export,
 };
+use crate::v4_subtitles::{build_chapter_srt_string, write_srt_atomic};
 use crate::v4_workflow::{resolve_workspace_path, validate_chapter_line_timings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -57,6 +58,8 @@ pub struct ChapterExportReport {
     pub unassigned_lines: Vec<String>,
     #[serde(default)]
     pub duration_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_srt: Option<PathBuf>,
 }
 
 /// Canonical alias for v0.0.4 chapter export reports used by CLI and GUI callers.
@@ -363,6 +366,9 @@ pub fn export_v4_chapter_with_options(
                     shot.id, line_ref.line_id
                 )
             })?;
+            if line.subtitle_only {
+                continue;
+            }
             let Some(audio_ref) = &line.audio else {
                 if !missing_voice_lines.iter().any(|id| id == &line.id) {
                     missing_voice_lines.push(line.id.clone());
@@ -749,6 +755,19 @@ pub fn export_v4_chapter_with_options(
         ));
     }
 
+    let srt_content = build_chapter_srt_string(root, project, &export_spans);
+    let output_srt = if !srt_content.is_empty() {
+        let srt_path = out_mp4.with_extension("srt");
+        if !protected_paths.contains(&normalize_abs_path(&srt_path)) {
+            write_srt_atomic(&srt_path, &srt_content)?;
+            Some(srt_path)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     Ok(V4ExportReport {
         output_mp4: out_mp4.to_path_buf(),
         master_wav,
@@ -765,5 +784,6 @@ pub fn export_v4_chapter_with_options(
         missing_voice_lines,
         unassigned_lines,
         duration_warnings,
+        output_srt,
     })
 }

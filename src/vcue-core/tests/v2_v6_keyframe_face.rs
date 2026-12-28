@@ -81,6 +81,7 @@ fn build_workspace(dir: &Path) -> (ProjectV4, ProjectHistoryV4) {
             voice_id: "voice_noah".to_string(),
             audio: Some(audio_ref),
             audio_text_sha256: Some(vcue_model::sha256_bytes("무지개를 보아라".as_bytes())),
+            subtitle_only: false,
         }],
         shots: vec![Shot {
             id: "shot_01".to_string(),

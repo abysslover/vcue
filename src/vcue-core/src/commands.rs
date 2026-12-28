@@ -6,7 +6,9 @@ use crate::cmd_helpers::{
 };
 use crate::import_director::{import_director_episode, validate_episode_id};
 use crate::registry::{all_commands, find_command, format_help_text};
-use crate::v4_cli::{cmd_import_plan, cmd_init_sample, cmd_v4_export, cmd_v4_status};
+use crate::v4_cli::{
+    cmd_export_subtitles, cmd_import_plan, cmd_init_sample, cmd_v4_export, cmd_v4_status,
+};
 use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
     cmd_run_stage, cmd_tier_plan, cmd_tier_set,
@@ -115,6 +117,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "import-director" => cmd_import_director(&root, args, opts),
         "init-sample" => cmd_init_sample(&root, args, opts),
         "v4-export" => cmd_v4_export(&root, args, opts),
+        "export-subtitles" => cmd_export_subtitles(&root, args, opts),
         "v4-status" => cmd_v4_status(&root, opts),
         "import-v4" => cmd_import_v4(&root, args, opts),
         "import-plan" => cmd_import_plan(&root, args, opts),

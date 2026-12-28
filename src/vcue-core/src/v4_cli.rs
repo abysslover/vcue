@@ -4,6 +4,7 @@ use crate::cmd_helpers::is_flag_true;
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::v4_plan_import::create_project_from_markdown_plan;
 use crate::v4_sample::create_gen09_sample_project;
+use crate::v4_subtitles::export_v4_subtitles_srt;
 use crate::v4_workflow::{export_v4_chapter_with_options, load_v4_workspace, ExportMode};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -288,5 +289,61 @@ pub(crate) fn cmd_import_plan(
             )
         }
         Err(e) => CommandOutcome::err("import-plan", 1, false, e),
+    }
+}
+
+pub(crate) fn cmd_export_subtitles(
+    root: &Path,
+    args: &Value,
+    opts: &DispatchOptions,
+) -> CommandOutcome {
+    let out_opt = args.get("out").and_then(|v| v.as_str());
+    if opts.dry_run {
+        let data = json!({
+            "status": "dry_run",
+            "root": root.display().to_string(),
+            "out": out_opt,
+        });
+        let human = format!(
+            "export-subtitles (dry-run): root={} out={}",
+            root.display(),
+            out_opt.unwrap_or("<unset>")
+        );
+        return CommandOutcome::ok("export-subtitles", true, data, human);
+    }
+
+    let Some(out_str) = out_opt else {
+        return CommandOutcome::err(
+            "export-subtitles",
+            2,
+            false,
+            "missing required flag --out <file.srt>",
+        );
+    };
+
+    let (project, _history) = match load_v4_workspace(root) {
+        Ok(loaded) => loaded,
+        Err(e) => return CommandOutcome::err("export-subtitles", 1, false, e),
+    };
+
+    let out_path = PathBuf::from(out_str);
+    match export_v4_subtitles_srt(root, &project, &out_path) {
+        Ok(cue_count) => {
+            let human = format!(
+                "export-subtitles: {} ({cue_count} cues)",
+                out_path.display()
+            );
+            CommandOutcome::ok(
+                "export-subtitles",
+                false,
+                json!({
+                    "status": "ok",
+                    "output_srt": out_path.display().to_string(),
+                    "cue_count": cue_count,
+                }),
+                human,
+            )
+        }
+        Err(e) => CommandOutcome::err("export-subtitles", 1, false, e),
     }
 }

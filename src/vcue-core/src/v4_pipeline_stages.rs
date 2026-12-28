@@ -108,7 +108,7 @@ pub(crate) fn run_stage_tts(
         for sid in &shots {
             if let Some(shot) = project.shot(sid) {
                 for lr in &shot.lines {
-                    if seen.insert(lr.line_id.clone()) {
+                    if project.line(&lr.line_id).is_some_and(|l| l.needs_voice_audio()) && seen.insert(lr.line_id.clone()) {
                         line_ids.push(lr.line_id.clone());
                     }
                 }
@@ -116,7 +116,7 @@ pub(crate) fn run_stage_tts(
         }
     } else {
         for line in &project.lines {
-            if seen.insert(line.id.clone()) {
+            if line.needs_voice_audio() && seen.insert(line.id.clone()) {
                 line_ids.push(line.id.clone());
             }
         }

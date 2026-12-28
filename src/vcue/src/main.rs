@@ -470,6 +470,16 @@ mod tests {
         );
         assert_eq!(
             parse_launch_mode(&sv(&[
+                "export-subtitles",
+                "--root",
+                "dir",
+                "--out",
+                "out.srt"
+            ])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
                 "import-v4",
                 "--director-root",
                 "src",

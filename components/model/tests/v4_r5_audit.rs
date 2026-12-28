@@ -57,6 +57,7 @@ fn base_project() -> ProjectV4 {
             tts_text: None,
             voice_id: "vc_noah".to_string(),
             audio: Some(l1_audio.clone()),
+            subtitle_only: false,
         }],
         shots: vec![
             Shot {
@@ -372,6 +373,7 @@ fn p0_3_unassigned_line_ids_detects_orphan_lines() {
         voice_id: "vc_narrator".to_string(),
         audio: None,
         audio_text_sha256: None,
+        subtitle_only: false,
     });
     project.lines.push(Line {
         id: "l_orphan_2".to_string(),
@@ -381,6 +383,7 @@ fn p0_3_unassigned_line_ids_detects_orphan_lines() {
         voice_id: "vc_noah".to_string(),
         audio: None,
         audio_text_sha256: None,
+        subtitle_only: false,
     });
 
     assert_eq!(
@@ -458,6 +461,7 @@ fn p1_1_legacy_audio_text_sha256_none_is_indeterminate_then_needs_refresh_after_
         voice_id: "vc_n".to_string(),
         audio: Some(orphan_wav),
         audio_text_sha256: None,
+        subtitle_only: false,
     });
     for rep in [
         unassigned_proj.compute_change_impact(),

@@ -291,6 +291,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 audio_text_sha256: Some(sha256_bytes(
                     "하나님이 노아와 그 아들들에게 복을 주시며 그들에게 이르시되".as_bytes(),
                 )),
+                subtitle_only: false,
             },
             Line {
                 id: "l2".to_string(),
@@ -302,6 +303,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 audio_text_sha256: Some(sha256_bytes(
                     "무지개가 구름 사이에 있으리니 영원한 언약을 기억하리라".as_bytes(),
                 )),
+                subtitle_only: false,
             },
             Line {
                 id: "l3".to_string(),
@@ -313,6 +315,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                 audio_text_sha256: Some(sha256_bytes(
                     "셈과 야벳이 겉옷을 가져다가 뒷걸음쳐 들어가 덮었더라".as_bytes(),
                 )),
+                subtitle_only: false,
             },
         ],
         shots: vec![

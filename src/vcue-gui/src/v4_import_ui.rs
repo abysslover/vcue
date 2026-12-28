@@ -620,6 +620,7 @@ impl WorkbenchState {
                         voice_id: default_voice.clone(),
                         audio: None,
                         audio_text_sha256: None,
+                        subtitle_only: false,
                     });
                     created_line_ids.push(lid);
                 }

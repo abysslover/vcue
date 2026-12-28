@@ -140,6 +140,10 @@ impl Chapter {
     }
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
@@ -153,12 +157,22 @@ pub struct Line {
     pub audio: Option<FileRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_text_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub subtitle_only: bool,
 }
 
 impl Line {
+    /// Returns true when this line requires synthesized or recorded voice audio.
+    pub fn needs_voice_audio(&self) -> bool {
+        !self.subtitle_only
+    }
+
     /// Returns true when `self.audio` is present and its recorded `audio_text_sha256`
     /// no longer matches the SHA-256 of the current `self.text` bytes.
     pub fn is_audio_stale_for_text(&self) -> bool {
+        if self.subtitle_only {
+            return false;
+        }
         self.audio.is_some()
             && self
                 .audio_text_sha256
@@ -170,6 +184,9 @@ impl Line {
     /// Returns true when `self.audio` is present but `self.audio_text_sha256` is `None`
     /// (legacy line without a recorded text digest).
     pub fn is_audio_text_indeterminate(&self) -> bool {
+        if self.subtitle_only {
+            return false;
+        }
         self.audio.is_some() && self.audio_text_sha256.is_none()
     }
 

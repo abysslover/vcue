@@ -179,7 +179,13 @@ pub(crate) fn paint_export_tab(
     let st_s = impact.stale_shot_count.to_string();
     let mis_s = impact.missing_files.len().to_string();
     let wr_s = wav_ready.to_string();
-    let lt_s = state.project.lines.len().to_string();
+    let lt_s = state
+        .project
+        .lines
+        .iter()
+        .filter(|l| !l.subtitle_only)
+        .count()
+        .to_string();
     let pp_s = pf_passed.to_string();
     let pf_s = pf_failed.to_string();
 

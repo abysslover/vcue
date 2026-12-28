@@ -71,6 +71,7 @@ fn sample_project() -> ProjectV4 {
                 voice_id: "vc_noah".to_string(),
                 audio: Some(line_audio.clone()),
                 audio_text_sha256: Some(sha256_bytes("무지개가 구름 속에 있나니".as_bytes())),
+                subtitle_only: false,
             },
             Line {
                 id: "l2".to_string(),
@@ -82,6 +83,7 @@ fn sample_project() -> ProjectV4 {
                 audio_text_sha256: Some(sha256_bytes(
                     "하나님이 노아와 언약을 세우시니라".as_bytes(),
                 )),
+                subtitle_only: false,
             },
         ],
         shots: vec![

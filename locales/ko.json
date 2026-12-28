@@ -592,5 +592,8 @@
   "v0.viewport.click_play": "화면 클릭 시 재생/멈춤",
   "v0.speaker.god": "하나님",
   "v0.speaker.narrator": "낭독",
-  "v0.speaker.subtitle_only": "자막만"
+  "v0.speaker.subtitle_only": "자막만",
+  "audio.subtitle_only_badge": "자막만",
+  "audio.subtitle_only_hint": "자막 전용 (음성 없음)",
+  "audio.subtitle_only_box": "자막만 (음성 없음)"
 }

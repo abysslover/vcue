@@ -163,6 +163,7 @@ pub fn demo_project() -> ProjectV4 {
                 voice_id: "voice_narrator".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
             Line {
                 id: "line_02".to_string(),
@@ -172,6 +173,7 @@ pub fn demo_project() -> ProjectV4 {
                 voice_id: "voice_noah".to_string(),
                 audio: None,
                 audio_text_sha256: None,
+                subtitle_only: false,
             },
         ],
         shots: vec![
@@ -324,6 +326,9 @@ pub(crate) fn build_line_audio_meta(
     let eval = DspBaselineEvaluator::new();
     let mut out = BTreeMap::new();
     for line in &project.lines {
+        if line.subtitle_only {
+            continue;
+        }
         let Some(ref fref) = line.audio else {
             out.insert(
                 line.id.clone(),
