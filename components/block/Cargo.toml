@@ -15,6 +15,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 
+[dev-dependencies]
+png = "0.18"
+
 [package.metadata.vcue]
 purpose = "Route canonical 4-view character sheets (0/-90/+90/180) by camera-to-bone dot product, drive ahujasid/blender-mcp over loopback TCP JSON-RPC with deterministic allow-listed commands (never raw execute_blender_code), and provide pure-Rust CPU 3D blocking geometry checks."
 spec = "SPEC.md"

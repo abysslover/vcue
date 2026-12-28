@@ -325,6 +325,12 @@ pub struct BlockingPassOutputs {
     pub depth_png: Option<FileRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pose_png: Option<FileRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_viewport_png: Option<FileRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_depth_png: Option<FileRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_pose_png: Option<FileRef>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub routed_sheet_views: BTreeMap<String, String>,
 }

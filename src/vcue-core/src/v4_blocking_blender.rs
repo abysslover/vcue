@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_block::{
-    build_and_render_blender_passes, find_blender_bin, launch_blender_gui,
-    render_passes_from_existing_blend, BlenderPassArtifacts, BlenderSceneSpec, SpatialEvalReport,
+    build_and_render_blender_passes_with_end, find_blender_bin, launch_blender_gui,
+    render_passes_from_existing_blend_with_end, BlenderPassArtifacts, BlenderSceneSpec,
+    SpatialEvalReport,
 };
 use vcue_model::{FileRef, GuidanceMode, ProjectHistoryV4, ProjectV4};
 
@@ -23,6 +24,9 @@ pub struct DetachedBlenderRenderPlan {
     pub vp_rel: String,
     pub dp_rel: String,
     pub po_rel: String,
+    pub end_vp_rel: String,
+    pub end_dp_rel: String,
+    pub end_po_rel: String,
     pub min_asset_seq: u64,
 }
 
@@ -34,6 +38,9 @@ pub struct DetachedBlenderReimportPlan {
     pub vp_rel: String,
     pub dp_rel: String,
     pub po_rel: String,
+    pub end_vp_rel: String,
+    pub end_dp_rel: String,
+    pub end_po_rel: String,
     pub width: u32,
     pub height: u32,
     pub min_asset_seq: u64,
@@ -48,6 +55,9 @@ pub struct DetachedBlenderRenderResult {
     pub vp_ref: FileRef,
     pub dp_ref: FileRef,
     pub po_ref: FileRef,
+    pub end_vp_ref: Option<FileRef>,
+    pub end_dp_ref: Option<FileRef>,
+    pub end_po_ref: Option<FileRef>,
 }
 
 fn routed_views_map(report: &SpatialEvalReport) -> BTreeMap<String, String> {
@@ -88,14 +98,17 @@ pub fn prepare_blender_render_plan(
     let passes_dir = workspace_dir.join("blocking").join("passes");
     fs::create_dir_all(&passes_dir)
         .map_err(|e| format!("failed to create {}: {e}", passes_dir.display()))?;
-    let (blend_rel, vp_rel, dp_rel, po_rel) = loop {
+    let (blend_rel, vp_rel, dp_rel, po_rel, end_vp_rel, end_dp_rel, end_po_rel) = loop {
         let seq = history.allocate_asset_seq();
         let b = format!("blocking/passes/{shot_id}_scene_{seq:04}.blend");
         let v = format!("blocking/passes/{shot_id}_viewport_{seq:04}.png");
         let d = format!("blocking/passes/{shot_id}_depth_{seq:04}.png");
         let p = format!("blocking/passes/{shot_id}_pose_{seq:04}.png");
+        let ev = format!("blocking/passes/{shot_id}_viewport_end_{seq:04}.png");
+        let ed = format!("blocking/passes/{shot_id}_depth_end_{seq:04}.png");
+        let ep = format!("blocking/passes/{shot_id}_pose_end_{seq:04}.png");
         if !workspace_dir.join(&b).exists() && !workspace_dir.join(&v).exists() {
-            break (b, v, d, p);
+            break (b, v, d, p, ev, ed, ep);
         }
     };
     Ok(DetachedBlenderRenderPlan {
@@ -105,8 +118,20 @@ pub fn prepare_blender_render_plan(
         vp_rel,
         dp_rel,
         po_rel,
+        end_vp_rel,
+        end_dp_rel,
+        end_po_rel,
         min_asset_seq: history.next_asset_seq,
     })
+}
+
+fn optional_file_ref(abs: Option<&Path>, rel: &str, label: &str) -> Result<Option<FileRef>, String> {
+    match abs {
+        Some(p) if p.is_file() => FileRef::from_file(p, rel.to_string())
+            .map(Some)
+            .map_err(|e| format!("failed hashing {label}: {e}")),
+        _ => Ok(None),
+    }
 }
 
 /// Phase 2 (lock-free): spawn headless Blender to build `.blend` + render passes and hash outputs.
@@ -120,9 +145,20 @@ pub fn run_blender_render_detached(
     let vp_abs = workspace_dir.join(&plan.vp_rel);
     let dp_abs = workspace_dir.join(&plan.dp_rel);
     let po_abs = workspace_dir.join(&plan.po_rel);
+    let end_vp_abs = workspace_dir.join(&plan.end_vp_rel);
+    let end_dp_abs = workspace_dir.join(&plan.end_dp_rel);
+    let end_po_abs = workspace_dir.join(&plan.end_po_rel);
 
-    let artifacts = build_and_render_blender_passes(
-        &blender, &plan.spec, &blend_abs, &vp_abs, &dp_abs, &po_abs,
+    let artifacts = build_and_render_blender_passes_with_end(
+        &blender,
+        &plan.spec,
+        &blend_abs,
+        &vp_abs,
+        &dp_abs,
+        &po_abs,
+        &end_vp_abs,
+        &end_dp_abs,
+        &end_po_abs,
     )?;
     let blend_ref = FileRef::from_file(&blend_abs, plan.blend_rel.clone())
         .map_err(|e| format!("failed hashing blend file: {e}"))?;
@@ -132,6 +168,21 @@ pub fn run_blender_render_detached(
         .map_err(|e| format!("failed hashing depth pass: {e}"))?;
     let po_ref = FileRef::from_file(&po_abs, plan.po_rel.clone())
         .map_err(|e| format!("failed hashing pose pass: {e}"))?;
+    let end_vp_ref = optional_file_ref(
+        artifacts.end_viewport_png.as_deref(),
+        &plan.end_vp_rel,
+        "end viewport pass",
+    )?;
+    let end_dp_ref = optional_file_ref(
+        artifacts.end_depth_png.as_deref(),
+        &plan.end_dp_rel,
+        "end depth pass",
+    )?;
+    let end_po_ref = optional_file_ref(
+        artifacts.end_pose_png.as_deref(),
+        &plan.end_po_rel,
+        "end pose pass",
+    )?;
     Ok(DetachedBlenderRenderResult {
         shot_id: plan.shot_id.clone(),
         artifacts,
@@ -139,6 +190,9 @@ pub fn run_blender_render_detached(
         vp_ref,
         dp_ref,
         po_ref,
+        end_vp_ref,
+        end_dp_ref,
+        end_po_ref,
     })
 }
 
@@ -167,6 +221,9 @@ pub fn merge_blender_render_result(
     blk.passes.viewport_png = Some(res.vp_ref.clone());
     blk.passes.depth_png = Some(res.dp_ref.clone());
     blk.passes.pose_png = Some(res.po_ref.clone());
+    blk.passes.end_viewport_png = res.end_vp_ref.clone();
+    blk.passes.end_depth_png = res.end_dp_ref.clone();
+    blk.passes.end_pose_png = res.end_po_ref.clone();
     blk.passes.routed_sheet_views = routed_views_map(&eval_report);
     history.push_undo(format!("Render Blender passes ({})", res.shot_id), prev);
     Ok(())
@@ -254,13 +311,16 @@ pub fn prepare_blender_reimport_plan(
     let passes_dir = workspace_dir.join("blocking").join("passes");
     fs::create_dir_all(&passes_dir)
         .map_err(|e| format!("failed to create {}: {e}", passes_dir.display()))?;
-    let (vp_rel, dp_rel, po_rel) = loop {
+    let (vp_rel, dp_rel, po_rel, end_vp_rel, end_dp_rel, end_po_rel) = loop {
         let seq = history.allocate_asset_seq();
         let v = format!("blocking/passes/{shot_id}_reimp_viewport_{seq:04}.png");
         let d = format!("blocking/passes/{shot_id}_reimp_depth_{seq:04}.png");
         let p = format!("blocking/passes/{shot_id}_reimp_pose_{seq:04}.png");
+        let ev = format!("blocking/passes/{shot_id}_reimp_viewport_end_{seq:04}.png");
+        let ed = format!("blocking/passes/{shot_id}_reimp_depth_end_{seq:04}.png");
+        let ep = format!("blocking/passes/{shot_id}_reimp_pose_end_{seq:04}.png");
         if !workspace_dir.join(&v).exists() {
-            break (v, d, p);
+            break (v, d, p, ev, ed, ep);
         }
     };
     Ok(DetachedBlenderReimportPlan {
@@ -269,6 +329,9 @@ pub fn prepare_blender_reimport_plan(
         vp_rel,
         dp_rel,
         po_rel,
+        end_vp_rel,
+        end_dp_rel,
+        end_po_rel,
         width,
         height,
         min_asset_seq: history.next_asset_seq,
@@ -286,13 +349,19 @@ pub fn run_blender_reimport_detached(
     let vp_abs = workspace_dir.join(&plan.vp_rel);
     let dp_abs = workspace_dir.join(&plan.dp_rel);
     let po_abs = workspace_dir.join(&plan.po_rel);
+    let end_vp_abs = workspace_dir.join(&plan.end_vp_rel);
+    let end_dp_abs = workspace_dir.join(&plan.end_dp_rel);
+    let end_po_abs = workspace_dir.join(&plan.end_po_rel);
 
-    let artifacts = render_passes_from_existing_blend(
+    let artifacts = render_passes_from_existing_blend_with_end(
         &blender,
         &blend_abs,
         &vp_abs,
         &dp_abs,
         &po_abs,
+        &end_vp_abs,
+        &end_dp_abs,
+        &end_po_abs,
         plan.width,
         plan.height,
     )?;
@@ -304,6 +373,21 @@ pub fn run_blender_reimport_detached(
         .map_err(|e| format!("failed hashing depth pass: {e}"))?;
     let po_ref = FileRef::from_file(&po_abs, plan.po_rel.clone())
         .map_err(|e| format!("failed hashing pose pass: {e}"))?;
+    let end_vp_ref = optional_file_ref(
+        artifacts.end_viewport_png.as_deref(),
+        &plan.end_vp_rel,
+        "end viewport pass",
+    )?;
+    let end_dp_ref = optional_file_ref(
+        artifacts.end_depth_png.as_deref(),
+        &plan.end_dp_rel,
+        "end depth pass",
+    )?;
+    let end_po_ref = optional_file_ref(
+        artifacts.end_pose_png.as_deref(),
+        &plan.end_po_rel,
+        "end pose pass",
+    )?;
     Ok(DetachedBlenderRenderResult {
         shot_id: plan.shot_id.clone(),
         artifacts,
@@ -311,6 +395,9 @@ pub fn run_blender_reimport_detached(
         vp_ref,
         dp_ref,
         po_ref,
+        end_vp_ref,
+        end_dp_ref,
+        end_po_ref,
     })
 }
 
@@ -336,6 +423,9 @@ pub fn merge_blender_reimport_result(
         blk.passes.viewport_png = Some(res.vp_ref.clone());
         blk.passes.depth_png = Some(res.dp_ref.clone());
         blk.passes.pose_png = Some(res.po_ref.clone());
+        blk.passes.end_viewport_png = res.end_vp_ref.clone();
+        blk.passes.end_depth_png = res.end_dp_ref.clone();
+        blk.passes.end_pose_png = res.end_po_ref.clone();
         blk.passes.routed_sheet_views = routed_views_map(&eval_report);
     }
     history.push_undo(format!("Reimport Blender passes ({})", res.shot_id), prev);

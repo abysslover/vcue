@@ -13,6 +13,7 @@ mod v4_cli_pipeline;
 mod v4_crud;
 pub mod v4_export;
 pub mod v4_import;
+mod v4_import_blocking;
 pub mod v4_keyframe_ops;
 pub mod v4_pipeline;
 pub mod v4_pipeline_audio;

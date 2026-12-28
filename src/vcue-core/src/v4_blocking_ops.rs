@@ -195,6 +195,9 @@ fn build_scene_spec_for_shot_ref(
             yaw_deg: ch.start_yaw_deg,
             pose: ch.start_pose.as_str().to_string(),
             height_m: ch.height_m,
+            end_pos: Some(ch.end_pos),
+            end_yaw_deg: Some(ch.end_yaw_deg),
+            end_pose: Some(ch.end_pose.as_str().to_string()),
         })
         .collect();
 
@@ -205,6 +208,8 @@ fn build_scene_spec_for_shot_ref(
         characters,
         camera_pos: blk.camera.start_pos,
         camera_look_at: blk.camera.start_look_at,
+        end_camera_pos: Some(blk.camera.end_pos),
+        end_camera_look_at: Some(blk.camera.end_look_at),
         focal_mm: blk.camera.focal_mm,
         sun_azimuth_deg: blk.lighting.sun_azimuth_deg,
         sun_elevation_deg: blk.lighting.sun_elevation_deg,

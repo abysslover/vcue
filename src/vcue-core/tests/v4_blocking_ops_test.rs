@@ -392,27 +392,25 @@ fn blender_discovery_and_headless_render_reimport_cycle() {
     // Reimport before build must error cleanly
     assert!(reimport_blender_passes_for_shot(&dir, &mut project, &mut history, 0, None).is_err());
 
-    // Build .blend + headless viewport/depth/pose passes
+    // Build .blend + headless viewport/depth/pose passes (Start + End)
     let art1 = render_blender_passes_for_shot(&dir, &mut project, &mut history, 0, None)
         .expect("render blender passes");
     assert!(art1.blend_path.is_file());
     assert!(art1.viewport_png.is_file());
     assert!(art1.depth_png.is_file());
     assert!(art1.pose_png.is_file());
+    assert!(art1.end_viewport_png.as_deref().is_some_and(Path::is_file));
+    assert!(art1.end_depth_png.as_deref().is_some_and(Path::is_file));
+    assert!(art1.end_pose_png.as_deref().is_some_and(Path::is_file));
     assert_eq!(
         project.shots[0].blocking.as_ref().unwrap().mode,
         GuidanceMode::Blender3D
     );
-    let vp1 = project.shots[0]
-        .blocking
-        .as_ref()
-        .unwrap()
-        .passes
-        .viewport_png
-        .as_ref()
-        .unwrap()
-        .path
-        .clone();
+    let passes1 = &project.shots[0].blocking.as_ref().unwrap().passes;
+    assert!(passes1.end_viewport_png.is_some());
+    assert!(passes1.end_depth_png.is_some());
+    assert!(passes1.end_pose_png.is_some());
+    let vp1 = passes1.viewport_png.as_ref().unwrap().path.clone();
 
     // Reimport from existing .blend allocates fresh unique PNG paths
     let art2 = reimport_blender_passes_for_shot(&dir, &mut project, &mut history, 0, None)

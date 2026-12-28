@@ -3,11 +3,12 @@
 //! and `vcue_cluster.json`).
 
 use crate::director_schema::{
-    build_cluster_config, load_places, load_props, read_json_dir, read_json_file,
+    build_cluster_config, load_props, load_raw_places, read_json_dir, read_json_file,
     read_named_json_dir, DirAdaptedItem, DirBlocking, DirReadingItem, DirScene, DirShot,
     DirShotLine, DirStory,
 };
 use crate::import_director::validate_episode_id;
+use crate::v4_import_blocking::build_v4_sets_and_blockings;
 use crate::v4_workflow::save_v4_workspace_pair;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -462,7 +463,7 @@ pub fn import_director_to_v4(
     let dir_shots: Vec<DirShot> = read_json_dir(&ep_dir.join("shots"))?;
     let blockings: Vec<(String, DirBlocking)> = read_named_json_dir(&ep_dir.join("blocking"))?;
 
-    let places = load_places(&director_root.join("library").join("places"))?;
+    let raw_places = load_raw_places(&director_root.join("library").join("places"))?;
     let props = load_props(&director_root.join("library").join("props"))?;
     let cluster = build_cluster_config(&director_root.join("config").join("studio_servers.json"))?;
     let dispatcher = ClusterDispatcher::new(cluster.clone())
@@ -525,6 +526,14 @@ pub fn import_director_to_v4(
             scene_outfit.insert((sc.id.clone(), p.character_id.clone(), age), outfit);
         }
     }
+
+    let (sets, mut shot_blockings) = build_v4_sets_and_blockings(
+        &ordered_shot_ids,
+        &shot_map,
+        &scene_map,
+        &blockings,
+        &raw_places,
+    );
 
     let mut lines: Vec<Line> = Vec::new();
     let mut shots: Vec<Shot> = Vec::with_capacity(ordered_shot_ids.len());
@@ -608,7 +617,7 @@ pub fn import_director_to_v4(
             selected_take_id: None,
             approved_take_id: None,
             quality_tier,
-            blocking: None,
+            blocking: shot_blockings.remove(&dir_shot.id),
             first_frames: Vec::new(),
             selected_first_frame_id: None,
             approved_first_frame_id: None,
@@ -636,7 +645,7 @@ pub fn import_director_to_v4(
         takes: Vec::new(),
         repairs: Vec::new(),
         sheets,
-        sets: Vec::new(),
+        sets,
     };
 
     project
@@ -696,7 +705,7 @@ pub fn import_director_to_v4(
         lines_count: verified_project.lines.len(),
         sheets_count: verified_project.sheets.len(),
         bgm_regions_count: verified_project.chapter.bgm_regions.len(),
-        places_count: places.len(),
+        places_count: raw_places.len(),
         props_count: props.len(),
         draft_shots: tier_summary.draft_shots,
         standard_shots: tier_summary.standard_shots,

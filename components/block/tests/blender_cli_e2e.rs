@@ -138,6 +138,9 @@ fn genesis_altar_scene() -> BlenderSceneSpec {
                 yaw_deg: 20.0,
                 pose: "looking_up".to_string(),
                 height_m: 1.80,
+                end_pos: None,
+                end_yaw_deg: None,
+                end_pose: None,
             },
             BlenderCharacter {
                 id: "chr_shem".to_string(),
@@ -146,10 +149,15 @@ fn genesis_altar_scene() -> BlenderSceneSpec {
                 yaw_deg: 270.0,
                 pose: "standing".to_string(),
                 height_m: 1.78,
+                end_pos: None,
+                end_yaw_deg: None,
+                end_pose: None,
             },
         ],
         camera_pos: [0.0, 1.5, 4.2],
         camera_look_at: [0.0, 1.6, 0.0],
+        end_camera_pos: None,
+        end_camera_look_at: None,
         focal_mm: 35.0,
         sun_azimuth_deg: 270.0,
         sun_elevation_deg: 20.0,
@@ -199,6 +207,9 @@ fn doorway_occlusion_scene() -> BlenderSceneSpec {
                 yaw_deg: 0.0,
                 pose: "walking_backward_cloak".to_string(),
                 height_m: 1.78,
+                end_pos: Some([-0.25, 0.0, 0.0]),
+                end_yaw_deg: Some(0.0),
+                end_pose: Some("walking_backward_cloak".to_string()),
             },
             BlenderCharacter {
                 id: "chr_japheth".to_string(),
@@ -207,10 +218,15 @@ fn doorway_occlusion_scene() -> BlenderSceneSpec {
                 yaw_deg: 0.0,
                 pose: "walking_backward_cloak".to_string(),
                 height_m: 1.76,
+                end_pos: Some([0.25, 0.0, 0.0]),
+                end_yaw_deg: Some(0.0),
+                end_pose: Some("walking_backward_cloak".to_string()),
             },
         ],
         camera_pos: [0.0, 1.55, 6.5],
         camera_look_at: [0.0, 1.5, 0.0],
+        end_camera_pos: None,
+        end_camera_look_at: None,
         focal_mm: 85.0,
         sun_azimuth_deg: 135.0,
         sun_elevation_deg: 35.0,
@@ -444,6 +460,9 @@ fn verify_headless_blender_roundtrip(blender_path: &Path) {
         yaw_deg: 110.0,
         pose: "kneeling".to_string(),
         height_m: 1.75,
+        end_pos: Some([-1.5, 0.0, -0.5]),
+        end_yaw_deg: Some(110.0),
+        end_pose: Some("standing".to_string()),
     });
     spec.elements.push(BlenderSetElement {
         id: "door_01".to_string(),
@@ -502,6 +521,9 @@ fn verify_headless_blender_roundtrip(blender_path: &Path) {
     assert_ne!(vp_bytes, dp_bytes, "viewport.png and depth.png must differ");
     assert_ne!(vp_bytes, po_bytes, "viewport.png and pose.png must differ");
     assert_ne!(dp_bytes, po_bytes, "depth.png and pose.png must differ");
+    assert!(artifacts.end_viewport_png.as_deref().is_some_and(Path::is_file));
+    assert!(artifacts.end_depth_png.as_deref().is_some_and(Path::is_file));
+    assert!(artifacts.end_pose_png.as_deref().is_some_and(Path::is_file));
 
     // Re-render from existing .blend without overwriting it
     let orig_blend_len = blend_bytes.len();
@@ -533,21 +555,195 @@ fn verify_headless_blender_roundtrip(blender_path: &Path) {
     }
 }
 
+fn decode_png_luma(path: &Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path).expect("open png");
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = decoder.read_info().expect("read png info");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("png buf size")];
+    let info = reader.next_frame(&mut buf).expect("decode png frame");
+    let data = &buf[..info.buffer_size()];
+    let stride = match info.color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        other => panic!("unexpected png color type: {other:?}"),
+    };
+    let mut luma = Vec::with_capacity((info.width * info.height) as usize);
+    for px in data.chunks_exact(stride) {
+        let y = if stride >= 3 {
+            ((px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000) as u8
+        } else {
+            px[0]
+        };
+        luma.push(y);
+    }
+    (info.width, info.height, luma)
+}
+
+fn luma_stats(w: u32, h: u32, luma: &[u8]) -> (f32, u8, u8, f32, f32) {
+    let n = luma.len().max(1) as f32;
+    let mean = luma.iter().map(|&v| v as f32).sum::<f32>() / n;
+    let min_v = *luma.iter().min().unwrap_or(&0);
+    let max_v = *luma.iter().max().unwrap_or(&0);
+    let pct_white = luma.iter().filter(|&&v| v >= 245).count() as f32 / n;
+    let mut roi_sum = 0.0f32;
+    let mut roi_n = 0usize;
+    for y in (h / 4)..(3 * h / 4) {
+        for x in (w / 3)..(2 * w / 3) {
+            roi_sum += luma[(y * w + x) as usize] as f32;
+            roi_n += 1;
+        }
+    }
+    let roi_mean = roi_sum / roi_n.max(1) as f32;
+    (mean, min_v, max_v, pct_white, roi_mean)
+}
+
+fn luma_mad(a: &[u8], b: &[u8]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| (x as i32 - y as i32).abs() as f32)
+        .sum::<f32>()
+        / a.len().max(1) as f32
+}
+
+fn hollow_doorway_walk_back_spec(shot_id: &str, cam_pos: [f32; 3], look_at: [f32; 3], focal_mm: f32) -> BlenderSceneSpec {
+    BlenderSceneSpec {
+        shot_id: shot_id.to_string(),
+        ground_y: 0.0,
+        elements: vec![
+            BlenderSetElement {
+                id: "shelter_main".to_string(),
+                name: "Timber Shelter".to_string(),
+                kind: "shelter".to_string(),
+                position: [0.0, 0.0, -2.5],
+                size: [5.0, 3.0, 5.0],
+                yaw_deg: 0.0,
+                is_hidden_volume: false,
+            },
+            BlenderSetElement {
+                id: "door_south".to_string(),
+                name: "South Doorway".to_string(),
+                kind: "doorway".to_string(),
+                position: [0.0, 0.0, 0.0],
+                size: [1.6, 1.8, 0.25],
+                yaw_deg: 0.0,
+                is_hidden_volume: false,
+            },
+            BlenderSetElement {
+                id: "far_vineyard_stake".to_string(),
+                name: "Distant Vineyard Stake".to_string(),
+                kind: "pillar".to_string(),
+                position: [14.0, 0.0, 6.0],
+                size: [0.1, 1.2, 0.1],
+                yaw_deg: 0.0,
+                is_hidden_volume: false,
+            },
+        ],
+        characters: vec![
+            BlenderCharacter {
+                id: "chr_shem".to_string(),
+                label: "Shem".to_string(),
+                pos: [-0.35, 0.0, 2.5],
+                yaw_deg: 0.0,
+                pose: "walking_backward_cloak".to_string(),
+                height_m: 1.78,
+                end_pos: Some([-0.35, 0.0, 0.0]),
+                end_yaw_deg: Some(0.0),
+                end_pose: Some("walking_backward_cloak".to_string()),
+            },
+            BlenderCharacter {
+                id: "chr_japheth".to_string(),
+                label: "Japheth".to_string(),
+                pos: [0.35, 0.0, 2.5],
+                yaw_deg: 0.0,
+                pose: "walking_backward_cloak".to_string(),
+                height_m: 1.78,
+                end_pos: Some([0.35, 0.0, 0.0]),
+                end_yaw_deg: Some(0.0),
+                end_pose: Some("walking_backward_cloak".to_string()),
+            },
+        ],
+        camera_pos: cam_pos,
+        camera_look_at: look_at,
+        end_camera_pos: None,
+        end_camera_look_at: None,
+        focal_mm,
+        sun_azimuth_deg: 265.0,
+        sun_elevation_deg: 8.0,
+        width: 240,
+        height: 136,
+    }
+}
+
+fn verify_v5_doorway_end_pose_and_depth_contrast(blender_path: &Path) {
+    let dir = TempDirGuard::new("vcue_blender_v5_doorway");
+
+    // 1. A4-03a: outside looking in toward doorway while characters walk z=2.5 -> 0.0
+    let spec_a = hollow_doorway_walk_back_spec("a4_03a", [0.0, 1.55, 6.5], [0.0, 1.5, 0.0], 85.0);
+    let art_a = build_and_render_blender_passes(
+        blender_path,
+        &spec_a,
+        &dir.path().join("a4_03a.blend"),
+        &dir.path().join("a4_03a_vp.png"),
+        &dir.path().join("a4_03a_dp.png"),
+        &dir.path().join("a4_03a_po.png"),
+    )
+    .expect("render A4-03a");
+    let end_vp_a = art_a.end_viewport_png.expect("A4-03a end viewport");
+    let (wa, ha, vp_a0) = decode_png_luma(&art_a.viewport_png);
+    let (_, _, vp_a1) = decode_png_luma(&end_vp_a);
+    let mad_a = luma_mad(&vp_a0, &vp_a1);
+    assert!(mad_a > 1.5, "A4-03a start vs end viewport must visibly differ (MAD={mad_a:.2})");
+    let (dwa, dha, dp_a) = decode_png_luma(&art_a.depth_png);
+    let (_, dmin_a, dmax_a, dpct_a, _) = luma_stats(dwa, dha, &dp_a);
+    assert!(dpct_a < 0.70, "A4-03a depth map too white ({:.1}%)", dpct_a * 100.0);
+    assert!(dmax_a - dmin_a >= 80, "A4-03a depth contrast too low ({dmin_a}..{dmax_a})");
+    assert_eq!((wa, ha), (240, 136));
+
+    // 2. A4-03b: INSIDE hollow shelter looking OUT through south doorway!
+    let spec_b = hollow_doorway_walk_back_spec("a4_03b", [0.0, 1.4, -2.8], [0.0, 1.3, 2.5], 50.0);
+    let art_b = build_and_render_blender_passes(
+        blender_path,
+        &spec_b,
+        &dir.path().join("a4_03b.blend"),
+        &dir.path().join("a4_03b_vp.png"),
+        &dir.path().join("a4_03b_dp.png"),
+        &dir.path().join("a4_03b_po.png"),
+    )
+    .expect("render A4-03b inside hollow shelter");
+    let end_vp_b = art_b.end_viewport_png.expect("A4-03b end viewport");
+    let (wb, hb, vp_b0) = decode_png_luma(&art_b.viewport_png);
+    let (_, _, vp_b1) = decode_png_luma(&end_vp_b);
+    let (mean_b, _, max_b, _, roi_b) = luma_stats(wb, hb, &vp_b0);
+    assert!(mean_b >= 15.0, "A4-03b viewport is pitch black! mean_luma={mean_b:.2}");
+    assert!(roi_b >= 35.0 && max_b >= 100, "A4-03b doorway opening not bright enough (roi={roi_b:.2}, max={max_b})");
+    let mad_b = luma_mad(&vp_b0, &vp_b1);
+    assert!(mad_b > 2.0, "A4-03b start vs end viewport must visibly differ (MAD={mad_b:.2})");
+    let (dwb, dhb, dp_b) = decode_png_luma(&art_b.depth_png);
+    let (_, dmin_b, dmax_b, dpct_b, _) = luma_stats(dwb, dhb, &dp_b);
+    assert!(dpct_b < 0.85, "A4-03b depth map too white ({:.1}%)", dpct_b * 100.0);
+    assert!(dmax_b - dmin_b >= 80, "A4-03b depth contrast too low ({dmin_b}..{dmax_b})");
+}
+
 #[test]
 fn headless_blender_build_and_rerender_e2e() {
     let _guard = ENV_LOCK.lock().unwrap();
-    // Gate spawning the external ~240 MiB Blender process behind VCUE_TEST_BLENDER so
-    // `cargo xtask test --all` stays well within the 100 MiB per-component RSS budget.
-    if let Ok(test_bin) = std::env::var("VCUE_TEST_BLENDER") {
-        let trimmed = test_bin.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            assert!(
-                p.is_file(),
-                "VCUE_TEST_BLENDER does not point to a valid file: {}",
-                p.display()
-            );
-            verify_headless_blender_roundtrip(&p);
-        }
+    // Gate spawning the external ~240 MiB Blender process behind VCUE_TEST_BLENDER or VCUE_BLENDER
+    // so `cargo xtask test --all` stays within the 100 MiB per-component RSS budget.
+    let bin = std::env::var("VCUE_TEST_BLENDER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("VCUE_BLENDER").ok().filter(|s| !s.trim().is_empty()));
+    if let Some(test_bin) = bin {
+        let p = PathBuf::from(test_bin.trim());
+        assert!(
+            p.is_file(),
+            "Blender test binary does not point to a valid file: {}",
+            p.display()
+        );
+        verify_headless_blender_roundtrip(&p);
+        verify_v5_doorway_end_pose_and_depth_contrast(&p);
     }
 }

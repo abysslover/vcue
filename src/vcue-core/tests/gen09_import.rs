@@ -1,10 +1,14 @@
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
-use vcue_core::{dispatch, import_director_episode, DispatchOptions};
+use vcue_core::{
+    dispatch, import_director_episode, import_director_to_v4, load_v4_workspace,
+    render_blender_passes_for_shot, DispatchOptions,
+};
 use vcue_grid::is_valid_grid;
 use vcue_model::{
-    load_json, AssetBible, CanonicalAngle, ColorSpace, ComputeClusterConfig, GpuRole, Timeline,
+    load_json, AssetBible, CanonicalAngle, ColorSpace, ComputeClusterConfig, GpuRole,
+    GuidanceMode, PosePreset, ProjectV4, SpatialElementKind, Timeline,
 };
 
 fn director_root_from_env() -> Option<PathBuf> {
@@ -274,4 +278,246 @@ fn imports_real_gen09_and_passes_all_vcue_commands() {
     assert!(cli_out.join("vcue_assets.json").is_file());
     assert!(cli_out.join("vcue_timeline.json").is_file());
     assert!(cli_out.join("vcue_cluster.json").is_file());
+}
+
+fn write_fixture_json(path: &Path, val: &serde_json::Value) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture dir");
+    }
+    fs::write(path, serde_json::to_string_pretty(val).unwrap()).expect("write fixture json");
+}
+
+#[test]
+fn import_v4_imports_studio_blocking_v1_people_tracks_cameras_sun_and_sets() {
+    let base = fresh_out_dir("v4_blocking_import_fixture");
+    let director = base.join("director_src");
+    let ep = director.join("episodes/ep_synth");
+
+    write_fixture_json(
+        &ep.join("story.json"),
+        &json!({
+            "id": "ep_synth",
+            "book": "GEN",
+            "chapter": 9,
+            "title_ko": "합성 테스트 장",
+            "era_ko": "신석기 후기",
+            "canon": { "ko": "KRV", "en": "WEB" },
+            "acts": [{ "scenes": ["sc4_cover"] }],
+            "reading": [],
+            "adapted": [],
+            "rules": { "forbid_words": [] }
+        }),
+    );
+    write_fixture_json(
+        &ep.join("scenes/sc4_cover.json"),
+        &json!({
+            "id": "sc4_cover",
+            "title_ko": "4막 뒷걸음",
+            "blocking": "blocking/sc4_cover.json",
+            "people": [
+                { "character_id": "chr_era1_shem", "stage_id": "30s", "costume_state": "삼베 옷" },
+                { "character_id": "chr_era1_japheth", "stage_id": "30s", "costume_state": "황토 옷" }
+            ],
+            "forbid": [],
+            "shots": ["ep.a4.01", "ep.a4.03a", "ep.a4.03b", "ep.a4.06"]
+        }),
+    );
+    for (sid, cam) in [
+        ("ep.a4.01", "cam_a4_01"),
+        ("ep.a4.03a", "cam_a4_03a"),
+        ("ep.a4.03b", "cam_a4_03b"),
+        ("ep.a4.06", "cam_a4_06"),
+    ] {
+        write_fixture_json(
+            &ep.join(format!("shots/{sid}.json")),
+            &json!({
+                "id": sid,
+                "scene": "sc4_cover",
+                "camera": cam,
+                "frames": 96,
+                "people": [{ "character_id": "chr_era1_shem", "stage_id": "30s" }]
+            }),
+        );
+    }
+    write_fixture_json(
+        &ep.join("blocking/sc4_cover.json"),
+        &json!({
+            "schema": "studio.blocking/v1",
+            "scene": "sc4_cover",
+            "place": "set_era1_F_noah_vineyard",
+            "sun": { "azimuth_deg": 265.0, "elevation_deg": 8.0 },
+            "people": [
+                {
+                    "id": "chr_era1_shem",
+                    "stage": "30s",
+                    "pos_m": [-0.25, 0.0, 1.1],
+                    "yaw_deg": 115.0,
+                    "pose": "stoop",
+                    "mannequin": "adult_male",
+                    "shots": ["ep.a4.01"]
+                },
+                {
+                    "id": "chr_era1_shem",
+                    "stage": "30s",
+                    "pos_m": [-0.35, 0.0, 2.5],
+                    "yaw_deg": 0.0,
+                    "pose": "walk_back",
+                    "mannequin": "adult_male",
+                    "shots": ["ep.a4.03a", "ep.a4.03b"]
+                },
+                {
+                    "id": "chr_era1_japheth",
+                    "stage": "30s",
+                    "pos_m": [0.35, 0.0, 2.5],
+                    "yaw_deg": 0.0,
+                    "pose": "walk_back",
+                    "mannequin": "adult_male",
+                    "shots": ["ep.a4.03a", "ep.a4.03b"]
+                },
+                {
+                    "id": "chr_era1_shem",
+                    "stage": "30s",
+                    "pos_m": [-0.6, 0.0, 3.0],
+                    "yaw_deg": 0.0,
+                    "pose": "sit_ground",
+                    "mannequin": "adult_male",
+                    "shots": ["ep.a4.06"]
+                }
+            ],
+            "tracks": [
+                {
+                    "who": ["chr_era1_shem", "chr_era1_japheth"],
+                    "from_m": 2.5,
+                    "to_m": 0.0,
+                    "axis": "z",
+                    "steps": 5,
+                    "through": "door"
+                }
+            ],
+            "cameras": [
+                { "id": "cam_a4_01", "shot": "ep.a4.01", "pos_m": [-3.2, 1.5, 2.6], "target_m": [0.0, 1.28, 0.2], "focal_mm": 35.0, "width": 1344, "height": 768 },
+                { "id": "cam_a4_03a", "shot": "ep.a4.03a", "pos_m": [0.0, 1.55, 6.5], "target_m": [0.0, 1.5, 0.0], "focal_mm": 85.0, "width": 1344, "height": 768 },
+                { "id": "cam_a4_03b", "shot": "ep.a4.03b", "pos_m": [0.0, 1.4, -2.8], "target_m": [0.0, 1.3, 2.5], "focal_mm": 50.0, "width": 1344, "height": 768 },
+                { "id": "cam_a4_06", "shot": "ep.a4.06", "pos_m": [0.0, 1.55, 7.5], "target_m": [0.0, 1.2, 0.0], "focal_mm": 50.0, "width": 1344, "height": 768 }
+            ]
+        }),
+    );
+    write_fixture_json(
+        &director.join("library/places/set_era1_F_noah_vineyard/place.json"),
+        &json!({
+            "schema": "studio.place/v1",
+            "id": "set_era1_F_noah_vineyard",
+            "label_ko": "포도원 움집",
+            "era": "era_1",
+            "layout": {
+                "ground_y": 0.0,
+                "objects": [
+                    { "id": "reed_roof_gable", "kind": "gable_roof", "pos_m": [0.0, 1.75, -2.5], "size_m": [5.4, 2.5, 5.4], "rot_deg": [0.0, 0.0, 0.0], "solid": true, "curtain": false },
+                    { "id": "door_lintel_beam", "kind": "cylinder", "pos_m": [0.0, 1.86, 0.06], "size_m": [0.14, 1.84, 0.14], "rot_deg": [0.0, 0.0, 90.0], "solid": true, "curtain": false },
+                    { "id": "door_curtain", "kind": "box", "pos_m": [0.0, 0.95, 0.12], "size_m": [1.8, 1.9, 0.04], "rot_deg": [0.0, 0.0, 0.0], "solid": false, "curtain": true }
+                ],
+                "openings": [
+                    { "id": "door", "pos_m": [0.0, 0.0, 0.0], "width_m": 1.6, "height_m": 1.8, "axis": "z" }
+                ],
+                "hidden_volumes": [
+                    { "id": "noah_lying_spot", "min_m": [-2.3, 0.0, -2.3], "max_m": [-1.4, 1.0, -0.4] }
+                ]
+            }
+        }),
+    );
+
+    let out_with_place = base.join("v4_out_with_place");
+    let report = import_director_to_v4(&director, "ep_synth", &out_with_place)
+        .expect("import_director_to_v4 should import blocking");
+    let project = ProjectV4::load(&report.project_path).expect("load imported ProjectV4");
+
+    // 1. Place imported into project.sets with hollow shelter, doorway, hidden volume, no blocking curtain, horizontal lintel
+    let set = project
+        .set("set_era1_F_noah_vineyard")
+        .expect("referenced place imported as SpatialSet");
+    assert!(set.elements.iter().any(|e| e.kind == SpatialElementKind::Shelter));
+    assert!(set.elements.iter().any(|e| e.kind == SpatialElementKind::Doorway));
+    assert!(set.elements.iter().any(|e| e.is_hidden_volume));
+    assert!(!set.elements.iter().any(|e| e.id == "door_curtain"));
+    let lintel = set.element("door_lintel_beam").expect("lintel present");
+    assert!(lintel.size[0] > lintel.size[1], "90-deg rotated lintel should lie horizontal along X");
+
+    // 2. A4-03b: inside shelter camera, 2 walking_backward_cloak chars with track z: 2.5 -> 0.0
+    let b3b = project.shot("ep.a4.03b").unwrap().blocking.as_ref().expect("a4.03b blocking");
+    assert_eq!(b3b.mode, GuidanceMode::Blender3D);
+    assert_eq!(b3b.set_id.as_deref(), Some("set_era1_F_noah_vineyard"));
+    assert_eq!(b3b.camera.start_pos, [0.0, 1.4, -2.8]);
+    assert_eq!(b3b.camera.start_look_at, [0.0, 1.3, 2.5]);
+    assert_eq!(b3b.camera.focal_mm, 50.0);
+    assert_eq!(b3b.lighting.sun_azimuth_deg, 265.0);
+    assert_eq!(b3b.lighting.sun_elevation_deg, 8.0);
+    assert_eq!(b3b.characters.len(), 2);
+    for ch in &b3b.characters {
+        assert_eq!(ch.start_pose, PosePreset::WalkingBackwardCloak);
+        assert_eq!(ch.start_pos[2], 2.5);
+        assert_eq!(ch.end_pos[2], 0.0);
+        assert_eq!(ch.end_yaw_deg, ch.start_yaw_deg);
+    }
+
+    // 3. A4-01 (stoop at z=1.1) and A4-06 (sit_ground at z=3.0) do NOT get erroneously moved by z=2.5->0.0 track
+    let b01 = project.shot("ep.a4.01").unwrap().blocking.as_ref().expect("a4.01 blocking");
+    assert_eq!(b01.characters[0].start_pose, PosePreset::Kneeling);
+    assert_eq!(b01.characters[0].start_pos, [-0.25, 0.0, 1.1]);
+    assert_eq!(b01.characters[0].end_pos, [-0.25, 0.0, 1.1]);
+    let b06 = project.shot("ep.a4.06").unwrap().blocking.as_ref().expect("a4.06 blocking");
+    assert_eq!(b06.characters[0].start_pose, PosePreset::Sitting);
+    assert_eq!(b06.characters[0].end_pos, [-0.6, 0.0, 3.0]);
+
+    // 4. Optional real-Blender E2E render of imported A4-03a and A4-03b (using place.json layout!)
+    let blender_bin = std::env::var("VCUE_TEST_BLENDER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("VCUE_BLENDER").ok().filter(|s| !s.trim().is_empty()));
+    if let Some(bin) = blender_bin {
+        let (mut loaded_proj, mut loaded_hist) =
+            load_v4_workspace(&out_with_place).expect("load imported v4 workspace");
+        loaded_proj.chapter.width = 256;
+        loaded_proj.chapter.height = 144;
+        for (shot_idx, tag) in [(1usize, "ep.a4.03a"), (2usize, "ep.a4.03b")] {
+            let art = render_blender_passes_for_shot(
+                &out_with_place,
+                &mut loaded_proj,
+                &mut loaded_hist,
+                shot_idx,
+                Some(&bin),
+            )
+            .unwrap_or_else(|e| panic!("render {tag} failed: {e}"));
+            assert!(art.viewport_png.is_file(), "{tag} start viewport missing");
+            assert!(art.depth_png.is_file(), "{tag} start depth missing");
+            assert!(art.pose_png.is_file(), "{tag} start pose missing");
+            assert!(
+                art.end_viewport_png.as_deref().is_some_and(Path::is_file),
+                "{tag} end viewport missing"
+            );
+            assert!(
+                art.end_depth_png.as_deref().is_some_and(Path::is_file),
+                "{tag} end depth missing"
+            );
+            assert!(
+                art.end_pose_png.as_deref().is_some_and(Path::is_file),
+                "{tag} end pose missing"
+            );
+            let vp_start = fs::read(&art.viewport_png).unwrap();
+            let vp_end = fs::read(art.end_viewport_png.as_ref().unwrap()).unwrap();
+            assert_ne!(vp_start, vp_end, "{tag} start and end viewports must differ");
+        }
+    }
+
+    // 5. Fallback built-in SpatialSet when library/places/ is absent
+    fs::remove_dir_all(director.join("library")).unwrap();
+    let out_fallback = base.join("v4_out_fallback");
+    let rep2 = import_director_to_v4(&director, "ep_synth", &out_fallback)
+        .expect("import_director_to_v4 fallback set");
+    let proj2 = ProjectV4::load(&rep2.project_path).expect("load fallback ProjectV4");
+    let fb_set = proj2
+        .set("set_era1_F_noah_vineyard")
+        .expect("fallback vineyard SpatialSet created");
+    assert!(fb_set.elements.iter().any(|e| e.kind == SpatialElementKind::Shelter));
+    assert!(fb_set.elements.iter().any(|e| e.kind == SpatialElementKind::Doorway));
+    assert!(fb_set.elements.iter().any(|e| e.is_hidden_volume));
 }

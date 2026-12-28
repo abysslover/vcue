@@ -1,14 +1,17 @@
 pub mod blender_cli;
 pub mod blender_mcp;
+pub mod blender_script;
 pub mod cpu_fallback;
 pub mod router;
 pub mod spatial_eval;
 
 pub use blender_cli::{
-    build_and_render_blender_passes, find_blender_bin, launch_blender_gui,
-    render_passes_from_existing_blend, BlenderBinaryInfo, BlenderCharacter, BlenderPassArtifacts,
-    BlenderSceneSpec, BlenderSetElement,
+    build_and_render_blender_passes, build_and_render_blender_passes_with_end,
+    derive_end_pass_path, find_blender_bin, launch_blender_gui, render_passes_from_existing_blend,
+    render_passes_from_existing_blend_with_end, BlenderBinaryInfo, BlenderCharacter,
+    BlenderPassArtifacts, BlenderSceneSpec, BlenderSetElement,
 };
+pub use blender_script::expand_hollow_architecture;
 pub use blender_mcp::{
     validate_method_allowed, AhujasidRequest, AhujasidResponse, BlenderCommand, BlenderMcpClient,
     BlenderMcpError, BlenderWireProtocol, JsonRpcError, JsonRpcRequest, JsonRpcResponse,

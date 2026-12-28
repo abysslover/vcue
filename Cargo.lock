@@ -1706,6 +1706,7 @@ dependencies = [
 name = "vcue-block"
 version = "0.0.1"
 dependencies = [
+ "png",
  "serde",
  "serde_json",
  "thiserror 2.0.24",

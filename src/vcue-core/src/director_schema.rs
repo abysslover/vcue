@@ -172,9 +172,37 @@ pub(crate) struct DirShotBreath {
 #[derive(Debug, Deserialize)]
 pub(crate) struct DirBlocking {
     #[serde(default)]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub scene: Option<String>,
+    #[serde(default)]
+    pub place: Option<String>,
+    #[serde(default)]
+    pub sun: Option<DirBlockingSun>,
+    #[serde(default)]
     pub people: Vec<DirBlockingPerson>,
     #[serde(default)]
+    pub tracks: Vec<DirBlockingTrack>,
+    #[serde(default)]
     pub cameras: Vec<DirBlockingCamera>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirBlockingSun {
+    pub azimuth_deg: f32,
+    pub elevation_deg: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct DirBlockingTrack {
+    #[serde(default)]
+    pub who: Vec<String>,
+    pub from_m: f32,
+    pub to_m: f32,
+    #[serde(default)]
+    pub axis: Option<String>,
+    #[serde(default)]
+    pub through: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +217,8 @@ pub(crate) struct DirBlockingPerson {
     #[serde(default)]
     pub yaw_deg: Option<f32>,
     #[serde(default)]
+    pub pose: Option<String>,
+    #[serde(default)]
     pub mannequin: Option<String>,
     #[serde(default)]
     pub shots: Vec<String>,
@@ -201,28 +231,83 @@ pub(crate) struct DirBlockingCamera {
     pub shot: Option<String>,
     pub pos_m: [f32; 3],
     #[serde(default)]
+    pub target_m: Option<[f32; 3]>,
+    #[serde(default)]
+    pub focal_mm: Option<f32>,
+    #[serde(default)]
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+    #[serde(default)]
+    pub rainbow: Option<String>,
+    #[serde(default)]
+    pub intent: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct DirPlace {
-    id: String,
-    label_ko: String,
-    era: String,
+pub(crate) struct DirPlace {
+    pub id: String,
+    pub label_ko: String,
     #[serde(default)]
-    description_ko: Option<String>,
+    pub era: String,
     #[serde(default)]
-    forbid: Vec<String>,
+    pub description_ko: Option<String>,
     #[serde(default)]
-    layout: Option<DirPlaceLayout>,
+    pub forbid: Vec<String>,
+    #[serde(default)]
+    pub layout: Option<DirPlaceLayout>,
 }
 
 #[derive(Debug, Deserialize)]
-struct DirPlaceLayout {
+pub(crate) struct DirPlaceLayout {
     #[serde(default)]
-    origin: Option<String>,
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub ground_y: Option<f32>,
+    #[serde(default)]
+    pub objects: Vec<DirPlaceObject>,
+    #[serde(default)]
+    pub openings: Vec<DirPlaceOpening>,
+    #[serde(default)]
+    pub hidden_volumes: Vec<DirPlaceHiddenVolume>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DirPlaceObject {
+    pub id: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub pos_m: [f32; 3],
+    pub size_m: [f32; 3],
+    #[serde(default)]
+    pub rot_deg: Option<[f32; 3]>,
+    #[serde(default)]
+    pub solid: Option<bool>,
+    #[serde(default)]
+    pub curtain: Option<bool>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DirPlaceOpening {
+    pub id: String,
+    pub pos_m: [f32; 3],
+    pub width_m: f32,
+    pub height_m: f32,
+    #[serde(default)]
+    pub axis: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct DirPlaceHiddenVolume {
+    pub id: String,
+    pub min_m: [f32; 3],
+    pub max_m: [f32; 3],
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,37 +390,51 @@ pub(crate) fn read_named_json_dir<T: serde::de::DeserializeOwned>(
     Ok(out)
 }
 
-pub(crate) fn load_places(places_dir: &Path) -> Result<Vec<PlaceAsset>, String> {
+pub(crate) fn load_raw_places(places_dir: &Path) -> Result<Vec<DirPlace>, String> {
     if !places_dir.is_dir() {
         return Ok(Vec::new());
     }
-    let mut subdirs: Vec<PathBuf> = fs::read_dir(places_dir)
+    let mut entries: Vec<PathBuf> = fs::read_dir(places_dir)
         .map_err(|e| format!("failed to list '{}': {e}", places_dir.display()))?
         .filter_map(|e| e.ok().map(|ent| ent.path()))
-        .filter(|p| p.is_dir())
         .collect();
-    subdirs.sort();
+    entries.sort();
 
     let mut out = Vec::new();
-    for sub in subdirs {
-        let pj = sub.join("place.json");
-        if pj.is_file() {
-            let p: DirPlace = read_json_file(&pj)?;
+    for path in entries {
+        if path.is_dir() {
+            let pj = path.join("place.json");
+            if pj.is_file() {
+                out.push(read_json_file(&pj)?);
+            }
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Ok(place) = read_json_file::<DirPlace>(&path) {
+                out.push(place);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn load_places(places_dir: &Path) -> Result<Vec<PlaceAsset>, String> {
+    let raw = load_raw_places(places_dir)?;
+    Ok(raw
+        .into_iter()
+        .map(|p| {
             let origin = p
                 .layout
                 .and_then(|l| l.origin)
                 .or(p.description_ko)
                 .unwrap_or_else(|| "world origin (0, 0, 0)".to_string());
-            out.push(PlaceAsset {
+            PlaceAsset {
                 id: p.id,
                 label_ko: p.label_ko,
                 era: p.era,
                 origin,
                 forbid: p.forbid,
-            });
-        }
-    }
-    Ok(out)
+            }
+        })
+        .collect())
 }
 
 pub(crate) fn load_props(props_dir: &Path) -> Result<Vec<PropAsset>, String> {
