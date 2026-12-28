@@ -2,7 +2,7 @@
 //! - Non-destructive Chapter BGM candidate import and selection (with Undo snapshots)
 //! - Speaker-driven automatic God-speech BGM mute window calculation
 
-use crate::v4_workflow::resolve_workspace_path;
+use crate::v4_workflow::{line_audio_duration_frames, resolve_workspace_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -215,14 +215,25 @@ pub fn is_god_speaker(speaker: &str) -> bool {
 
 /// Computes deterministic BGM digital silence windows for God's speech across the chapter's
 /// exported shot spans `(shot_id, shot_start_frame, shot_end_frame)`:
-/// - If any line assigned to a shot has `is_god_speaker(&line.speaker)`:
-///   - Mute begins at the earliest God line start frame in that shot (`shot_start_frame + min_offset`)
-///     with `fade_out_ms = 350` ending right at mute start.
-///   - Remains muted through the end of the shot and merges seamlessly across consecutive
-///     God-speech shots.
-///   - Ends precisely when the next shot with NO God speech begins, with `fade_in_ms = 500`
-///     starting at that non-God shot boundary.
+/// - Without explicit `bgm_regions` (single chapter BGM): mute begins at the earliest God line
+///   start frame (`fade_out_ms = 350`), holds across consecutive God shots, and ends when the
+///   next non-God shot begins (`fade_in_ms = 500`).
+/// - With explicit `bgm_regions`: if a piece explicitly starts inside a God-speech shot AFTER
+///   God's spoken words, the piece wins over extending mute to the next shot boundary; only
+///   God's words (with `350 ms` fade-out before) stay at exact digital `0.0`.
 pub fn compute_god_bgm_mute_windows(
+    project: &ProjectV4,
+    exported_shot_spans: &[(String, u32, u32)],
+    fps: u32,
+) -> Vec<BgmMuteWindow> {
+    compute_god_bgm_mute_windows_with_root(None, project, exported_shot_spans, fps)
+}
+
+/// Workspace-aware variant of [`compute_god_bgm_mute_windows`] that reads God line WAV durations
+/// when `root` is provided so explicit pieces starting inside a God-speech shot never overlap
+/// God's actual spoken words.
+pub fn compute_god_bgm_mute_windows_with_root(
+    root: Option<&Path>,
     project: &ProjectV4,
     exported_shot_spans: &[(String, u32, u32)],
     fps: u32,
@@ -230,34 +241,84 @@ pub fn compute_god_bgm_mute_windows(
     let fps_f = fps.max(1) as f64;
     let mut windows = Vec::new();
     let mut active_range: Option<(u32, u32)> = None;
-
     let frames_to_ms = |f: u32| -> u64 { ((f as f64) * 1000.0 / fps_f).round() as u64 };
+
+    let piece_starts: Vec<u32> = project
+        .chapter
+        .bgm_regions
+        .iter()
+        .filter_map(|r| {
+            let (_, s_base, s_end) = exported_shot_spans
+                .iter()
+                .find(|(sid, _, _)| sid == &r.start.shot_id)?;
+            let dur = s_end.saturating_sub(*s_base);
+            Some(s_base.saturating_add(r.start.offset_frames.min(dur)))
+        })
+        .collect();
 
     for (shot_id, raw_start, raw_end) in exported_shot_spans {
         let start_f = *raw_start;
         let end_f = (*raw_end).max(start_f);
         let shot_dur = end_f.saturating_sub(start_f);
 
-        let min_god_offset = project.shot(shot_id).and_then(|shot| {
-            shot.lines
-                .iter()
-                .filter(|lr| {
-                    project
-                        .line(&lr.line_id)
-                        .is_some_and(|l| !l.subtitle_only && is_god_speaker(&l.speaker))
-                })
-                .map(|lr| lr.offset_frames.min(shot_dur))
-                .min()
-        });
+        let god_lines: Vec<(&vcue_model::ShotLineRef, &vcue_model::Line)> = project
+            .shot(shot_id)
+            .map(|shot| {
+                shot.lines
+                    .iter()
+                    .filter_map(|lr| {
+                        let line = project.line(&lr.line_id)?;
+                        (!line.subtitle_only && is_god_speaker(&line.speaker)).then_some((lr, line))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        if let Some(god_off) = min_god_offset {
-            match active_range {
-                Some((_, ref mut cur_end)) => {
-                    *cur_end = (*cur_end).max(end_f);
+        if let Some(god_off) = god_lines.iter().map(|(lr, _)| lr.offset_frames.min(shot_dur)).min() {
+            let god_start_f = start_f.saturating_add(god_off).min(end_f);
+            let piece_resume_f = piece_starts
+                .iter()
+                .copied()
+                .filter(|&ps| ps > god_start_f && ps < end_f)
+                .min();
+
+            if let Some(piece_s) = piece_resume_f {
+                let mut all_have_wav = root.is_some();
+                let mut max_word_end = god_start_f;
+                if let Some(r) = root {
+                    for (lr, line) in &god_lines {
+                        if let Some(dur_f) = line_audio_duration_frames(r, line, fps) {
+                            let le = start_f
+                                .saturating_add(lr.offset_frames.min(shot_dur))
+                                .saturating_add(dur_f)
+                                .min(end_f);
+                            max_word_end = max_word_end.max(le);
+                        } else {
+                            all_have_wav = false;
+                        }
+                    }
                 }
-                None => {
-                    let mute_start = start_f.saturating_add(god_off).min(end_f);
-                    active_range = Some((mute_start, end_f));
+                let mute_end_f = if all_have_wav {
+                    max_word_end.min(end_f)
+                } else {
+                    piece_s
+                };
+                let (ms_f, me_f) = match active_range.take() {
+                    Some((prev_s, prev_e)) => (prev_s, prev_e.max(mute_end_f)),
+                    None => (god_start_f, mute_end_f),
+                };
+                if me_f > ms_f {
+                    windows.push(BgmMuteWindow {
+                        start_ms: frames_to_ms(ms_f),
+                        end_ms: frames_to_ms(me_f),
+                        fade_out_ms: GOD_BGM_FADE_OUT_MS,
+                        fade_in_ms: if me_f <= piece_s { 0 } else { GOD_BGM_FADE_IN_MS },
+                    });
+                }
+            } else {
+                match active_range {
+                    Some((_, ref mut cur_end)) => *cur_end = (*cur_end).max(end_f),
+                    None => active_range = Some((god_start_f, end_f)),
                 }
             }
         } else if let Some((ms_f, me_f)) = active_range.take() {

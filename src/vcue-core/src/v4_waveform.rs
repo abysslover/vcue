@@ -4,7 +4,7 @@
 //! WAV data chunks directly from disk without ever loading full-chapter uncompressed PCM.
 //! Respects `compute_god_bgm_mute_windows` so God's word spans have exact `0.0` music peaks.
 
-use crate::v4_bgm_ops::{compute_god_bgm_mute_windows, is_god_speaker};
+use crate::v4_bgm_ops::{compute_god_bgm_mute_windows_with_root, is_god_speaker};
 use crate::v4_workflow::{line_audio_duration_frames, resolve_workspace_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -255,7 +255,8 @@ pub fn compute_chapter_waveform_summary(
         .iter()
         .map(|s| (s.shot_id.clone(), s.start_frame, s.end_frame))
         .collect();
-    let mute_windows = compute_god_bgm_mute_windows(project, &exported_spans, fps);
+    let mute_windows =
+        compute_god_bgm_mute_windows_with_root(Some(workspace_dir), project, &exported_spans, fps);
     let mut god_windows: Vec<(f32, f32)> = mute_windows
         .iter()
         .filter_map(|w| {

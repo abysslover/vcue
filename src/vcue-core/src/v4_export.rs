@@ -6,8 +6,8 @@
 //! - Exact probed frame verification (`probed_frames == total_frames && total_frames > 0`).
 
 use crate::v4_bgm_ops::{
-    build_selected_bgm_mix_span, compute_god_bgm_mute_windows, resolve_bgm_regions_to_mix_spans,
-    validate_selected_bgm_candidate_for_export,
+    build_selected_bgm_mix_span, compute_god_bgm_mute_windows_with_root,
+    resolve_bgm_regions_to_mix_spans, validate_selected_bgm_candidate_for_export,
 };
 use crate::v4_subtitles::{build_chapter_srt_string, write_srt_atomic};
 use crate::v4_workflow::{resolve_workspace_path, validate_chapter_line_timings};
@@ -554,7 +554,8 @@ pub fn export_v4_chapter_with_options(
         .iter()
         .map(|(sid, start, dur)| (sid.clone(), *start, start.saturating_add(*dur)))
         .collect();
-    let god_mute_windows = compute_god_bgm_mute_windows(project, &exported_shot_ranges, fps);
+    let god_mute_windows =
+        compute_god_bgm_mute_windows_with_root(Some(root), project, &exported_shot_ranges, fps);
     let total_duration_sec = (total_frames as f64) / (fps as f64);
 
     let bgm_spans = if !project.chapter.bgm_regions.is_empty() {

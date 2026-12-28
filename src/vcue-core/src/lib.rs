@@ -38,7 +38,8 @@ pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, Dispatc
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
 pub use v4_bgm_ops::{
-    apply_bgm_plan_to_project, compute_god_bgm_mute_windows, import_chapter_bgm_candidate,
+    apply_bgm_plan_to_project, compute_god_bgm_mute_windows,
+    compute_god_bgm_mute_windows_with_root, import_chapter_bgm_candidate,
     is_bgm_candidate_mock, is_god_speaker, resolve_bgm_regions_to_mix_spans,
     select_chapter_bgm_candidate, BgmPieceInput, BgmPlanFile, DEFAULT_CHAPTER_BGM_DUCK_DB,
     DEFAULT_CHAPTER_BGM_GAIN_DB, GOD_BGM_FADE_IN_MS, GOD_BGM_FADE_OUT_MS,

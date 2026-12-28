@@ -10,8 +10,8 @@ use vcue_audio::sync::{build_chapter_audio_mix_wav, BgmMixSpan, VoiceMixSpan};
 use vcue_audio::wav::read_wav_header;
 use vcue_audio::ChapterAudioPlayer;
 use vcue_core::{
-    compute_god_bgm_mute_windows, resolve_bgm_regions_to_mix_spans, select_chapter_bgm_candidate,
-    DEFAULT_CHAPTER_BGM_DUCK_DB, DEFAULT_CHAPTER_BGM_GAIN_DB,
+    compute_god_bgm_mute_windows_with_root, resolve_bgm_regions_to_mix_spans,
+    select_chapter_bgm_candidate, DEFAULT_CHAPTER_BGM_DUCK_DB, DEFAULT_CHAPTER_BGM_GAIN_DB,
 };
 use vcue_gui_primitives::controls::Action;
 
@@ -330,7 +330,12 @@ impl WorkbenchState {
             }
         }
 
-        let god_mutes = compute_god_bgm_mute_windows(&self.project, &exported_spans, fps);
+        let god_mutes = compute_god_bgm_mute_windows_with_root(
+            Some(&self.workspace_dir),
+            &self.project,
+            &exported_spans,
+            fps,
+        );
         let mut bgm_spans: Vec<BgmMixSpan> = if !self.project.chapter.bgm_regions.is_empty() {
             resolve_bgm_regions_to_mix_spans(
                 &self.workspace_dir,
