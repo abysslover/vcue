@@ -298,6 +298,16 @@ impl WebStudioState {
         Ok(())
     }
 
+    pub(crate) fn reload_if_project_changed_on_disk(&mut self) {
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        let disk_sha = workspace_project_sha256(&self.workspace_dir);
+        if disk_sha.is_some() && disk_sha != self.last_saved_project_sha {
+            let _ = self.reload_project_and_history_from_disk();
+        }
+    }
+
     pub fn persist_workspace(&mut self) -> Result<(), String> {
         if self.is_demo {
             return Ok(());

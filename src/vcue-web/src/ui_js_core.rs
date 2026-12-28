@@ -12,6 +12,10 @@ pub const JS_CORE: &str = r#####"(function () {
     exportPart: "",
     busy: false,
     pendingRender: false,
+    pointerDown: false,
+    pointerReleaseTimer: null,
+    handlingClick: 0,
+    blockingDrafts: { cam: {}, el: {}, newset: null, blender: null, addchar: null },
     modal: null,
     toasts: [],
     toastSeq: 0,
@@ -34,6 +38,7 @@ pub const JS_CORE: &str = r#####"(function () {
     blocking: {
       editPhase: "start",
       selectedCharIdx: 0,
+      selectedCharId: null,
       selectedElId: null,
       showNewSet: false,
       show2dPanel: false,
@@ -43,111 +48,57 @@ pub const JS_CORE: &str = r#####"(function () {
     }
   };
 
-  function esc(v) {
-    return String(v == null ? "" : v)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function t(key, fallback) {
-    const map = S.data && S.data.lang && S.data.lang.strings;
-    if (map && typeof map[key] === "string" && map[key].length > 0) return map[key];
-    return fallback !== undefined ? fallback : key;
-  }
-
+  function esc(v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+  function t(key, fallback) { const map = S.data && S.data.lang && S.data.lang.strings; return (map && typeof map[key] === "string" && map[key].length > 0) ? map[key] : (fallback !== undefined ? fallback : key); }
   function tf(key, vars, fallback) {
     let str = t(key, fallback);
-    if (vars) {
-      for (const k of Object.keys(vars)) {
-        str = str.split("{" + k + "}").join(String(vars[k]));
-      }
-    }
+    if (vars) { for (const k of Object.keys(vars)) str = str.split("{" + k + "}").join(String(vars[k])); }
     return str;
   }
-
   function baseName(p) {
     if (!p) return "";
     const norm = String(p).replace(/\\/g, "/").replace(/\/+$/, "");
     const idx = norm.lastIndexOf("/");
     return idx >= 0 ? norm.slice(idx + 1) : norm;
   }
-
   function fmtTimecode(frames, fps) {
-    const f = Math.max(1, fps || 24);
-    const totalSec = Math.round((frames || 0) / f);
-    const m = Math.floor(totalSec / 60);
-    const s = totalSec % 60;
-    return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+    const totalSec = Math.round((frames || 0) / Math.max(1, fps || 24));
+    return String(Math.floor(totalSec / 60)).padStart(2, "0") + ":" + String(totalSec % 60).padStart(2, "0");
   }
 
-  function fmtBytes(n) {
-    if (!n || n < 1024) return (n || 0) + " B";
-    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
-    return (n / 1048576).toFixed(1) + " MB";
-  }
-
+  function fmtBytes(n) { return (!n || n < 1024) ? ((n || 0) + " B") : (n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB"); }
   function mediaUrl(relPath, sha) {
     if (!relPath) return "";
-    const encoded = String(relPath)
-      .replace(/^\/+/, "")
-      .split("/")
-      .map(encodeURIComponent)
-      .join("/");
+    const encoded = String(relPath).replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
     return "/api/media/" + encoded + (sha ? "?v=" + encodeURIComponent(String(sha).slice(0, 10)) : "");
   }
-
   function orderedShots() {
     if (!S.data || !S.data.project) return [];
     const proj = S.data.project;
     const byId = new Map((proj.shots || []).map((sh) => [sh.id, sh]));
-    const out = [];
-    for (const id of (proj.chapter && proj.chapter.shot_ids) || []) {
-      const sh = byId.get(id);
-      if (sh) out.push(sh);
-    }
-    return out;
+    return ((proj.chapter && proj.chapter.shot_ids) || []).map((id) => byId.get(id)).filter(Boolean);
   }
-
   function tierLabel(tier) {
     const k = String(tier || "standard").toLowerCase();
-    if (k === "draft") return t("plan.tier.draft", "Draft");
-    if (k === "highlight") return t("plan.tier.highlight", "Highlight");
-    return t("plan.tier.standard", "Standard");
+    return k === "draft" ? t("plan.tier.draft", "Draft") : (k === "highlight" ? t("plan.tier.highlight", "Highlight") : t("plan.tier.standard", "Standard"));
   }
-
   function tierPillClass(tier) {
     const k = String(tier || "standard").toLowerCase();
-    if (k === "draft") return "pill-draft";
-    if (k === "highlight") return "pill-highlight";
-    return "pill-standard";
+    return k === "draft" ? "pill-draft" : (k === "highlight" ? "pill-highlight" : "pill-standard");
   }
-
   function toast(text, kind) {
     const id = ++S.toastSeq;
     S.toasts.push({ id, text: String(text || ""), kind: kind || "info" });
     renderToasts();
-    setTimeout(() => {
-      S.toasts = S.toasts.filter((x) => x.id !== id);
-      renderToasts();
-    }, 4200);
+    setTimeout(() => { S.toasts = S.toasts.filter((x) => x.id !== id); renderToasts(); }, 4200);
   }
-
   function renderToasts() {
     const root = document.getElementById("toast-root");
-    if (!root) return;
-    root.innerHTML = S.toasts
-      .map((item) => '<div class="toast ' + esc(item.kind) + '">' + esc(item.text) + "</div>")
-      .join("");
+    if (root) root.innerHTML = S.toasts.map((item) => '<div class="toast ' + esc(item.kind) + '">' + esc(item.text) + "</div>").join("");
   }
-
   function applyTheme(theme) {
     let light = theme === "light";
-    if (theme === "system" && window.matchMedia) {
-      light = window.matchMedia("(prefers-color-scheme: light)").matches;
-    }
+    if (theme === "system" && window.matchMedia) light = window.matchMedia("(prefers-color-scheme: light)").matches;
     document.body.className = light ? "theme-light" : "theme-dark";
   }
 
@@ -160,7 +111,17 @@ pub const JS_CORE: &str = r#####"(function () {
   function shotPayload(x, extra) { const id = shotIdFrom(x); return Object.assign(id ? { shot_id: id } : (typeof x === "number" ? { shot_idx: x } : {}), extra || {}); }
   function linePayload(x, extra) { const id = lineIdFrom(x); return Object.assign(id ? { line_id: id } : (typeof x === "number" ? { line_idx: x } : {}), extra || {}); }
   function sheetPayload(x, extra) { const id = sheetIdFrom(x); return Object.assign(id ? { sheet_id: id } : (typeof x === "number" ? { sheet_idx: x } : {}), extra || {}); }
-  function isRenderDeferred() { return Boolean(S.modal || isEditableTarget(document.activeElement)); }
+  function isMediaPlayingInMain() {
+    const main = document.getElementById("studio-main");
+    if (!main) return false;
+    for (const m of main.querySelectorAll("video, audio")) {
+      if (!m.paused && !m.ended) return true;
+    }
+    return false;
+  }
+  function isRenderDeferred() {
+    return Boolean(S.modal || S.pointerDown || S.handlingClick > 0 || isEditableTarget(document.activeElement) || isMediaPlayingInMain());
+  }
   function flushPendingRender() { if (S.pendingRender && !S.busy && !isRenderDeferred()) { S.pendingRender = false; render(); } }
 
   function hydrateState(stateObj) {
@@ -626,7 +587,7 @@ pub const JS_CORE: &str = r#####"(function () {
   }
 
   async function handleCoreAction(act, el) {
-    const enterStudio = (res) => { if (res) { S.showStart = false; S.activeTab = "watch"; if (window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData(); render(); } };
+    const enterStudio = (res) => { if (res) { S.showStart = false; S.activeTab = "watch"; S.blockingDrafts = { cam: {}, el: {}, newset: null, blender: null, addchar: null }; if (window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData(); render(); } };
     switch (act) {
       case "tab": S.activeTab = el.dataset.tab || "watch"; S.showStart = false; if (S.activeTab === "watch" && window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData(); render(); return true;
       case "toggle-start": S.showStart = !S.showStart; render(); return true;
@@ -713,6 +674,24 @@ pub const JS_CORE: &str = r#####"(function () {
   }
 
   function bindGlobalEvents() {
+    const onPtrDown = () => {
+      S.pointerDown = true;
+      if (S.pointerReleaseTimer) { clearTimeout(S.pointerReleaseTimer); S.pointerReleaseTimer = null; }
+    };
+    const onPtrUp = () => {
+      if (!S.pointerDown) return;
+      if (S.pointerReleaseTimer) clearTimeout(S.pointerReleaseTimer);
+      S.pointerReleaseTimer = setTimeout(() => { S.pointerReleaseTimer = null; S.pointerDown = false; flushPendingRender(); }, 40);
+    };
+    document.addEventListener("pointerdown", onPtrDown, true);
+    document.addEventListener("mousedown", onPtrDown, true);
+    document.addEventListener("pointerup", onPtrUp, true);
+    document.addEventListener("mouseup", onPtrUp, true);
+    document.addEventListener("pointercancel", onPtrUp, true);
+    window.addEventListener("blur", () => { if (S.pointerDown) { S.pointerDown = false; flushPendingRender(); } });
+    document.addEventListener("pause", () => { if (S.pendingRender) flushPendingRender(); }, true);
+    document.addEventListener("ended", () => { if (S.pendingRender) flushPendingRender(); }, true);
+
     document.addEventListener("click", async (ev) => {
       const modalBg = ev.target && ev.target.id === "modal-root";
       if (modalBg) { S.modal = null; renderModal(); flushPendingRender(); return; }
@@ -720,13 +699,19 @@ pub const JS_CORE: &str = r#####"(function () {
       if (!btn) return;
       ev.stopPropagation();
       const act = btn.dataset.act;
-      if (await handleCoreAction(act, btn)) return;
-      if (window.VCUE.handleWatchAction && await window.VCUE.handleWatchAction(act, btn)) return;
-      if (window.VCUE.handlePlanCharsAction && await window.VCUE.handlePlanCharsAction(act, btn)) return;
-      if (window.VCUE.handleBlockingAction && await window.VCUE.handleBlockingAction(act, btn)) return;
-      if (window.VCUE.handleFirstFrameAction && await window.VCUE.handleFirstFrameAction(act, btn)) return;
-      if (window.VCUE.handleBgmCandidateAction && await window.VCUE.handleBgmCandidateAction(act, btn)) return;
-      if (window.VCUE.handleAudioVideoAction && await window.VCUE.handleAudioVideoAction(act, btn)) return;
+      S.handlingClick++;
+      try {
+        if (await handleCoreAction(act, btn)) return;
+        if (window.VCUE.handleWatchAction && await window.VCUE.handleWatchAction(act, btn)) return;
+        if (window.VCUE.handlePlanCharsAction && await window.VCUE.handlePlanCharsAction(act, btn)) return;
+        if (window.VCUE.handleBlockingAction && await window.VCUE.handleBlockingAction(act, btn)) return;
+        if (window.VCUE.handleFirstFrameAction && await window.VCUE.handleFirstFrameAction(act, btn)) return;
+        if (window.VCUE.handleBgmCandidateAction && await window.VCUE.handleBgmCandidateAction(act, btn)) return;
+        if (window.VCUE.handleAudioVideoAction && await window.VCUE.handleAudioVideoAction(act, btn)) return;
+      } finally {
+        S.handlingClick = Math.max(0, S.handlingClick - 1);
+        flushPendingRender();
+      }
     });
 
     document.addEventListener("change", async (ev) => {
@@ -766,6 +751,7 @@ pub const JS_CORE: &str = r#####"(function () {
         return;
       }
       if (window.VCUE.handleWatchInput) window.VCUE.handleWatchInput(act, el);
+      if (window.VCUE.handleBlockingInput) window.VCUE.handleBlockingInput(act, el);
       if (window.VCUE.handleAudioVideoInput) window.VCUE.handleAudioVideoInput(act, el);
     });
 

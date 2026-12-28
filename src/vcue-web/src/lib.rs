@@ -4,6 +4,7 @@
 
 pub mod api_bgm;
 pub mod api_blocking;
+mod api_blocking_blender;
 pub mod api_edit;
 mod api_edit_audio;
 pub mod api_keyframe;

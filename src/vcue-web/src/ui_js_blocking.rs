@@ -19,6 +19,36 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     const n = Number(v || 0);
     return isFinite(n) ? Number(n.toFixed(2)) : 0;
   }
+  function bDrafts() {
+    if (!S.blockingDrafts) S.blockingDrafts = { cam: {}, el: {}, newset: null, blender: null, addchar: null };
+    return S.blockingDrafts;
+  }
+  function camDraftFor(shotId) { return (bDrafts().cam && bDrafts().cam[shotId]) || {}; }
+  function elDraftFor(elKey) { return (bDrafts().el && bDrafts().el[elKey]) || {}; }
+  function recordBlockingDraft(el) {
+    const d = bDrafts();
+    const scope = el.dataset.draftScope || "";
+    const key = el.dataset.draftKey || "";
+    const val = el.type === "checkbox" ? Boolean(el.checked) : el.value;
+    if (scope === "cam") {
+      const sid = el.dataset.shotId || S.selectedShotId || "";
+      if (!sid || !key) return;
+      if (!d.cam[sid]) d.cam[sid] = {};
+      d.cam[sid][key] = val;
+    } else if (scope === "el") {
+      const ek = el.dataset.elKey || "";
+      if (!ek || !key) return;
+      if (!d.el[ek]) d.el[ek] = {};
+      d.el[ek][key] = val;
+    } else if (scope === "newset") {
+      if (!d.newset) d.newset = {};
+      d.newset[key] = val;
+    } else if (scope === "blender") {
+      d.blender = val;
+    } else if (scope === "addchar") {
+      d.addchar = val;
+    }
+  }
 
   function render2dPanel(d, selIdx, shotId, blk) {
     const sidAttr = ' data-shot-id="' + esc(shotId) + '" data-shot-idx="' + selIdx + '"';
@@ -55,7 +85,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                       : '<div class="kf-thumb"></div>') +
                     '<div class="kf-foot">' +
                       '<span class="mono">#' + (ki + 1) + "</span>" +
-                      '<button class="btn btn-xs btn-danger" data-act="blk-2d-rm-kf"' + sidAttr + ' data-kf-idx="' + ki + '" title="Remove">×</button>' +
+                      '<button class="btn btn-xs btn-danger" data-act="blk-2d-rm-kf"' + sidAttr + ' data-kf-path="' + esc(kf.path || "") + '" title="Remove">×</button>' +
                     "</div>" +
                   "</div>"
                 ).join("") +
@@ -98,14 +128,17 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         "</div>" +
       "</div>" +
       (bState.showNewSet
-        ? '<div class="set-el-form">' +
-            '<div class="compact-grid-2">' +
-              '<input id="blk-new-set-id" type="text" placeholder="set_courtyard" />' +
-              '<input id="blk-new-set-name" type="text" placeholder="Stone Courtyard" />' +
-            "</div>" +
-            '<div class="row"><button class="btn btn-xs btn-primary" data-act="blk-set-create"' + sidAttr + '>Create & Attach Set</button>' +
-            '<button class="btn btn-xs" data-act="blk-set-new-toggle">Cancel</button></div>' +
-          "</div>"
+        ? (() => {
+            const nsd = bDrafts().newset || {};
+            return '<div class="set-el-form">' +
+              '<div class="compact-grid-2">' +
+                '<input id="blk-new-set-id" type="text" value="' + esc(nsd.id || "") + '" placeholder="set_courtyard" data-input="blk-draft" data-draft-scope="newset" data-draft-key="id" />' +
+                '<input id="blk-new-set-name" type="text" value="' + esc(nsd.name || "") + '" placeholder="Stone Courtyard" data-input="blk-draft" data-draft-scope="newset" data-draft-key="name" />' +
+              "</div>" +
+              '<div class="row"><button class="btn btn-xs btn-primary" data-act="blk-set-create"' + sidAttr + '>Create & Attach Set</button>' +
+              '<button class="btn btn-xs" data-act="blk-set-new-toggle">Cancel</button></div>' +
+            "</div>";
+          })()
         : "") +
       (activeSet
         ? '<div class="row-between">' +
@@ -130,32 +163,40 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                 ).join("") +
               "</div>" +
               (selEl
-                ? '<div class="set-el-form">' +
-                    '<div class="compact-grid-2">' +
-                      '<div><label class="field-label">Name</label><input id="blk-el-name" type="text" value="' + esc(selEl.name || "") + '" /></div>' +
-                      '<div><label class="field-label">Kind</label><select id="blk-el-kind">' +
-                        ELEMENT_KINDS.map((k) => '<option value="' + k + '"' + (selEl.kind === k ? " selected" : "") + ">" + k + "</option>").join("") +
-                      "</select></div>" +
-                    "</div>" +
-                    '<div class="compact-grid-3">' +
-                      '<div><label class="field-label">Pos X</label><input id="blk-el-px" type="number" step="0.1" value="' + esc(fmtNum((selEl.position || [0, 0, 0])[0])) + '" /></div>' +
-                      '<div><label class="field-label">Pos Y</label><input id="blk-el-py" type="number" step="0.1" value="' + esc(fmtNum((selEl.position || [0, 0, 0])[1])) + '" /></div>' +
-                      '<div><label class="field-label">Pos Z</label><input id="blk-el-pz" type="number" step="0.1" value="' + esc(fmtNum((selEl.position || [0, 0, 0])[2])) + '" /></div>' +
-                    "</div>" +
-                    '<div class="compact-grid-3">' +
-                      '<div><label class="field-label">Size W(X)</label><input id="blk-el-sx" type="number" step="0.1" min="0.1" value="' + esc(fmtNum((selEl.size || [1, 1, 1])[0])) + '" /></div>' +
-                      '<div><label class="field-label">Size H(Y)</label><input id="blk-el-sy" type="number" step="0.1" min="0.1" value="' + esc(fmtNum((selEl.size || [1, 1, 1])[1])) + '" /></div>' +
-                      '<div><label class="field-label">Size D(Z)</label><input id="blk-el-sz" type="number" step="0.1" min="0.1" value="' + esc(fmtNum((selEl.size || [1, 1, 1])[2])) + '" /></div>' +
-                    "</div>" +
-                    '<div class="row-between">' +
-                      '<div class="row">' +
-                        '<label class="field-label" style="margin:0">Yaw</label>' +
-                        '<input id="blk-el-yaw" type="number" step="5" style="width:74px" value="' + esc(fmtNum(selEl.yaw_deg)) + '" />' +
-                        '<label class="inline-check"><input id="blk-el-hidden" type="checkbox" ' + (selEl.is_hidden_volume ? "checked" : "") + " />" + esc(t("blocking.set.hidden_volume", "Hidden Volume")) + "</label>" +
+                ? (() => {
+                    const ek = activeSet.id + "|" + selEl.id;
+                    const ed = elDraftFor(ek);
+                    const eAttr = ' data-draft-scope="el" data-el-key="' + esc(ek) + '"';
+                    const ev = (k, fb) => (ed[k] !== undefined ? ed[k] : fb);
+                    const eKind = ev("kind", selEl.kind);
+                    const eHid = ed.hidden !== undefined ? Boolean(ed.hidden) : Boolean(selEl.is_hidden_volume);
+                    return '<div class="set-el-form">' +
+                      '<div class="compact-grid-2">' +
+                        '<div><label class="field-label">Name</label><input id="blk-el-name" type="text" value="' + esc(ev("name", selEl.name || "")) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="name" /></div>' +
+                        '<div><label class="field-label">Kind</label><select id="blk-el-kind" data-change="blk-draft"' + eAttr + ' data-draft-key="kind">' +
+                          ELEMENT_KINDS.map((k) => '<option value="' + k + '"' + (eKind === k ? " selected" : "") + ">" + k + "</option>").join("") +
+                        "</select></div>" +
                       "</div>" +
-                      '<button class="btn btn-xs btn-primary" data-act="blk-el-save" data-set-id="' + esc(activeSet.id) + '" data-el-id="' + esc(selEl.id) + '">' + esc(t("blocking.set.save", "Save Set")) + "</button>" +
-                    "</div>" +
-                  "</div>"
+                      '<div class="compact-grid-3">' +
+                        '<div><label class="field-label">Pos X</label><input id="blk-el-px" type="number" step="0.1" value="' + esc(ev("px", fmtNum((selEl.position || [0, 0, 0])[0]))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="px" /></div>' +
+                        '<div><label class="field-label">Pos Y</label><input id="blk-el-py" type="number" step="0.1" value="' + esc(ev("py", fmtNum((selEl.position || [0, 0, 0])[1]))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="py" /></div>' +
+                        '<div><label class="field-label">Pos Z</label><input id="blk-el-pz" type="number" step="0.1" value="' + esc(ev("pz", fmtNum((selEl.position || [0, 0, 0])[2]))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="pz" /></div>' +
+                      "</div>" +
+                      '<div class="compact-grid-3">' +
+                        '<div><label class="field-label">Size W(X)</label><input id="blk-el-sx" type="number" step="0.1" min="0.1" value="' + esc(ev("sx", fmtNum((selEl.size || [1, 1, 1])[0]))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="sx" /></div>' +
+                        '<div><label class="field-label">Size H(Y)</label><input id="blk-el-sy" type="number" step="0.1" min="0.1" value="' + esc(ev("sy", fmtNum((selEl.size || [1, 1, 1])[1]))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="sy" /></div>' +
+                        '<div><label class="field-label">Size D(Z)</label><input id="blk-el-sz" type="number" step="0.1" min="0.1" value="' + esc(ev("sz", fmtNum((selEl.size || [1, 1, 1])[2]))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="sz" /></div>' +
+                      "</div>" +
+                      '<div class="row-between">' +
+                        '<div class="row">' +
+                          '<label class="field-label" style="margin:0">Yaw</label>' +
+                          '<input id="blk-el-yaw" type="number" step="5" style="width:74px" value="' + esc(ev("yaw", fmtNum(selEl.yaw_deg))) + '" data-input="blk-draft"' + eAttr + ' data-draft-key="yaw" />' +
+                          '<label class="inline-check"><input id="blk-el-hidden" type="checkbox" ' + (eHid ? "checked" : "") + ' data-change="blk-draft"' + eAttr + ' data-draft-key="hidden" />' + esc(t("blocking.set.hidden_volume", "Hidden Volume")) + "</label>" +
+                        "</div>" +
+                        '<button class="btn btn-xs btn-primary" data-act="blk-el-save" data-set-id="' + esc(activeSet.id) + '" data-el-id="' + esc(selEl.id) + '">' + esc(t("blocking.set.save", "Save Set")) + "</button>" +
+                      "</div>" +
+                    "</div>";
+                  })()
                 : ""))
         : '<div class="section-sub">Select or create a Shared Spatial Set to place architecture, doorways, altars, and hidden volumes.</div>') +
     "</section>";
@@ -173,16 +214,22 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     const light = blk.lighting || { sun_azimuth_deg: 145, sun_elevation_deg: 28, rainbow_arc: false };
     const blender = d.blender || { found: false };
     const passes = blk.passes || {};
-    const cfgBin = (d.prefs && d.prefs.blender_bin) || "";
+    const cfgBin = bDrafts().blender != null ? bDrafts().blender : ((d.prefs && d.prefs.blender_bin) || "");
+    const addCharSel = bDrafts().addchar;
+    const camD = camDraftFor(shotId);
+    const phaseKey = bState.editPhase === "end" ? "end" : "start";
+    const camPos = (bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5];
+    const cdv = (k, fb) => (camD[k] !== undefined ? camD[k] : fmtNum(fb));
+    const cDraftAttr = ' data-input="blk-draft" data-draft-scope="cam"' + sidAttr;
 
     const charsCard =
       '<section class="card" style="display:flex;flex-direction:column;gap:9px">' +
         '<div class="row-between">' +
           '<h3 class="section-title">' + esc(t("blocking.chars.title", "Characters & Key Poses")) + "</h3>" +
           '<div class="row">' +
-            '<select id="blk-add-char-sel" style="width:auto;max-width:150px">' +
-              sheets.map((sh) => '<option value="' + esc(sh.id) + '">' + esc(sh.character_id || sh.id) + "</option>").join("") +
-              '<option value="__custom__">Custom Character</option>' +
+            '<select id="blk-add-char-sel" style="width:auto;max-width:150px" data-change="blk-draft" data-draft-scope="addchar">' +
+              sheets.map((sh) => '<option value="' + esc(sh.id) + '"' + (addCharSel === sh.id ? " selected" : "") + '>' + esc(sh.character_id || sh.id) + "</option>").join("") +
+              '<option value="__custom__"' + (addCharSel === "__custom__" ? " selected" : "") + '>Custom Character</option>' +
             "</select>" +
             '<button class="btn btn-xs btn-primary" data-act="blk-char-add"' + sidAttr + '>' + esc(t("blocking.chars.add", "+ Add")) + "</button>" +
           "</div>" +
@@ -190,37 +237,40 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         (chars.length === 0
           ? '<div class="section-sub">' + esc(t("blocking.chars.empty", "No characters placed in this shot yet.")) + "</div>"
           : chars.map((ch, ci) => {
-              const route = routedViewText(ev, ch.character_id);
+              const cid = ch.character_id || "";
+              const cidAttr = ' data-char-id="' + esc(cid) + '"';
+              const route = routedViewText(ev, cid);
               const isEnd = bState.editPhase === "end";
               const pos = (isEnd ? ch.end_pos : ch.start_pos) || [0, 0, 0];
               const yaw = isEnd ? (ch.end_yaw_deg || 0) : (ch.start_yaw_deg || 0);
-              return '<div class="char-block-card' + (ci === bState.selectedCharIdx ? " selected" : "") + '">' +
+              const isSel = bState.selectedCharId ? (bState.selectedCharId === cid) : (ci === bState.selectedCharIdx);
+              return '<div class="char-block-card' + (isSel ? " selected" : "") + '">' +
                 '<div class="row-between">' +
                   '<div class="row">' +
-                    '<button class="btn btn-xs btn-ghost" style="padding:2px 4px;font-weight:700;color:var(--text)" data-act="blk-char-select" data-char-idx="' + ci + '">' + esc(ch.label || ch.character_id) + "</button>" +
+                    '<button class="btn btn-xs btn-ghost" style="padding:2px 4px;font-weight:700;color:var(--text)" data-act="blk-char-select"' + cidAttr + '>' + esc(ch.label || cid) + "</button>" +
                     (route ? '<span class="routed-badge" title="' + esc(t("blocking.chars.routed_view", "4-View Route")) + '">' + esc(route) + "</span>" : "") +
                   "</div>" +
-                  '<button class="btn btn-xs btn-danger" data-act="blk-char-remove"' + sidAttr + ' data-char-idx="' + ci + '">×</button>' +
+                  '<button class="btn btn-xs btn-danger" data-act="blk-char-remove"' + sidAttr + cidAttr + '>×</button>' +
                 "</div>" +
                 '<div class="compact-grid-2">' +
                   '<div><label class="field-label">' + esc(t("blocking.chars.start_pose", "Start Pose")) + "</label>" +
-                    '<select data-change="blk-char-field"' + sidAttr + ' data-char-idx="' + ci + '" data-field="start_pose">' +
+                    '<select data-change="blk-char-field"' + sidAttr + cidAttr + ' data-field="start_pose">' +
                       presets.map((pr) => '<option value="' + esc(pr.id) + '"' + (ch.start_pose === pr.id ? " selected" : "") + ">" + esc(poseLabel(pr.id)) + "</option>").join("") +
                     "</select></div>" +
                   '<div><label class="field-label">' + esc(t("blocking.chars.end_pose", "End Pose")) + "</label>" +
-                    '<select data-change="blk-char-field"' + sidAttr + ' data-char-idx="' + ci + '" data-field="end_pose">' +
+                    '<select data-change="blk-char-field"' + sidAttr + cidAttr + ' data-field="end_pose">' +
                       presets.map((pr) => '<option value="' + esc(pr.id) + '"' + (ch.end_pose === pr.id ? " selected" : "") + ">" + esc(poseLabel(pr.id)) + "</option>").join("") +
                     "</select></div>" +
                 "</div>" +
                 '<div class="stage-coords-bar">' +
-                  '<div><label class="field-label">' + (isEnd ? "End X" : "Start X") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[0])) + '" data-change="blk-char-coord"' + sidAttr + ' data-char-idx="' + ci + '" data-axis="0" /></div>' +
-                  '<div><label class="field-label">' + (isEnd ? "End Y" : "Start Y") + '</label><input type="number" step="0.05" value="' + esc(fmtNum(pos[1])) + '" data-change="blk-char-coord"' + sidAttr + ' data-char-idx="' + ci + '" data-axis="1" /></div>' +
-                  '<div><label class="field-label">' + (isEnd ? "End Z" : "Start Z") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[2])) + '" data-change="blk-char-coord"' + sidAttr + ' data-char-idx="' + ci + '" data-axis="2" /></div>' +
-                  '<div><label class="field-label">' + esc(t("blocking.chars.yaw", "Yaw")) + '°</label><input type="number" step="15" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw"' + sidAttr + ' data-char-idx="' + ci + '" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End X" : "Start X") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[0])) + '" data-change="blk-char-coord"' + sidAttr + cidAttr + ' data-axis="0" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End Y" : "Start Y") + '</label><input type="number" step="0.05" value="' + esc(fmtNum(pos[1])) + '" data-change="blk-char-coord"' + sidAttr + cidAttr + ' data-axis="1" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End Z" : "Start Z") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[2])) + '" data-change="blk-char-coord"' + sidAttr + cidAttr + ' data-axis="2" /></div>' +
+                  '<div><label class="field-label">' + esc(t("blocking.chars.yaw", "Yaw")) + '°</label><input type="number" step="15" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw"' + sidAttr + cidAttr + ' /></div>' +
                 "</div>" +
-                '<input type="range" min="-180" max="180" step="5" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw"' + sidAttr + ' data-char-idx="' + ci + '" />' +
+                '<input type="range" min="-180" max="180" step="5" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw"' + sidAttr + cidAttr + ' />' +
                 (ch.start_pose === "custom" || ch.end_pose === "custom"
-                  ? '<input type="text" value="' + esc(ch.custom_pose_note || "") + '" placeholder="Custom pose note..." data-blur="blk-char-note" data-orig="' + esc(ch.custom_pose_note || "") + '"' + sidAttr + ' data-char-idx="' + ci + '" />'
+                  ? '<input type="text" value="' + esc(ch.custom_pose_note || "") + '" placeholder="Custom pose note..." data-blur="blk-char-note" data-orig="' + esc(ch.custom_pose_note || "") + '"' + sidAttr + cidAttr + ' />'
                   : "") +
               "</div>";
             }).join("")) +
@@ -233,14 +283,14 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           '<button class="btn btn-xs btn-primary" data-act="blk-save-cam-light"' + sidAttr + '>' + esc(t("blocking.camera.save", "Save Blocking")) + "</button>" +
         "</div>" +
         '<div class="compact-grid-3">' +
-          '<div><label class="field-label">' + esc(t("blocking.camera.focal", "Focal (mm)")) + '</label><input id="blk-cam-focal" type="number" min="12" max="200" step="1" value="' + esc(fmtNum(cam.focal_mm || 35)) + '" /></div>' +
-          '<div><label class="field-label">' + esc(t("blocking.camera.sun_az", "Sun Azimuth")) + '°</label><input id="blk-sun-az" type="number" min="0" max="360" step="5" value="' + esc(fmtNum(light.sun_azimuth_deg || 145)) + '" /></div>' +
-          '<div><label class="field-label">' + esc(t("blocking.camera.sun_el", "Sun Elevation")) + '°</label><input id="blk-sun-el" type="number" min="0" max="90" step="2" value="' + esc(fmtNum(light.sun_elevation_deg || 28)) + '" /></div>' +
+          '<div><label class="field-label">' + esc(t("blocking.camera.focal", "Focal (mm)")) + '</label><input id="blk-cam-focal" type="number" min="12" max="200" step="1" value="' + esc(cdv("focal", cam.focal_mm || 35)) + '"' + cDraftAttr + ' data-draft-key="focal" /></div>' +
+          '<div><label class="field-label">' + esc(t("blocking.camera.sun_az", "Sun Azimuth")) + '°</label><input id="blk-sun-az" type="number" min="0" max="360" step="5" value="' + esc(cdv("sun_az", light.sun_azimuth_deg || 145)) + '"' + cDraftAttr + ' data-draft-key="sun_az" /></div>' +
+          '<div><label class="field-label">' + esc(t("blocking.camera.sun_el", "Sun Elevation")) + '°</label><input id="blk-sun-el" type="number" min="0" max="90" step="2" value="' + esc(cdv("sun_el", light.sun_elevation_deg || 28)) + '"' + cDraftAttr + ' data-draft-key="sun_el" /></div>' +
         "</div>" +
         '<div class="compact-grid-3">' +
-          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End X" : "Cam X") + '</label><input id="blk-cam-x" type="number" step="0.2" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[0])) + '" /></div>' +
-          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Y" : "Cam Y") + '</label><input id="blk-cam-y" type="number" step="0.1" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[1])) + '" /></div>' +
-          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Z" : "Cam Z") + '</label><input id="blk-cam-z" type="number" step="0.2" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[2])) + '" /></div>' +
+          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End X" : "Cam X") + '</label><input id="blk-cam-x" type="number" step="0.2" value="' + esc(cdv("x_" + phaseKey, camPos[0])) + '"' + cDraftAttr + ' data-draft-key="x_' + phaseKey + '" /></div>' +
+          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Y" : "Cam Y") + '</label><input id="blk-cam-y" type="number" step="0.1" value="' + esc(cdv("y_" + phaseKey, camPos[1])) + '"' + cDraftAttr + ' data-draft-key="y_' + phaseKey + '" /></div>' +
+          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Z" : "Cam Z") + '</label><input id="blk-cam-z" type="number" step="0.2" value="' + esc(cdv("z_" + phaseKey, camPos[2])) + '"' + cDraftAttr + ' data-draft-key="z_' + phaseKey + '" /></div>' +
         "</div>" +
         '<label class="inline-check"><input id="blk-rainbow-arc" type="checkbox" ' + (light.rainbow_arc ? "checked" : "") + ' data-change="blk-toggle-rainbow"' + sidAttr + ' />' +
           esc(t("blocking.camera.rainbow", "42° Anti-Solar Rainbow Arc")) + "</label>" +
@@ -286,7 +336,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           blenderBadge +
         "</div>" +
         '<div class="row" style="flex-wrap:nowrap">' +
-          '<input id="blk-blender-bin" type="text" value="' + esc(cfgBin) + '" placeholder="' + esc(blender.path || t("blocking.blender.bin_path", "Blender Binary Path")) + '" />' +
+          '<input id="blk-blender-bin" type="text" value="' + esc(cfgBin) + '" placeholder="' + esc(blender.path || t("blocking.blender.bin_path", "Blender Binary Path")) + '" data-input="blk-draft" data-draft-scope="blender" />' +
           '<button class="btn btn-sm" data-act="blk-save-blender-bin">' + esc(t("blocking.blender.save_path", "Save Path")) + "</button>" +
         "</div>" +
         '<div class="row">' +
@@ -432,10 +482,12 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         setObj: setObj,
         aspect: aspect,
         onCommit: async (updatedBlk) => {
-          await apiPost("/api/blocking/shot/update", shotPayload(shotId, { blocking: updatedBlk }), { silent: true });
+          const res = await apiPost("/api/blocking/shot/update", shotPayload(shotId, { blocking: updatedBlk }), { silent: true });
+          if (res && bDrafts().cam) delete bDrafts().cam[shotId];
         },
         onSelectChar: (idx) => {
           S.blocking.selectedCharIdx = idx;
+          S.blocking.selectedCharId = (blk.characters && blk.characters[idx]) ? blk.characters[idx].character_id : null;
           render();
         },
         onSelectElement: (id) => {
@@ -489,9 +541,8 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       return true;
     }
     if (act === "blk-2d-rm-kf") {
-      await apiPost("/api/blocking/2d/remove-keyframe", shotPayload(shotId, {
-        index: parseInt(el.dataset.kfIdx || "0", 10)
-      }));
+      const kfPath = el.dataset.kfPath || "";
+      await apiPost("/api/blocking/2d/remove-keyframe", shotPayload(shotId, kfPath ? { kf_path: kfPath } : { index: parseInt(el.dataset.kfIdx || "0", 10) }));
       return true;
     }
     if (act === "blk-2d-render") {
@@ -524,6 +575,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       });
       if (res) {
         S.blocking.showNewSet = false;
+        bDrafts().newset = null;
         await saveShotBlocking(shotId, (b) => { b.set_id = rawId; }, true);
       }
       return true;
@@ -578,11 +630,17 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       target.yaw_deg = gf("blk-el-yaw", 0);
       const hid = document.getElementById("blk-el-hidden");
       target.is_hidden_volume = Boolean(hid && hid.checked) || target.kind === "occlusion_volume";
-      await apiPost("/api/blocking/set/upsert", { set: copy });
+      const res = await apiPost("/api/blocking/set/upsert", { set: copy });
+      if (res && bDrafts().el) { delete bDrafts().el[st.id + "|" + target.id]; render(); }
       return true;
     }
     if (act === "blk-char-select") {
-      S.blocking.selectedCharIdx = parseInt(el.dataset.charIdx || "0", 10) || 0;
+      const cid = el.dataset.charId || null;
+      S.blocking.selectedCharId = cid;
+      const sh = shotById(S.selectedShotId);
+      const chars = (sh && sh.blocking && sh.blocking.characters) || [];
+      const found = cid ? chars.findIndex((c) => c.character_id === cid) : -1;
+      if (found >= 0) S.blocking.selectedCharIdx = found;
       render();
       return true;
     }
@@ -594,36 +652,31 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         const setObj = (proj.sets || []).find((s) => s.id === b.set_id);
         const gy = setObj ? (Number(setObj.ground_y) || 0) : 0;
         const idx = (b.characters || []).length;
+        const baseCid = sh ? sh.id : ("char_" + (idx + 1));
+        let cid = baseCid;
+        let k = 2;
+        while ((b.characters || []).some((c) => c.character_id === cid)) { cid = baseCid + "_" + (k++); }
         b.characters.push({
-          character_id: sh ? sh.id : ("char_" + (idx + 1)),
-          label: sh ? (sh.character_id || sh.id) : ("Character " + (idx + 1)),
-          start_pos: [idx * 0.9, gy, 0],
-          start_yaw_deg: 0,
-          start_pose: "standing",
-          end_pos: [idx * 0.9, gy, 0],
-          end_yaw_deg: 0,
-          end_pose: "standing",
-          custom_pose_note: "",
-          height_m: 1.72,
-          body_width_m: 0.48,
-          is_speaking: false
+          character_id: cid, label: sh ? (sh.character_id || sh.id) : ("Character " + (idx + 1)),
+          start_pos: [idx * 0.9, gy, 0], start_yaw_deg: 0, start_pose: "standing",
+          end_pos: [idx * 0.9, gy, 0], end_yaw_deg: 0, end_pose: "standing",
+          custom_pose_note: "", height_m: 1.72, body_width_m: 0.48, is_speaking: false
         });
         S.blocking.selectedCharIdx = b.characters.length - 1;
+        S.blocking.selectedCharId = cid;
       }, false);
       return true;
     }
     if (act === "blk-char-remove") {
-      const ci = parseInt(el.dataset.charIdx || "0", 10);
-      await saveShotBlocking(shotId, (b) => {
-        b.characters.splice(ci, 1);
-        S.blocking.selectedCharIdx = Math.max(0, Math.min(S.blocking.selectedCharIdx, b.characters.length - 1));
-      }, false);
+      const cid = el.dataset.charId || "";
+      const res = await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: cid, char_op: "remove" }), { silent: false });
+      if (res && S.blocking.selectedCharId === cid) S.blocking.selectedCharId = null;
       return true;
     }
     if (act === "blk-save-cam-light") {
       const gf = (id, fb) => { const n = document.getElementById(id); const v = n ? parseFloat(n.value) : NaN; return isFinite(v) ? v : fb; };
       const rb = document.getElementById("blk-rainbow-arc");
-      await saveShotBlocking(shotId, (b) => {
+      const res = await saveShotBlocking(shotId, (b) => {
         b.camera.focal_mm = Math.max(10, Math.min(250, gf("blk-cam-focal", 35)));
         const nextPos = [gf("blk-cam-x", 0), gf("blk-cam-y", 1.6), gf("blk-cam-z", 5)];
         if (S.blocking.editPhase === "end") {
@@ -637,6 +690,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         b.lighting.sun_elevation_deg = gf("blk-sun-el", 28);
         b.lighting.rainbow_arc = Boolean(rb && rb.checked);
       }, false);
+      if (res && bDrafts().cam) { delete bDrafts().cam[shotId]; render(); }
       return true;
     }
     if (act === "blk-copy-hint") {
@@ -650,7 +704,8 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     if (act === "blk-save-blender-bin") {
       const inp = document.getElementById("blk-blender-bin");
       const val = inp ? inp.value.trim() : "";
-      await apiPost("/api/blocking/set-blender-bin", { path: val || null });
+      const res = await apiPost("/api/blocking/set-blender-bin", { path: val || null });
+      if (res) { bDrafts().blender = null; render(); }
       return true;
     }
     if (act === "blk-blender-render") { await apiPost("/api/blocking/blender/render", shotPayload(shotId)); return true; }
@@ -665,7 +720,9 @@ pub const JS_BLOCKING: &str = r#####"(function () {
   }
 
   async function handleBlockingChange(act, el) {
+    if (act === "blk-draft") { recordBlockingDraft(el); return true; }
     const shotId = el.dataset.shotId || S.selectedShotId || "";
+    const charId = el.dataset.charId || "";
     if (act === "blk-set-select") {
       await saveShotBlocking(shotId, (b) => { b.set_id = el.value || null; }, false);
       S.blocking.selectedElId = null;
@@ -680,34 +737,20 @@ pub const JS_BLOCKING: &str = r#####"(function () {
       return true;
     }
     if (act === "blk-char-field") {
-      const ci = parseInt(el.dataset.charIdx || "0", 10);
-      const field = el.dataset.field;
-      await saveShotBlocking(shotId, (b) => { if (b.characters[ci]) b.characters[ci][field] = el.value; }, true);
+      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", field: el.dataset.field, value: el.value }), { silent: true });
       return true;
     }
     if (act === "blk-char-coord") {
-      const ci = parseInt(el.dataset.charIdx || "0", 10);
       const axis = parseInt(el.dataset.axis || "0", 10);
       const val = parseFloat(el.value);
       if (!isFinite(val)) return true;
-      await saveShotBlocking(shotId, (b) => {
-        const ch = b.characters[ci];
-        if (!ch) return;
-        if (S.blocking.editPhase === "end") ch.end_pos[axis] = val;
-        else { ch.start_pos[axis] = val; }
-      }, true);
+      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", phase: S.blocking.editPhase, axis, value: val }), { silent: true });
       return true;
     }
     if (act === "blk-char-yaw") {
-      const ci = parseInt(el.dataset.charIdx || "0", 10);
       const val = parseFloat(el.value);
       if (!isFinite(val)) return true;
-      await saveShotBlocking(shotId, (b) => {
-        const ch = b.characters[ci];
-        if (!ch) return;
-        if (S.blocking.editPhase === "end") ch.end_yaw_deg = val;
-        else { ch.start_yaw_deg = val; }
-      }, true);
+      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", phase: S.blocking.editPhase, yaw: val }), { silent: true });
       return true;
     }
     return false;
@@ -717,11 +760,15 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     if (el.value === (el.dataset.orig || "")) return true;
     if (act === "blk-char-note") {
       const shotId = el.dataset.shotId || S.selectedShotId || "";
-      const ci = parseInt(el.dataset.charIdx || "0", 10);
-      await saveShotBlocking(shotId, (b) => { if (b.characters[ci]) b.characters[ci].custom_pose_note = el.value; }, true);
+      const charId = el.dataset.charId || "";
+      await apiPost("/api/blocking/shot/update", shotPayload(shotId, { char_id: charId, char_op: "patch", field: "custom_pose_note", value: el.value }), { silent: true });
       return true;
     }
     return false;
+  }
+
+  function handleBlockingInput(act, el) {
+    if (act === "blk-draft") recordBlockingDraft(el);
   }
 
   V.renderBlockingTab = renderBlockingTab;
@@ -729,5 +776,6 @@ pub const JS_BLOCKING: &str = r#####"(function () {
   V.handleBlockingAction = handleBlockingAction;
   V.handleBlockingChange = handleBlockingChange;
   V.handleBlockingBlur = handleBlockingBlur;
+  V.handleBlockingInput = handleBlockingInput;
 })();
 "#####;

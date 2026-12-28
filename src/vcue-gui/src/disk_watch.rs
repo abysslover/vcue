@@ -12,7 +12,7 @@ use crate::state::WorkbenchState;
 use crate::state_types::DiskFileStamp;
 use crate::workspace::scan_candidate_videos;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use vcue_core::{
     load_remarks, load_v4_workspace_recovering_history, save_v4_workspace_pair_merging_disk,
@@ -35,6 +35,8 @@ pub struct PreBlurActionSnapshot {
     pub compare_take_ids: Vec<String>,
     pub first_frame_ids: Vec<String>,
     pub blocking_char_ids: Vec<String>,
+    pub blocking_keyframe_paths: Vec<String>,
+    pub candidate_paths: Vec<PathBuf>,
     pub remark_ids: Vec<String>,
     pub selected_shot_id: Option<String>,
     pub selected_sheet_id: Option<String>,
@@ -118,6 +120,17 @@ impl WorkbenchState {
                 .and_then(|s| s.blocking.as_ref())
                 .map(|b| b.characters.iter().map(|c| c.character_id.clone()).collect())
                 .unwrap_or_default(),
+            blocking_keyframe_paths: cur_shot
+                .and_then(|s| s.blocking.as_ref())
+                .map(|b| {
+                    b.animatic_2d
+                        .keyframes
+                        .iter()
+                        .map(|k| k.path.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            candidate_paths: self.candidate_files.clone(),
             remark_ids: self.remarks.items.iter().map(|r| r.id.clone()).collect(),
             selected_shot_id: cur_shot.map(|s| s.id.clone()),
             selected_sheet_id: self
@@ -175,6 +188,20 @@ impl WorkbenchState {
                 .characters
                 .iter()
                 .position(|c| &c.character_id == cid)
+        };
+        let remap_blocking_kf = |idx: usize| -> Option<usize> {
+            let path = snap.blocking_keyframe_paths.get(idx)?;
+            self.current_shot()?
+                .blocking
+                .as_ref()?
+                .animatic_2d
+                .keyframes
+                .iter()
+                .position(|k| &k.path == path)
+        };
+        let remap_candidate = |idx: usize| -> Option<usize> {
+            let path = snap.candidate_paths.get(idx)?;
+            self.candidate_files.iter().position(|p| p == path)
         };
         let remap_remark = |idx: usize| -> Option<usize> {
             let rid = snap.remark_ids.get(idx)?;
@@ -287,8 +314,17 @@ impl WorkbenchState {
                 }
                 Some(Action::RemoveBlockingChar(remap_blocking_char(i)?))
             }
+            Action::ImportCandidateFromFile(i) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::ImportCandidateFromFile(remap_candidate(i)?))
+            }
             Action::RemoveBlockingKeyframe(i) => {
-                selected_shot_ok().then_some(Action::RemoveBlockingKeyframe(i))
+                if !selected_shot_ok() {
+                    return None;
+                }
+                Some(Action::RemoveBlockingKeyframe(remap_blocking_kf(i)?))
             }
 
             Action::AdjustShotDuration(_)
@@ -302,6 +338,9 @@ impl WorkbenchState {
             | Action::SetBlockingMode(_)
             | Action::AssignBlockingSet(_)
             | Action::AddBlockingChar
+            | Action::MoveBlockingCameraTo(_, _)
+            | Action::MoveBlockingTargetTo(_, _)
+            | Action::MoveSelectedBlockingEntityTo(_, _)
             | Action::NudgeBlockingFocal(_)
             | Action::ToggleBlockingRainbow
             | Action::ToggleBlockingPanZoom

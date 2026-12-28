@@ -1,25 +1,87 @@
 //! REST API endpoints for progressive 2D/3D spatial blocking, shared sets, 2D animatics,
 //! and headless/GUI Blender 4.x/5.x bridge (`/api/blocking/*`).
 
+use crate::api_blocking_blender::{
+    handle_blender_open, handle_blender_reimport, handle_blender_render,
+};
 use crate::api_edit::{lock_state, req_usize, resolve_shot_from_body};
 use crate::http::{HttpRequest, HttpResponse};
-use crate::state::{resolve_workspace_path, WebStudioState};
+use crate::state::WebStudioState;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use vcue_block::launch_blender_gui;
 use vcue_core::{
     add_2d_keyframe, delete_spatial_set, discover_blender, load_v4_workspace,
-    merge_2d_animatic_result, merge_2d_clip_result, merge_blender_reimport_result,
-    merge_blender_render_result, parse_guidance_mode, prepare_2d_animatic_plan,
-    prepare_2d_clip_plan, prepare_blender_reimport_plan, prepare_blender_render_plan,
-    remove_2d_keyframe, require_blender_bin, run_2d_animatic_detached, run_2d_clip_detached,
-    run_blender_reimport_detached, run_blender_render_detached, set_shot_guidance_mode,
+    merge_2d_animatic_result, merge_2d_clip_result, parse_guidance_mode,
+    prepare_2d_animatic_plan, prepare_2d_clip_plan, remove_2d_keyframe,
+    run_2d_animatic_detached, run_2d_clip_detached, set_shot_guidance_mode,
     update_shot_blocking, upsert_spatial_set,
 };
-use vcue_model::{ShotBlocking, SpatialSet, PROJECT_V4_FILENAME};
+use vcue_model::{PosePreset, ShotBlocking, SpatialSet, PROJECT_V4_FILENAME};
 
-fn reload_workspace_for_merge(
+fn apply_blocking_char_op(blk: &mut ShotBlocking, char_id: &str, body: &Value) -> Result<(), String> {
+    let idx = blk
+        .characters
+        .iter()
+        .position(|c| c.character_id == char_id)
+        .ok_or_else(|| format!("unknown blocking char_id '{char_id}'"))?;
+    let op = body.get("char_op").and_then(Value::as_str).unwrap_or("patch");
+    if op == "remove" {
+        blk.characters.remove(idx);
+        return Ok(());
+    }
+    if op != "patch" {
+        return Err(format!("unsupported char_op '{op}'"));
+    }
+    let ch = &mut blk.characters[idx];
+    let is_end = body.get("phase").and_then(Value::as_str) == Some("end");
+    if let Some(field) = body.get("field").and_then(Value::as_str) {
+        let val = body
+            .get("value")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing string 'value'".to_string())?;
+        match field {
+            "start_pose" => {
+                ch.start_pose = serde_json::from_value::<PosePreset>(Value::String(val.to_string()))
+                    .map_err(|e| format!("invalid start_pose '{val}': {e}"))?;
+            }
+            "end_pose" => {
+                ch.end_pose = serde_json::from_value::<PosePreset>(Value::String(val.to_string()))
+                    .map_err(|e| format!("invalid end_pose '{val}': {e}"))?;
+            }
+            "custom_pose_note" => ch.custom_pose_note = val.to_string(),
+            other => return Err(format!("unsupported character field '{other}'")),
+        }
+    } else if let Some(axis) = body.get("axis").and_then(Value::as_u64) {
+        let val = body
+            .get("value")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "missing numeric 'value'".to_string())? as f32;
+        if axis > 2 || !val.is_finite() {
+            return Err("invalid coordinate axis or value".to_string());
+        }
+        if is_end {
+            ch.end_pos[axis as usize] = val;
+        } else {
+            ch.start_pos[axis as usize] = val;
+        }
+    } else if let Some(yaw) = body.get("yaw").and_then(Value::as_f64) {
+        let y = yaw as f32;
+        if !y.is_finite() {
+            return Err("invalid 'yaw' value".to_string());
+        }
+        if is_end {
+            ch.end_yaw_deg = y;
+        } else {
+            ch.start_yaw_deg = y;
+        }
+    } else {
+        return Err("missing character patch fields".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn reload_workspace_for_merge(
     st: &mut WebStudioState,
     ws: &Path,
     min_asset_seq: u64,
@@ -236,21 +298,63 @@ fn handle_shot_update(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> 
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let Some(blk_val) = body.get("blocking") else {
-        return HttpResponse::bad_request("missing required object field 'blocking'");
-    };
-    let blocking: ShotBlocking = match serde_json::from_value(blk_val.clone()) {
-        Ok(b) => b,
-        Err(e) => return HttpResponse::bad_request(format!("invalid 'blocking' payload: {e}")),
+    let explicit_char_id = body.get("char_id").filter(|v| !v.is_null()).map(|v| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "invalid or empty 'char_id'".to_string())
+    });
+    let char_id_opt = match explicit_char_id {
+        Some(Ok(s)) => Some(s.to_string()),
+        Some(Err(e)) => return HttpResponse::bad_request(e),
+        None => None,
     };
 
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+    if char_id_opt.is_some() {
+        st.reload_if_project_changed_on_disk();
+    }
+    let (shot_idx, shot_id_resolved) = match resolve_shot_from_body(&st, &body) {
         Ok(v) => v,
         Err(e) => return HttpResponse::bad_request(e),
+    };
+    let blocking: ShotBlocking = if body.get("char_op").is_some() {
+        let Some(cid) = char_id_opt.as_deref() else {
+            return HttpResponse::bad_request("missing required field 'char_id' for 'char_op'");
+        };
+        let mut blk = match st
+            .project
+            .shot(&shot_id_resolved)
+            .and_then(|s| s.blocking.clone())
+        {
+            Some(b) => b,
+            None => return HttpResponse::bad_request(format!("shot '{shot_id_resolved}' has no blocking spec")),
+        };
+        if let Err(e) = apply_blocking_char_op(&mut blk, cid, &body) {
+            return HttpResponse::bad_request(e);
+        }
+        blk
+    } else {
+        if let Some(cid) = char_id_opt.as_deref() {
+            let exists = st
+                .project
+                .shot(&shot_id_resolved)
+                .and_then(|s| s.blocking.as_ref())
+                .is_some_and(|b| b.characters.iter().any(|c| c.character_id == cid));
+            if !exists {
+                return HttpResponse::bad_request(format!("unknown blocking char_id '{cid}'"));
+            }
+        }
+        let Some(blk_val) = body.get("blocking") else {
+            return HttpResponse::bad_request("missing required object field 'blocking'");
+        };
+        match serde_json::from_value(blk_val.clone()) {
+            Ok(b) => b,
+            Err(e) => return HttpResponse::bad_request(format!("invalid 'blocking' payload: {e}")),
+        }
     };
     let shot_id = {
         let WebStudioState {
@@ -327,18 +431,33 @@ fn handle_2d_remove_keyframe(
         Ok(b) => b,
         Err(e) => return HttpResponse::bad_request(e),
     };
-    let index = match req_usize(&body, "index") {
-        Ok(i) => i,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
-    let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
+    st.reload_if_project_changed_on_disk();
+    let (shot_idx, shot_id) = match resolve_shot_from_body(&st, &body) {
         Ok(v) => v,
         Err(e) => return HttpResponse::bad_request(e),
+    };
+    let index = if let Some(raw) = body.get("kf_path").filter(|v| !v.is_null()) {
+        let Some(kf_path) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return HttpResponse::bad_request("invalid or empty 'kf_path'");
+        };
+        match st
+            .project
+            .shot(&shot_id)
+            .and_then(|s| s.blocking.as_ref())
+            .and_then(|b| b.animatic_2d.keyframes.iter().position(|k| k.path == kf_path))
+        {
+            Some(i) => i,
+            None => return HttpResponse::bad_request(format!("unknown keyframe path '{kf_path}'")),
+        }
+    } else {
+        match req_usize(&body, "index") {
+            Ok(i) => i,
+            Err(e) => return HttpResponse::bad_request(e),
+        }
     };
     let removed = {
         let WebStudioState {
@@ -504,239 +623,6 @@ fn handle_2d_render(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> Ht
         "ok": true,
         "message": msg,
         "result": result,
-        "state": st.to_state_json(),
-    }))
-}
-
-fn handle_blender_render(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
-    let body = match req.json_body() {
-        Ok(b) => b,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-
-    let (ws, cfg_bin, plan) = {
-        let mut st = lock_state(state);
-        if !st.project_loaded {
-            return HttpResponse::bad_request("no loaded project");
-        }
-        if st.is_demo {
-            return HttpResponse::bad_request("cannot run Blender headless render in demo mode");
-        }
-        let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::bad_request(e),
-        };
-        let ws = st.workspace_dir.clone();
-        let cfg_bin = st.prefs.blender_bin.clone();
-        let WebStudioState {
-            ref project,
-            ref mut history,
-            ..
-        } = *st;
-        match prepare_blender_render_plan(&ws, project, history, shot_idx) {
-            Ok(p) => (ws, cfg_bin, p),
-            Err(e) => return HttpResponse::bad_request(e),
-        }
-    };
-
-    let detached = match run_blender_render_detached(&ws, &plan, cfg_bin.as_deref()) {
-        Ok(r) => r,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-    let blender_info = discover_blender(cfg_bin.as_deref(), Some(&ws));
-
-    let mut st = lock_state(state);
-    if let Err(e) = reload_workspace_for_merge(&mut st, &ws, plan.min_asset_seq) {
-        return HttpResponse::bad_request(e);
-    }
-    {
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        if let Err(e) = merge_blender_render_result(project, history, &detached) {
-            return HttpResponse::bad_request(e);
-        }
-    }
-    if let Err(e) = st.persist_workspace() {
-        return HttpResponse::bad_request(e);
-    }
-    st.blender_info = blender_info;
-    st.refresh_derived();
-    let msg = format!(
-        "Rendered Blender v{} viewport/depth/pose passes",
-        detached.artifacts.blender_version
-    );
-    st.status_message = msg.clone();
-    HttpResponse::ok_json(&json!({
-        "ok": true,
-        "message": msg,
-        "artifacts": detached.artifacts,
-        "state": st.to_state_json(),
-    }))
-}
-
-fn handle_blender_open(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
-    let body = match req.json_body() {
-        Ok(b) => b,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-
-    let (ws, cfg_bin, existing_blend, build_plan) = {
-        let mut st = lock_state(state);
-        if !st.project_loaded {
-            return HttpResponse::bad_request("no loaded project");
-        }
-        if st.is_demo {
-            return HttpResponse::bad_request("cannot launch Blender GUI in demo mode");
-        }
-        let ws = st.workspace_dir.clone();
-        let cfg_bin = st.prefs.blender_bin.clone();
-        let (shot_idx, shot_id) = match resolve_shot_from_body(&st, &body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::bad_request(e),
-        };
-        let existing = st
-            .project
-            .shot(&shot_id)
-            .and_then(|s| s.blocking.as_ref())
-            .and_then(|b| b.passes.blend_file.as_ref())
-            .map(|f| f.path.clone())
-            .filter(|rel| resolve_workspace_path(&ws, rel).is_file());
-        let plan = if existing.is_none() {
-            let WebStudioState {
-                ref project,
-                ref mut history,
-                ..
-            } = *st;
-            match prepare_blender_render_plan(&ws, project, history, shot_idx) {
-                Ok(p) => Some(p),
-                Err(e) => return HttpResponse::bad_request(e),
-            }
-        } else {
-            None
-        };
-        (ws, cfg_bin, existing, plan)
-    };
-
-    let blender = match require_blender_bin(cfg_bin.as_deref(), &ws) {
-        Ok(b) => b,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-    let (built_res, min_seq, blend_rel) = if let Some(rel) = existing_blend {
-        (None, 0u64, rel)
-    } else if let Some(plan) = build_plan {
-        let res = match run_blender_render_detached(&ws, &plan, cfg_bin.as_deref()) {
-            Ok(r) => r,
-            Err(e) => return HttpResponse::bad_request(e),
-        };
-        let rel = res.blend_ref.path.clone();
-        (Some(res), plan.min_asset_seq, rel)
-    } else {
-        return HttpResponse::bad_request("failed to prepare .blend build plan");
-    };
-
-    let blend_abs = resolve_workspace_path(&ws, &blend_rel);
-    let pid = match launch_blender_gui(&blender, &blend_abs) {
-        Ok(p) => p,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-
-    let mut st = lock_state(state);
-    if let Some(res) = built_res {
-        if let Err(e) = reload_workspace_for_merge(&mut st, &ws, min_seq) {
-            return HttpResponse::bad_request(e);
-        }
-        {
-            let WebStudioState {
-                ref mut project,
-                ref mut history,
-                ..
-            } = *st;
-            if let Err(e) = merge_blender_render_result(project, history, &res) {
-                return HttpResponse::bad_request(e);
-            }
-        }
-        if let Err(e) = st.persist_workspace() {
-            return HttpResponse::bad_request(e);
-        }
-        st.refresh_derived();
-    }
-    let msg = format!("Launched Blender GUI (PID {pid}) on {blend_rel}");
-    st.status_message = msg.clone();
-    HttpResponse::ok_json(&json!({
-        "ok": true,
-        "message": msg,
-        "pid": pid,
-        "blend_file": blend_rel,
-        "state": st.to_state_json(),
-    }))
-}
-
-fn handle_blender_reimport(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
-    let body = match req.json_body() {
-        Ok(b) => b,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-
-    let (ws, cfg_bin, plan) = {
-        let mut st = lock_state(state);
-        if !st.project_loaded {
-            return HttpResponse::bad_request("no loaded project");
-        }
-        if st.is_demo {
-            return HttpResponse::bad_request("cannot reimport Blender passes in demo mode");
-        }
-        let (shot_idx, _) = match resolve_shot_from_body(&st, &body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::bad_request(e),
-        };
-        let ws = st.workspace_dir.clone();
-        let cfg_bin = st.prefs.blender_bin.clone();
-        let WebStudioState {
-            ref project,
-            ref mut history,
-            ..
-        } = *st;
-        match prepare_blender_reimport_plan(&ws, project, history, shot_idx) {
-            Ok(p) => (ws, cfg_bin, p),
-            Err(e) => return HttpResponse::bad_request(e),
-        }
-    };
-
-    let detached = match run_blender_reimport_detached(&ws, &plan, cfg_bin.as_deref()) {
-        Ok(r) => r,
-        Err(e) => return HttpResponse::bad_request(e),
-    };
-
-    let mut st = lock_state(state);
-    if let Err(e) = reload_workspace_for_merge(&mut st, &ws, plan.min_asset_seq) {
-        return HttpResponse::bad_request(e);
-    }
-    {
-        let WebStudioState {
-            ref mut project,
-            ref mut history,
-            ..
-        } = *st;
-        if let Err(e) = merge_blender_reimport_result(project, history, &detached) {
-            return HttpResponse::bad_request(e);
-        }
-    }
-    if let Err(e) = st.persist_workspace() {
-        return HttpResponse::bad_request(e);
-    }
-    st.refresh_derived();
-    let msg = format!(
-        "Reimported Blender v{} passes from existing .blend",
-        detached.artifacts.blender_version
-    );
-    st.status_message = msg.clone();
-    HttpResponse::ok_json(&json!({
-        "ok": true,
-        "message": msg,
-        "artifacts": detached.artifacts,
         "state": st.to_state_json(),
     }))
 }
