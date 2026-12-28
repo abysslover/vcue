@@ -439,12 +439,17 @@ fn verify_headless_blender_roundtrip(blender_path: &Path) {
 #[test]
 fn headless_blender_build_and_rerender_e2e() {
     let _guard = ENV_LOCK.lock().unwrap();
-    if let Some(info) = find_blender_bin(None, None) {
-        verify_headless_blender_roundtrip(&info.path);
-    }
-    if let Some(test_bin) = std::env::var_os("VCUE_TEST_BLENDER").filter(|v| !v.is_empty()) {
-        let p = PathBuf::from(test_bin);
-        if p.is_file() {
+    // Gate spawning the external ~240 MiB Blender process behind VCUE_TEST_BLENDER so
+    // `cargo xtask test --all` stays well within the 100 MiB per-component RSS budget.
+    if let Ok(test_bin) = std::env::var("VCUE_TEST_BLENDER") {
+        let trimmed = test_bin.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            assert!(
+                p.is_file(),
+                "VCUE_TEST_BLENDER does not point to a valid file: {}",
+                p.display()
+            );
             verify_headless_blender_roundtrip(&p);
         }
     }

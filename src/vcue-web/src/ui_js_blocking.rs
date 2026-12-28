@@ -15,6 +15,11 @@ pub const JS_BLOCKING: &str = r#####"(function () {
     MODES, ELEMENT_KINDS, poseLabel, modeLabel, cloneJson, getShotBlocking, evalForShot, routedViewText
   } = V.BlockingStage;
 
+  function fmtNum(v) {
+    const n = Number(v || 0);
+    return isFinite(n) ? Number(n.toFixed(2)) : 0;
+  }
+
   function render2dPanel(d, selIdx, blk) {
     const a2d = blk.animatic_2d || { keyframes: [], motion_pan_zoom: false };
     const kfs = a2d.keyframes || [];
@@ -102,7 +107,7 @@ pub const JS_BLOCKING: &str = r#####"(function () {
         : "") +
       (activeSet
         ? '<div class="row-between">' +
-            '<span class="section-sub mono">' + esc(activeSet.id) + " | ground_y=" + esc(activeSet.ground_y) + "m</span>" +
+            '<span class="section-sub mono">' + esc(activeSet.id) + " | ground_y=" + esc(fmtNum(activeSet.ground_y)) + "m</span>" +
             '<button class="btn btn-xs" data-act="blk-el-add" data-set-id="' + esc(activeSet.id) + '">' + esc(t("blocking.set.add_element", "+ Add Element")) + "</button>" +
           "</div>" +
           (els.length === 0
@@ -131,19 +136,19 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                       "</select></div>" +
                     "</div>" +
                     '<div class="compact-grid-3">' +
-                      '<div><label class="field-label">Pos X</label><input id="blk-el-px" type="number" step="0.1" value="' + esc((selEl.position || [0, 0, 0])[0]) + '" /></div>' +
-                      '<div><label class="field-label">Pos Y</label><input id="blk-el-py" type="number" step="0.1" value="' + esc((selEl.position || [0, 0, 0])[1]) + '" /></div>' +
-                      '<div><label class="field-label">Pos Z</label><input id="blk-el-pz" type="number" step="0.1" value="' + esc((selEl.position || [0, 0, 0])[2]) + '" /></div>' +
+                      '<div><label class="field-label">Pos X</label><input id="blk-el-px" type="number" step="0.1" value="' + esc(fmtNum((selEl.position || [0, 0, 0])[0])) + '" /></div>' +
+                      '<div><label class="field-label">Pos Y</label><input id="blk-el-py" type="number" step="0.1" value="' + esc(fmtNum((selEl.position || [0, 0, 0])[1])) + '" /></div>' +
+                      '<div><label class="field-label">Pos Z</label><input id="blk-el-pz" type="number" step="0.1" value="' + esc(fmtNum((selEl.position || [0, 0, 0])[2])) + '" /></div>' +
                     "</div>" +
                     '<div class="compact-grid-3">' +
-                      '<div><label class="field-label">Size W(X)</label><input id="blk-el-sx" type="number" step="0.1" min="0.1" value="' + esc((selEl.size || [1, 1, 1])[0]) + '" /></div>' +
-                      '<div><label class="field-label">Size H(Y)</label><input id="blk-el-sy" type="number" step="0.1" min="0.1" value="' + esc((selEl.size || [1, 1, 1])[1]) + '" /></div>' +
-                      '<div><label class="field-label">Size D(Z)</label><input id="blk-el-sz" type="number" step="0.1" min="0.1" value="' + esc((selEl.size || [1, 1, 1])[2]) + '" /></div>' +
+                      '<div><label class="field-label">Size W(X)</label><input id="blk-el-sx" type="number" step="0.1" min="0.1" value="' + esc(fmtNum((selEl.size || [1, 1, 1])[0])) + '" /></div>' +
+                      '<div><label class="field-label">Size H(Y)</label><input id="blk-el-sy" type="number" step="0.1" min="0.1" value="' + esc(fmtNum((selEl.size || [1, 1, 1])[1])) + '" /></div>' +
+                      '<div><label class="field-label">Size D(Z)</label><input id="blk-el-sz" type="number" step="0.1" min="0.1" value="' + esc(fmtNum((selEl.size || [1, 1, 1])[2])) + '" /></div>' +
                     "</div>" +
                     '<div class="row-between">' +
                       '<div class="row">' +
                         '<label class="field-label" style="margin:0">Yaw</label>' +
-                        '<input id="blk-el-yaw" type="number" step="5" style="width:74px" value="' + esc(selEl.yaw_deg || 0) + '" />' +
+                        '<input id="blk-el-yaw" type="number" step="5" style="width:74px" value="' + esc(fmtNum(selEl.yaw_deg)) + '" />' +
                         '<label class="inline-check"><input id="blk-el-hidden" type="checkbox" ' + (selEl.is_hidden_volume ? "checked" : "") + " />" + esc(t("blocking.set.hidden_volume", "Hidden Volume")) + "</label>" +
                       "</div>" +
                       '<button class="btn btn-xs btn-primary" data-act="blk-el-save" data-set-id="' + esc(activeSet.id) + '" data-el-id="' + esc(selEl.id) + '">' + esc(t("blocking.set.save", "Save Set")) + "</button>" +
@@ -205,12 +210,12 @@ pub const JS_BLOCKING: &str = r#####"(function () {
                     "</select></div>" +
                 "</div>" +
                 '<div class="stage-coords-bar">' +
-                  '<div><label class="field-label">' + (isEnd ? "End X" : "Start X") + '</label><input type="number" step="0.1" value="' + esc(pos[0]) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="0" /></div>' +
-                  '<div><label class="field-label">' + (isEnd ? "End Y" : "Start Y") + '</label><input type="number" step="0.05" value="' + esc(pos[1]) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="1" /></div>' +
-                  '<div><label class="field-label">' + (isEnd ? "End Z" : "Start Z") + '</label><input type="number" step="0.1" value="' + esc(pos[2]) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="2" /></div>' +
-                  '<div><label class="field-label">' + esc(t("blocking.chars.yaw", "Yaw")) + '°</label><input type="number" step="15" value="' + esc(yaw) + '" data-change="blk-char-yaw" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End X" : "Start X") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[0])) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="0" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End Y" : "Start Y") + '</label><input type="number" step="0.05" value="' + esc(fmtNum(pos[1])) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="1" /></div>' +
+                  '<div><label class="field-label">' + (isEnd ? "End Z" : "Start Z") + '</label><input type="number" step="0.1" value="' + esc(fmtNum(pos[2])) + '" data-change="blk-char-coord" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" data-axis="2" /></div>' +
+                  '<div><label class="field-label">' + esc(t("blocking.chars.yaw", "Yaw")) + '°</label><input type="number" step="15" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" /></div>' +
                 "</div>" +
-                '<input type="range" min="-180" max="180" step="5" value="' + esc(yaw) + '" data-change="blk-char-yaw" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" />' +
+                '<input type="range" min="-180" max="180" step="5" value="' + esc(fmtNum(yaw)) + '" data-change="blk-char-yaw" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" />' +
                 (ch.start_pose === "custom" || ch.end_pose === "custom"
                   ? '<input type="text" value="' + esc(ch.custom_pose_note || "") + '" placeholder="Custom pose note..." data-blur="blk-char-note" data-orig="' + esc(ch.custom_pose_note || "") + '" data-shot-idx="' + selIdx + '" data-char-idx="' + ci + '" />'
                   : "") +
@@ -225,14 +230,14 @@ pub const JS_BLOCKING: &str = r#####"(function () {
           '<button class="btn btn-xs btn-primary" data-act="blk-save-cam-light" data-shot-idx="' + selIdx + '">' + esc(t("blocking.camera.save", "Save Blocking")) + "</button>" +
         "</div>" +
         '<div class="compact-grid-3">' +
-          '<div><label class="field-label">' + esc(t("blocking.camera.focal", "Focal (mm)")) + '</label><input id="blk-cam-focal" type="number" min="12" max="200" step="1" value="' + esc(cam.focal_mm || 35) + '" /></div>' +
-          '<div><label class="field-label">' + esc(t("blocking.camera.sun_az", "Sun Azimuth")) + '°</label><input id="blk-sun-az" type="number" min="0" max="360" step="5" value="' + esc(light.sun_azimuth_deg || 145) + '" /></div>' +
-          '<div><label class="field-label">' + esc(t("blocking.camera.sun_el", "Sun Elevation")) + '°</label><input id="blk-sun-el" type="number" min="0" max="90" step="2" value="' + esc(light.sun_elevation_deg || 28) + '" /></div>' +
+          '<div><label class="field-label">' + esc(t("blocking.camera.focal", "Focal (mm)")) + '</label><input id="blk-cam-focal" type="number" min="12" max="200" step="1" value="' + esc(fmtNum(cam.focal_mm || 35)) + '" /></div>' +
+          '<div><label class="field-label">' + esc(t("blocking.camera.sun_az", "Sun Azimuth")) + '°</label><input id="blk-sun-az" type="number" min="0" max="360" step="5" value="' + esc(fmtNum(light.sun_azimuth_deg || 145)) + '" /></div>' +
+          '<div><label class="field-label">' + esc(t("blocking.camera.sun_el", "Sun Elevation")) + '°</label><input id="blk-sun-el" type="number" min="0" max="90" step="2" value="' + esc(fmtNum(light.sun_elevation_deg || 28)) + '" /></div>' +
         "</div>" +
         '<div class="compact-grid-3">' +
-          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End X" : "Cam X") + '</label><input id="blk-cam-x" type="number" step="0.2" value="' + esc(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[0]) + '" /></div>' +
-          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Y" : "Cam Y") + '</label><input id="blk-cam-y" type="number" step="0.1" value="' + esc(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[1]) + '" /></div>' +
-          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Z" : "Cam Z") + '</label><input id="blk-cam-z" type="number" step="0.2" value="' + esc(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[2]) + '" /></div>' +
+          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End X" : "Cam X") + '</label><input id="blk-cam-x" type="number" step="0.2" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[0])) + '" /></div>' +
+          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Y" : "Cam Y") + '</label><input id="blk-cam-y" type="number" step="0.1" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[1])) + '" /></div>' +
+          '<div><label class="field-label">' + (bState.editPhase === "end" ? "Cam End Z" : "Cam Z") + '</label><input id="blk-cam-z" type="number" step="0.2" value="' + esc(fmtNum(((bState.editPhase === "end" ? cam.end_pos : cam.start_pos) || [0, 1.6, 5])[2])) + '" /></div>' +
         "</div>" +
         '<label class="inline-check"><input id="blk-rainbow-arc" type="checkbox" ' + (light.rainbow_arc ? "checked" : "") + ' data-change="blk-toggle-rainbow" data-shot-idx="' + selIdx + '" />' +
           esc(t("blocking.camera.rainbow", "42° Anti-Solar Rainbow Arc")) + "</label>" +

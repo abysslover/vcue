@@ -1,11 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use vcue_splice::{
     decode_proxy_window, find_ffmpeg_bin, normalize_2d_clip_for_v2v, probe_video_info,
     render_2d_animatic_mp4, run_generate_synthetic_test_mp4, split_keyframe_frame_counts,
     write_rgb_png, Animatic2DRequest, RgbFrame, DEFAULT_PROXY_RING_MAX_BYTES,
 };
+
+static ANIMATIC_SERIAL: Mutex<()> = Mutex::new(());
 
 fn work_dir(case: &str) -> PathBuf {
     let dir = std::env::temp_dir()
@@ -18,9 +21,9 @@ fn work_dir(case: &str) -> PathBuf {
 
 fn write_distinct_synthetic_keyframes(dir: &Path) -> Vec<PathBuf> {
     let specs: [(&str, u32, u32, [u8; 3], u8); 3] = [
-        ("kf_01_wide.png", 320, 240, [220, 60, 50], 0),
-        ("kf_02_panoramic.png", 400, 200, [50, 200, 80], 1),
-        ("kf_03_tall.png", 200, 300, [60, 90, 230], 2),
+        ("kf_01_wide.png", 160, 120, [220, 60, 50], 0),
+        ("kf_02_panoramic.png", 200, 100, [50, 200, 80], 1),
+        ("kf_03_tall.png", 100, 150, [60, 90, 230], 2),
     ];
     let mut paths = Vec::with_capacity(specs.len());
     for (name, w, h, base_rgb, pattern) in specs {
@@ -128,6 +131,7 @@ fn split_keyframe_counts_distributes_remainder_to_last() {
 
 #[test]
 fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
+    let _serial = ANIMATIC_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = work_dir("static_and_ken_burns");
     let ffmpeg = find_ffmpeg_bin().expect("ffmpeg must be installed");
     let keyframes = write_distinct_synthetic_keyframes(&dir);
@@ -136,25 +140,25 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
     let res_static = render_2d_animatic_mp4(&Animatic2DRequest {
         keyframes: keyframes.clone(),
         out_mp4: out_static.clone(),
-        width: 320,
-        height: 180,
+        width: 160,
+        height: 90,
         fps: 24,
-        total_frames: 72,
+        total_frames: 36,
         motion_pan_zoom: false,
     })
     .expect("render static-cut 2D animatic");
 
     assert_eq!(res_static.out_mp4, out_static);
-    assert_eq!(res_static.width, 320);
-    assert_eq!(res_static.height, 180);
+    assert_eq!(res_static.width, 160);
+    assert_eq!(res_static.height, 90);
     assert_eq!(res_static.fps, 24);
-    assert_eq!(res_static.frame_count, 72);
+    assert_eq!(res_static.frame_count, 36);
     assert_eq!(res_static.keyframe_count, 3);
 
     let probe_static = probe_video_info(&ffmpeg, &out_static).expect("probe static MP4");
-    assert_eq!(probe_static.width, 320);
-    assert_eq!(probe_static.height, 180);
-    assert_eq!(probe_static.frame_count, 72);
+    assert_eq!(probe_static.width, 160);
+    assert_eq!(probe_static.height, 90);
+    assert_eq!(probe_static.frame_count, 36);
     assert!(
         (probe_static.fps - 24.0).abs() < 0.05,
         "unexpected static fps: {}",
@@ -166,25 +170,25 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
     let res_kb = render_2d_animatic_mp4(&Animatic2DRequest {
         keyframes,
         out_mp4: out_kb.clone(),
-        width: 320,
-        height: 180,
+        width: 160,
+        height: 90,
         fps: 24,
-        total_frames: 72,
+        total_frames: 36,
         motion_pan_zoom: true,
     })
     .expect("render Ken Burns 2D animatic");
 
     assert_eq!(res_kb.out_mp4, out_kb);
-    assert_eq!(res_kb.width, 320);
-    assert_eq!(res_kb.height, 180);
+    assert_eq!(res_kb.width, 160);
+    assert_eq!(res_kb.height, 90);
     assert_eq!(res_kb.fps, 24);
-    assert_eq!(res_kb.frame_count, 72);
+    assert_eq!(res_kb.frame_count, 36);
     assert_eq!(res_kb.keyframe_count, 3);
 
     let probe_kb = probe_video_info(&ffmpeg, &out_kb).expect("probe Ken Burns MP4");
-    assert_eq!(probe_kb.width, 320);
-    assert_eq!(probe_kb.height, 180);
-    assert_eq!(probe_kb.frame_count, 72);
+    assert_eq!(probe_kb.width, 160);
+    assert_eq!(probe_kb.height, 90);
+    assert_eq!(probe_kb.frame_count, 36);
     assert!(
         (probe_kb.fps - 24.0).abs() < 0.05,
         "unexpected Ken Burns fps: {}",
@@ -200,7 +204,7 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
         &out_static,
         24,
         0,
-        24,
+        12,
         160,
         90,
         DEFAULT_PROXY_RING_MAX_BYTES,
@@ -210,7 +214,7 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
         &ffmpeg,
         &out_static,
         24,
-        24,
+        12,
         4,
         160,
         90,
@@ -218,14 +222,14 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
     )
     .expect("decode static seg1");
     let s0 = &static_seg0.ring.get(0).expect("s0").pixels;
-    let s18 = &static_seg0.ring.get(18).expect("s18").pixels;
-    let s24 = &static_seg1.ring.get(24).expect("s24").pixels;
+    let s8 = &static_seg0.ring.get(8).expect("s8").pixels;
+    let s12 = &static_seg1.ring.get(12).expect("s12").pixels;
     assert!(
-        mean_abs_diff(s0, s18) < 1.5,
+        mean_abs_diff(s0, s8) < 1.5,
         "static hold should stay nearly identical inside segment 0"
     );
     assert!(
-        mean_abs_diff(s0, s24) > 25.0,
+        mean_abs_diff(s0, s12) > 25.0,
         "static cut should switch cleanly between keyframe 1 and keyframe 2"
     );
 
@@ -234,18 +238,18 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
         &out_kb,
         24,
         0,
-        24,
+        12,
         160,
         90,
         DEFAULT_PROXY_RING_MAX_BYTES,
     )
     .expect("decode ken burns seg0");
     let k0 = &kb_seg0.ring.get(0).expect("k0").pixels;
-    let k20 = &kb_seg0.ring.get(20).expect("k20").pixels;
+    let k10 = &kb_seg0.ring.get(10).expect("k10").pixels;
     assert!(
-        mean_abs_diff(k0, k20) > 2.5,
+        mean_abs_diff(k0, k10) > 2.5,
         "Ken Burns segment should show real pan/zoom motion (diff={})",
-        mean_abs_diff(k0, k20)
+        mean_abs_diff(k0, k10)
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -253,29 +257,30 @@ fn render_2d_animatic_static_cut_and_ken_burns_72_frames() {
 
 #[test]
 fn render_2d_animatic_handles_remainder_and_single_keyframe() {
+    let _serial = ANIMATIC_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = work_dir("remainder_and_single");
     let keyframes = write_distinct_synthetic_keyframes(&dir);
 
-    let out_rem = dir.join("animatic_73f.mp4");
+    let out_rem = dir.join("animatic_25f.mp4");
     let res_rem = render_2d_animatic_mp4(&Animatic2DRequest {
         keyframes: keyframes.clone(),
         out_mp4: out_rem.clone(),
-        width: 256,
-        height: 144,
+        width: 160,
+        height: 90,
         fps: 24,
-        total_frames: 73,
+        total_frames: 25,
         motion_pan_zoom: true,
     })
-    .expect("render 73-frame animatic with remainder");
-    assert_eq!(res_rem.frame_count, 73);
+    .expect("render 25-frame animatic with remainder");
+    assert_eq!(res_rem.frame_count, 25);
     assert_eq!(res_rem.keyframe_count, 3);
 
     let out_single = dir.join("animatic_single_kf.mp4");
     let res_single = render_2d_animatic_mp4(&Animatic2DRequest {
         keyframes: vec![keyframes[0].clone()],
         out_mp4: out_single,
-        width: 256,
-        height: 144,
+        width: 160,
+        height: 90,
         fps: 24,
         total_frames: 12,
         motion_pan_zoom: false,
@@ -290,41 +295,42 @@ fn render_2d_animatic_handles_remainder_and_single_keyframe() {
 
 #[test]
 fn normalize_2d_clip_for_v2v_pads_24_to_48_and_trims_longer() {
+    let _serial = ANIMATIC_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = work_dir("normalize_v2v");
     let ffmpeg = find_ffmpeg_bin().expect("ffmpeg must be installed");
 
     let src_24 = dir.join("src_24f.mp4");
-    run_generate_synthetic_test_mp4(&ffmpeg, &src_24, 320, 240, 24, 1)
+    run_generate_synthetic_test_mp4(&ffmpeg, &src_24, 160, 120, 24, 1)
         .expect("generate 24-frame source clip");
     let src_info = probe_video_info(&ffmpeg, &src_24).expect("probe 24-frame source");
     assert_eq!(src_info.frame_count, 24);
 
-    // Pad 24 frames -> 48 frames and letterbox 4:3 -> 16:9.
-    let norm_48 = dir.join("norm_48f.mp4");
-    let res_pad = normalize_2d_clip_for_v2v(&src_24, &norm_48, 512, 288, 24, 48)
-        .expect("normalize 24f clip to 48f V2V MP4");
-    assert_eq!(res_pad.out_mp4, norm_48);
-    assert_eq!(res_pad.width, 512);
-    assert_eq!(res_pad.height, 288);
+    // Pad 24 frames -> 36 frames and letterbox 4:3 -> 16:9.
+    let norm_36 = dir.join("norm_36f.mp4");
+    let res_pad = normalize_2d_clip_for_v2v(&src_24, &norm_36, 160, 90, 24, 36)
+        .expect("normalize 24f clip to 36f V2V MP4");
+    assert_eq!(res_pad.out_mp4, norm_36);
+    assert_eq!(res_pad.width, 160);
+    assert_eq!(res_pad.height, 90);
     assert_eq!(res_pad.fps, 24);
-    assert_eq!(res_pad.frame_count, 48);
+    assert_eq!(res_pad.frame_count, 36);
 
-    let pad_info = probe_video_info(&ffmpeg, &norm_48).expect("probe normalized 48f MP4");
-    assert_eq!(pad_info.width, 512);
-    assert_eq!(pad_info.height, 288);
-    assert_eq!(pad_info.frame_count, 48);
+    let pad_info = probe_video_info(&ffmpeg, &norm_36).expect("probe normalized 36f MP4");
+    assert_eq!(pad_info.width, 160);
+    assert_eq!(pad_info.height, 90);
+    assert_eq!(pad_info.frame_count, 36);
     assert!((pad_info.fps - 24.0).abs() < 0.05);
-    assert_bt709_yuv420p(&ffmpeg, &norm_48);
+    assert_bt709_yuv420p(&ffmpeg, &norm_36);
 
-    // Trim 48 frames -> 30 frames while normalizing fps to 30 and resizing to 320x180.
-    let norm_30 = dir.join("norm_30f.mp4");
-    let res_trim = normalize_2d_clip_for_v2v(&norm_48, &norm_30, 320, 180, 30, 30)
-        .expect("trim 48f clip to 30f V2V MP4");
-    assert_eq!(res_trim.width, 320);
-    assert_eq!(res_trim.height, 180);
+    // Trim 36 frames -> 18 frames while normalizing fps to 30 and resizing to 128x72.
+    let norm_18 = dir.join("norm_18f.mp4");
+    let res_trim = normalize_2d_clip_for_v2v(&norm_36, &norm_18, 128, 72, 30, 18)
+        .expect("trim 36f clip to 18f V2V MP4");
+    assert_eq!(res_trim.width, 128);
+    assert_eq!(res_trim.height, 72);
     assert_eq!(res_trim.fps, 30);
-    assert_eq!(res_trim.frame_count, 30);
-    assert_bt709_yuv420p(&ffmpeg, &norm_30);
+    assert_eq!(res_trim.frame_count, 18);
+    assert_bt709_yuv420p(&ffmpeg, &norm_18);
     assert_no_temp_mp4_leftovers(&dir);
 
     let _ = fs::remove_dir_all(&dir);
@@ -332,6 +338,7 @@ fn normalize_2d_clip_for_v2v_pads_24_to_48_and_trims_longer() {
 
 #[test]
 fn error_handling_leaves_no_partial_or_temp_files() {
+    let _serial = ANIMATIC_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = work_dir("error_handling");
 
     // 1. Empty keyframes
