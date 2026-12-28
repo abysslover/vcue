@@ -8,6 +8,7 @@ pub mod v4_blocking;
 pub mod v4_history;
 pub mod v4_impact;
 mod v4_impact_check;
+pub mod v4_parts;
 pub mod v4_remarks;
 pub mod v4_tiers;
 
@@ -19,9 +20,10 @@ pub use io::{
 pub use story::*;
 pub use timeline::*;
 pub use v4::{
-    is_mock_asset_path, BgmCandidate, BgmRegion, Chapter, ComputedShotSpan, FileRef, FourViews,
-    KeyframeCandidate, Line, ProjectV4, Recipe, Repair, RepairAfter, ScriptEntry, Sheet, Shot,
-    ShotAnchor, ShotLineRef, Take, TakeOrigin, FIRST_FRAME_NONE_SENTINEL, PROJECT_V4_FILENAME,
+    effective_part_label, effective_shot_part_label, is_mock_asset_path, part_label_matches,
+    BgmCandidate, BgmRegion, Chapter, ComputedShotSpan, FileRef, FourViews, KeyframeCandidate,
+    Line, ProjectV4, Recipe, Repair, RepairAfter, ScriptEntry, Sheet, Shot, ShotAnchor,
+    ShotLineRef, Take, TakeOrigin, FIRST_FRAME_NONE_SENTINEL, PROJECT_V4_FILENAME,
     SCHEMA_PROJECT_V4,
 };
 pub use v4_blocking::*;

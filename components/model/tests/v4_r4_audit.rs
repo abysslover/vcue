@@ -100,7 +100,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -117,7 +117,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: vec![
@@ -247,7 +247,21 @@ fn p0_4_and_p2_monotonic_counters_survive_undo_redo_and_legacy_deser() {
     let hist_path = dir.join(HISTORY_V4_FILENAME);
     history.save_atomic(&hist_path).expect("save history");
     let loaded = ProjectHistoryV4::load(&hist_path).expect("load history");
-    assert_eq!(loaded, history);
+    assert_eq!(loaded.undo_stack.len(), history.undo_stack.len());
+    assert_eq!(loaded.redo_stack.len(), history.redo_stack.len());
+    assert_eq!(loaded.next_take_seq, history.next_take_seq);
+    assert_eq!(loaded.next_repair_seq, history.next_repair_seq);
+    assert_eq!(loaded.next_asset_seq, history.next_asset_seq);
+    for (l, h) in loaded.undo_stack.iter().zip(history.undo_stack.iter()) {
+        assert_eq!(l.label, h.label);
+        assert!(l.snapshot_file.is_some());
+        assert_eq!(l.resolve_snapshot(Some(&dir)), h.resolve_snapshot(Some(&dir)));
+    }
+    for (l, h) in loaded.redo_stack.iter().zip(history.redo_stack.iter()) {
+        assert_eq!(l.label, h.label);
+        assert!(l.snapshot_file.is_some());
+        assert_eq!(l.resolve_snapshot(Some(&dir)), h.resolve_snapshot(Some(&dir)));
+    }
     assert_eq!(
         loaded.interrupted_job_note.as_deref(),
         Some("이전 실행 중 내보내기 작업이 중단되었습니다")
@@ -357,7 +371,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
-            act_label: None,
+            part_label: None, act_label: None,
         },
         Shot {
             id: "s4".to_string(),
@@ -374,7 +388,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
-            act_label: None,
+            part_label: None, act_label: None,
         },
         Shot {
             id: "s5".to_string(),
@@ -391,7 +405,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
-            act_label: None,
+            part_label: None, act_label: None,
         },
     ]);
 

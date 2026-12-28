@@ -6,6 +6,7 @@ mod director_schema;
 pub mod import_director;
 pub mod registry;
 pub mod v4_bgm_ops;
+mod v4_bgm_validate;
 mod v4_blocking_blender;
 pub mod v4_blocking_ops;
 mod v4_blocking_starter;
@@ -14,6 +15,7 @@ mod v4_cli_pipeline;
 mod v4_crud;
 mod v4_draft_slate;
 pub mod v4_export;
+mod v4_export_part;
 pub mod v4_import;
 mod v4_import_blocking;
 pub mod v4_keyframe_ops;
@@ -34,6 +36,7 @@ pub mod v4_sample;
 pub mod v4_script;
 pub mod v4_subtitles;
 pub mod v4_take_import;
+pub mod v4_voice_import;
 pub mod v4_waveform;
 pub mod v4_workflow;
 
@@ -43,9 +46,10 @@ pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
 pub use v4_bgm_ops::{
     apply_bgm_plan_to_project, compute_god_bgm_mute_windows,
     compute_god_bgm_mute_windows_with_root, import_chapter_bgm_candidate,
-    is_bgm_candidate_mock, is_god_speaker, resolve_bgm_regions_to_mix_spans,
-    select_chapter_bgm_candidate, BgmPieceInput, BgmPlanFile, DEFAULT_CHAPTER_BGM_DUCK_DB,
-    DEFAULT_CHAPTER_BGM_GAIN_DB, GOD_BGM_FADE_IN_MS, GOD_BGM_FADE_OUT_MS,
+    is_bgm_candidate_mock, is_god_speaker, rename_chapter_bgm_candidate,
+    resolve_bgm_regions_to_mix_spans, select_chapter_bgm_candidate, BgmPieceInput, BgmPlanFile,
+    DEFAULT_CHAPTER_BGM_DUCK_DB, DEFAULT_CHAPTER_BGM_GAIN_DB, GOD_BGM_FADE_IN_MS,
+    GOD_BGM_FADE_OUT_MS,
 };
 pub use v4_blocking_ops::{
     add_2d_keyframe, build_blender_scene_spec, default_shot_blocking_for_shot, delete_spatial_set,
@@ -88,15 +92,21 @@ pub use v4_remarks_ops::{
     utc_now_rfc3339,
 };
 pub use v4_take_import::{
-    import_take_for_shot, import_takes_from_dir, TakeImportItem, TakeImportSummary,
+    import_take_for_shot, import_take_for_shot_with_options, import_takes_from_dir,
+    import_takes_from_dir_with_options, TakeImportItem, TakeImportSummary,
+};
+pub use v4_voice_import::{
+    import_voice_for_line, import_voices_from_dir, VoiceImportItem, VoiceImportSummary,
 };
 pub use v4_review_timeline::{
     format_review_ref, parse_review_ref, ChapterTimeline, ChapterTimelineSpan, ParsedReviewJump,
     PlaybackSpeed, ReviewClock, ReviewLoopMode,
 };
 pub use v4_sample::{create_gen09_sample_project, SampleProjectReport};
-pub use v4_script::effective_chapter_script;
-pub use v4_subtitles::{build_chapter_srt_string, export_v4_subtitles_srt};
+pub use v4_script::{clean_user_facing_direction, effective_chapter_script};
+pub use v4_subtitles::{
+    build_chapter_srt_string, export_v4_subtitles_srt, export_v4_subtitles_srt_for_part,
+};
 pub use v4_waveform::{
     compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, MAX_WAVEFORM_BUCKETS,
 };
@@ -107,8 +117,9 @@ pub use v4_workflow::{
     allocate_next_repair_id, approve_selected_take, assign_line_to_shot, backup_corrupt_history,
     create_blank_v4_project, create_repair_and_splice_candidate,
     create_repair_and_splice_candidate_with_cancel, delete_line_from_project,
-    delete_shot_from_project, export_v4_chapter, export_v4_chapter_with_cancel,
-    export_v4_chapter_with_mode, export_v4_chapter_with_options, line_assigned_shot_id,
+    delete_shot_from_project, export_v4_chapter, export_v4_chapter_for_part,
+    export_v4_chapter_with_cancel, export_v4_chapter_with_mode, export_v4_chapter_with_options,
+    line_assigned_shot_id,
     line_audio_duration_frames, load_v4_workspace, load_v4_workspace_recovering_history,
     mark_seam_reviewed, merge_detached_splice_result, move_shot_in_project,
     next_free_line_offset_frames, plan_repair_id_for_upsert, redo_v4, run_repair_splice_detached,

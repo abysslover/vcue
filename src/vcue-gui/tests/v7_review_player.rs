@@ -232,7 +232,7 @@ fn build_two_shot_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "gen09.a4.04".to_string(),
@@ -249,7 +249,7 @@ fn build_two_shot_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: vec![
@@ -560,7 +560,7 @@ fn v7_three_shot_fallback_continuity_mp4_first_frame_and_slate() {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -577,7 +577,7 @@ fn v7_three_shot_fallback_continuity_mp4_first_frame_and_slate() {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -594,7 +594,7 @@ fn v7_three_shot_fallback_continuity_mp4_first_frame_and_slate() {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: vec![Take {

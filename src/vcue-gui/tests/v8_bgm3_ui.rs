@@ -132,7 +132,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "sh_02".to_string(),
@@ -152,7 +152,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "sh_03".to_string(),
@@ -169,7 +169,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: Vec::new(),

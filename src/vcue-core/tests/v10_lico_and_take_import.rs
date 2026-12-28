@@ -113,7 +113,7 @@ fn seed_v4_project(ws: &Path) -> ProjectV4 {
                 selected_first_frame_id: Some("kf_01".into()),
                 approved_first_frame_id: Some("kf_01".into()),
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "sh_02".into(),
@@ -130,7 +130,7 @@ fn seed_v4_project(ws: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "sh_03".into(),
@@ -147,7 +147,7 @@ fn seed_v4_project(ws: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: Vec::new(),

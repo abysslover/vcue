@@ -632,7 +632,7 @@ mod tests {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
-            act_label: None,
+            part_label: None, act_label: None,
         }
     }
 

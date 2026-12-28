@@ -225,6 +225,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                part_label: None,
                 act_label: None,
             },
             Shot {
@@ -242,6 +243,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                part_label: None,
                 act_label: None,
             },
             Shot {
@@ -261,6 +263,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
+                part_label: None,
                 act_label: None,
             },
         ],

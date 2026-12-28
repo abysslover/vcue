@@ -141,7 +141,7 @@ fn seed_valid_workspace(name: &str) -> PathBuf {
 #[test]
 fn all_vcue_commands_registered_and_dispatch_cleanly() {
     let cmds = all_commands();
-    assert_eq!(cmds.len(), 26);
+    assert_eq!(cmds.len(), 28);
     let root = seed_valid_workspace("all_commands");
     let opts = DispatchOptions {
         json: true,

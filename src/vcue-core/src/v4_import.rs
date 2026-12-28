@@ -9,7 +9,7 @@ use crate::director_schema::{
 };
 use crate::import_director::validate_episode_id;
 use crate::v4_import_blocking::build_v4_sets_and_blockings;
-use crate::v4_script::{build_act_labels_by_scene, merge_story_script};
+use crate::v4_script::{build_act_labels_by_scene, build_part_labels_by_scene, merge_story_script};
 use crate::v4_workflow::save_v4_workspace_pair;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use vcue_grid::DEFAULT_FPS;
 use vcue_job::{ClusterDispatcher, ModelCatalog, MODELS_V1_FILENAME};
 use vcue_model::{
-    audit_project_tiers, classify_shot_tier, load_json, save_json_atomic, Chapter,
-    ComputeClusterConfig, FileRef, FourViews, Line, ProjectHistoryV4, ProjectV4, Sheet, Shot,
-    ShotLineRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
+    audit_project_tiers, classify_shot_tier, effective_part_label, load_json, save_json_atomic,
+    Chapter, ComputeClusterConfig, FileRef, FourViews, Line, ProjectHistoryV4, ProjectV4, Sheet,
+    Shot, ShotLineRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
 };
 
 const DEFAULT_OUTFIT_KO: &str = "신석기 생삼베 의복";
@@ -553,7 +553,9 @@ pub fn import_director_to_v4(
     )?;
 
     let act_labels_by_scene = build_act_labels_by_scene(&story.acts);
+    let part_labels_by_scene = build_part_labels_by_scene(&story.acts);
     let mut shot_act_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut shot_part_labels: BTreeMap<String, String> = BTreeMap::new();
     let mut subtitle_only_adapted_ids: BTreeSet<String> = BTreeSet::new();
     let mut lines: Vec<Line> = Vec::new();
     let mut shots: Vec<Shot> = Vec::with_capacity(ordered_shot_ids.len());
@@ -639,8 +641,15 @@ pub fn import_director_to_v4(
         );
 
         let act_label = act_labels_by_scene.get(&dir_shot.scene).cloned();
+        let part_label = part_labels_by_scene
+            .get(&dir_shot.scene)
+            .cloned()
+            .or_else(|| effective_part_label(None, act_label.as_deref()));
         if let Some(ref lbl) = act_label {
             shot_act_labels.insert(dir_shot.id.clone(), lbl.clone());
+        }
+        if let Some(ref plbl) = part_label {
+            shot_part_labels.insert(dir_shot.id.clone(), plbl.clone());
         }
 
         shots.push(Shot {
@@ -658,6 +667,7 @@ pub fn import_director_to_v4(
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
+            part_label,
             act_label,
         });
     }
@@ -665,6 +675,7 @@ pub fn import_director_to_v4(
     let chapter_script = merge_story_script(
         &story,
         &ordered_shot_ids,
+        &shot_part_labels,
         &shot_act_labels,
         &subtitle_only_adapted_ids,
     );

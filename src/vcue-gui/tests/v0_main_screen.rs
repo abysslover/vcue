@@ -192,7 +192,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                     say: "voice".to_string(),
                     shot_id: Some("gen09.a1.01".to_string()),
                     text: "하나님이 노아와 그 아들들에게 복을 주시며".to_string(),
-                    act_label: Some("1막: 복과 명령".to_string()),
+                    part_label: None, act_label: Some("1막: 복과 명령".to_string()),
                     adapted: false,
                 },
                 ScriptEntry {
@@ -202,7 +202,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                     say: "voice".to_string(),
                     shot_id: Some("gen09.a1.02".to_string()),
                     text: "생육하고 번성하여 땅에 충만하라".to_string(),
-                    act_label: Some("1막: 복과 명령".to_string()),
+                    part_label: None, act_label: Some("1막: 복과 명령".to_string()),
                     adapted: false,
                 },
                 ScriptEntry {
@@ -212,7 +212,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                     say: "voice".to_string(),
                     shot_id: Some("gen09.a2.11".to_string()),
                     text: "셈아, 저 구름 사이의 무지개를 잊지 말아라.".to_string(),
-                    act_label: Some("2막: 언약과 무지개".to_string()),
+                    part_label: None, act_label: Some("2막: 언약과 무지개".to_string()),
                     adapted: true,
                 },
                 ScriptEntry {
@@ -222,7 +222,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                     say: "voice".to_string(),
                     shot_id: Some("gen09.a4.03a".to_string()),
                     text: "셈과 야벳이 옷을 취하여 자기들의 어깨에 메고 뒷걸음쳐 들어가서".to_string(),
-                    act_label: Some("4막: 뒷걸음".to_string()),
+                    part_label: None, act_label: Some("4막: 뒷걸음".to_string()),
                     adapted: false,
                 },
             ],
@@ -288,7 +288,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("1막: 복과 명령".to_string()),
+                part_label: None, act_label: Some("1막: 복과 명령".to_string()),
             },
             Shot {
                 id: "gen09.a1.02".to_string(),
@@ -308,7 +308,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("1막: 복과 명령".to_string()),
+                part_label: None, act_label: Some("1막: 복과 명령".to_string()),
             },
             Shot {
                 id: "gen09.a2.11".to_string(),
@@ -328,7 +328,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("2막: 언약과 무지개".to_string()),
+                part_label: None, act_label: Some("2막: 언약과 무지개".to_string()),
             },
             Shot {
                 id: "gen09.a4.03a".to_string(),
@@ -348,7 +348,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("4막: 뒷걸음".to_string()),
+                part_label: None, act_label: Some("4막: 뒷걸음".to_string()),
             },
         ],
         takes: Vec::new(),
@@ -520,7 +520,7 @@ fn v0_full_chapter_483s_audio_video_script_sync_within_2_frames() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: true,
-            act_label: Some(act.clone()),
+            part_label: None, act_label: Some(act.clone()),
         });
         script.push(ScriptEntry {
             id: format!("v_{}", i + 1),
@@ -529,7 +529,7 @@ fn v0_full_chapter_483s_audio_video_script_sync_within_2_frames() {
             say: "voice".to_string(),
             shot_id: Some(sid),
             text: format!("Script verse line #{}", i + 1),
-            act_label: Some(act),
+            part_label: None, act_label: Some(act),
             adapted: false,
         });
     }
@@ -732,7 +732,7 @@ fn v9_subtitle_overlay_switches_at_frame_including_subtitle_only_and_renders() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: true,
-            act_label: Some("5막".to_string()),
+            part_label: None, act_label: Some("5막".to_string()),
         }],
         takes: Vec::new(),
         repairs: Vec::new(),

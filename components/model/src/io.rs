@@ -59,7 +59,7 @@ pub fn save_json_versioned<T: Serialize>(
     Ok(report)
 }
 
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> ModelResult<()> {
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> ModelResult<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent).map_err(|source| ModelError::Io {

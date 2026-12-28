@@ -86,7 +86,7 @@ fn draft_export_succeeds_with_zero_films_using_shot_id_slates_while_final_blocks
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "gen09.a1.02".into(),
@@ -103,7 +103,7 @@ fn draft_export_succeeds_with_zero_films_using_shot_id_slates_while_final_blocks
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: Vec::new(),

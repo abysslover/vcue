@@ -2,6 +2,7 @@
 //! Includes both voiced dialogue lines and `subtitle_only` captions with exact `line.text`
 //! preserved letter-by-letter at `offset_frames` (`at_frame`) timestamps.
 
+use crate::v4_export_part::select_spans_for_part;
 use crate::v4_workflow::line_audio_duration_frames;
 use std::fs::{self, File};
 use std::io::Write;
@@ -168,14 +169,27 @@ pub fn export_v4_subtitles_srt(
     project: &ProjectV4,
     out_srt: &Path,
 ) -> Result<usize, String> {
+    export_v4_subtitles_srt_for_part(root, project, out_srt, None)
+}
+
+/// Export voiced + `subtitle_only` lines for the whole chapter (`part_filter = None`) or a
+/// single Part (`part_filter = Some(...)`), shifting `.srt` timestamps to start at `00:00:00,000`.
+pub fn export_v4_subtitles_srt_for_part(
+    root: &Path,
+    project: &ProjectV4,
+    out_srt: &Path,
+    part_filter: Option<&str>,
+) -> Result<usize, String> {
     project
         .validate()
         .map_err(|e| format!("cannot export subtitles for invalid project: {e}"))?;
-    let spans: Vec<(String, u32, u32)> = project
-        .computed_shot_spans()
-        .into_iter()
-        .map(|s| (s.shot_id, s.start_frame, s.duration_frames))
-        .collect();
+    let selected = select_spans_for_part(project, part_filter)?;
+    let mut cursor = 0u32;
+    let mut spans = Vec::with_capacity(selected.len());
+    for s in selected {
+        spans.push((s.shot_id, cursor, s.duration_frames));
+        cursor = cursor.saturating_add(s.duration_frames);
+    }
     let (srt, count) = build_chapter_srt_with_count(root, project, &spans);
     write_srt_atomic(out_srt, &srt)?;
     Ok(count)

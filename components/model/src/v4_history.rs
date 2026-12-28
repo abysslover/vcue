@@ -1,16 +1,22 @@
 //! Persistent undo/redo history, UI session state, and seam-review adoption guard
 //! stored in `vcue_history.json` (`vcue.history/v4`), kept strictly separate from `ProjectV4`.
+//!
+//! Snapshots are externalized into compact content-addressed JSON files under
+//! `work/history/snap_<sha256_16>.json` so `vcue_history.json` remains only a few KiB.
 
-use crate::io::{load_json, save_json_atomic, SaveReport};
+use crate::io::{load_json, save_json_atomic, sha256_bytes, write_bytes_atomic, SaveReport};
 use crate::v4::{ProjectV4, Repair, RepairAfter, Take};
 use crate::{ModelError, ModelResult};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 pub const SCHEMA_HISTORY_V4: &str = "vcue.history/v4";
 pub const HISTORY_V4_FILENAME: &str = "vcue_history.json";
 pub const MAX_UNDO_ENTRIES: usize = 32;
+const HISTORY_SNAP_REL_DIR: &str = "work/history";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,10 +41,43 @@ impl SeamReviewProgress {
 #[serde(deny_unknown_fields)]
 pub struct HistoryEntry {
     pub label: String,
-    pub project: ProjectV4,
+    #[serde(default, alias = "project", skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ProjectV4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_file: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl HistoryEntry {
+    pub fn new(label: impl Into<String>, snapshot: ProjectV4) -> Self {
+        Self {
+            label: label.into(),
+            snapshot: Some(snapshot),
+            snapshot_file: None,
+        }
+    }
+
+    /// Resolves this entry's `ProjectV4` snapshot from inline memory or `snapshot_file`
+    /// relative to `workspace_dir`.
+    pub fn resolve_snapshot(&self, workspace_dir: Option<&Path>) -> Option<ProjectV4> {
+        if let Some(ref proj) = self.snapshot {
+            return Some(proj.clone());
+        }
+        let rel = self.snapshot_file.as_deref()?;
+        let root = workspace_dir?;
+        ProjectV4::load(root.join(rel)).ok()
+    }
+
+    pub(crate) fn resolve_snapshot_cow(&self, workspace_dir: Option<&Path>) -> Option<Cow<'_, ProjectV4>> {
+        if let Some(ref proj) = self.snapshot {
+            return Some(Cow::Borrowed(proj));
+        }
+        let rel = self.snapshot_file.as_deref()?;
+        let root = workspace_dir?;
+        ProjectV4::load(root.join(rel)).ok().map(Cow::Owned)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectHistoryV4 {
     pub schema: String,
@@ -64,11 +103,132 @@ pub struct ProjectHistoryV4 {
     pub interrupted_job_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_plan_path: Option<String>,
+    #[serde(skip)]
+    pub workspace_dir: Option<PathBuf>,
+}
+
+impl PartialEq for ProjectHistoryV4 {
+    fn eq(&self, other: &Self) -> bool {
+        self.schema == other.schema
+            && self.undo_stack == other.undo_stack
+            && self.redo_stack == other.redo_stack
+            && self.selected_shot_id == other.selected_shot_id
+            && self.playhead_frame == other.playhead_frame
+            && self.seam_reviews == other.seam_reviews
+            && self.active_repair_id == other.active_repair_id
+            && self.next_take_seq == other.next_take_seq
+            && self.next_repair_seq == other.next_repair_seq
+            && self.next_asset_seq == other.next_asset_seq
+            && self.interrupted_job_note == other.interrupted_job_note
+            && self.source_plan_path == other.source_plan_path
+    }
 }
 
 impl Default for ProjectHistoryV4 {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[derive(Serialize)]
+struct PersistedHistoryEntry<'a> {
+    label: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<&'a ProjectV4>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot_file: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PersistedHistoryView<'a> {
+    schema: &'a str,
+    undo_stack: Vec<PersistedHistoryEntry<'a>>,
+    redo_stack: Vec<PersistedHistoryEntry<'a>>,
+    selected_shot_id: &'a Option<String>,
+    playhead_frame: u32,
+    seam_reviews: &'a BTreeMap<String, SeamReviewProgress>,
+    active_repair_id: &'a Option<String>,
+    next_take_seq: u64,
+    next_repair_seq: u64,
+    next_asset_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupted_job_note: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_plan_path: &'a Option<String>,
+}
+
+fn externalize_entry<'a>(
+    entry: &'a HistoryEntry,
+    parent: &Path,
+    snap_dir_ready: &mut bool,
+    referenced: &mut BTreeSet<String>,
+) -> ModelResult<PersistedHistoryEntry<'a>> {
+    if let Some(ref rel) = entry.snapshot_file {
+        let abs = parent.join(rel);
+        if let Some(ref proj) = entry.snapshot {
+            if !abs.exists() {
+                let bytes = serde_json::to_vec(proj)?;
+                write_bytes_atomic(&abs, &bytes)?;
+            }
+        }
+        referenced.insert(rel.clone());
+        return Ok(PersistedHistoryEntry {
+            label: &entry.label,
+            snapshot: None,
+            snapshot_file: Some(rel.clone()),
+        });
+    }
+
+    if let Some(ref proj) = entry.snapshot {
+        if !*snap_dir_ready {
+            let snap_dir = parent.join(HISTORY_SNAP_REL_DIR);
+            fs::create_dir_all(&snap_dir).map_err(|source| ModelError::Io {
+                path: snap_dir.display().to_string(),
+                source,
+            })?;
+            *snap_dir_ready = true;
+        }
+        let bytes = serde_json::to_vec(proj)?;
+        let hex = sha256_bytes(&bytes);
+        let rel = format!("{HISTORY_SNAP_REL_DIR}/snap_{}.json", &hex[..16]);
+        let snap_abs = parent.join(&rel);
+        if !snap_abs.exists() {
+            write_bytes_atomic(&snap_abs, &bytes)?;
+        }
+        referenced.insert(rel.clone());
+        return Ok(PersistedHistoryEntry {
+            label: &entry.label,
+            snapshot: None,
+            snapshot_file: Some(rel),
+        });
+    }
+
+    Ok(PersistedHistoryEntry {
+        label: &entry.label,
+        snapshot: None,
+        snapshot_file: None,
+    })
+}
+
+fn prune_unreferenced_snapshots(parent: &Path, referenced: &BTreeSet<String>) {
+    let snap_dir = parent.join(HISTORY_SNAP_REL_DIR);
+    let Ok(entries) = fs::read_dir(&snap_dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let path = ent.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("snap_") && name.ends_with(".json") {
+            let rel = format!("{HISTORY_SNAP_REL_DIR}/{name}");
+            if !referenced.contains(&rel) {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -87,31 +247,97 @@ impl ProjectHistoryV4 {
             next_asset_seq: 0,
             interrupted_job_note: None,
             source_plan_path: None,
+            workspace_dir: None,
         }
     }
 
     pub fn load(path: impl AsRef<Path>) -> ModelResult<Self> {
-        let history: Self = load_json(path)?;
+        let path = path.as_ref();
+        let mut history: Self = load_json(path)?;
         if history.schema != SCHEMA_HISTORY_V4 {
             return Err(ModelError::Validation(format!(
                 "invalid history schema '{}', expected '{}'",
                 history.schema, SCHEMA_HISTORY_V4
             )));
         }
+        history.workspace_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
         Ok(history)
     }
 
+    /// Saves `vcue_history.json` atomically. When `path.parent()` exists and is non-empty,
+    /// externalizes inline snapshots into compact content-addressed files under
+    /// `work/history/snap_<sha256_16>.json`, writes only tiny references in `vcue_history.json`,
+    /// and prunes any unreferenced `snap_*.json` files afterward.
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> ModelResult<SaveReport> {
-        save_json_atomic(path, self)
+        let path = path.as_ref();
+        let parent_opt = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .or(self.workspace_dir.as_deref());
+
+        let Some(parent) = parent_opt else {
+            return save_json_atomic(path, self);
+        };
+
+        let mut snap_dir_ready = false;
+        let mut referenced = BTreeSet::new();
+        let mut undo_view = Vec::with_capacity(self.undo_stack.len());
+        for entry in &self.undo_stack {
+            undo_view.push(externalize_entry(
+                entry,
+                parent,
+                &mut snap_dir_ready,
+                &mut referenced,
+            )?);
+        }
+        let mut redo_view = Vec::with_capacity(self.redo_stack.len());
+        for entry in &self.redo_stack {
+            redo_view.push(externalize_entry(
+                entry,
+                parent,
+                &mut snap_dir_ready,
+                &mut referenced,
+            )?);
+        }
+
+        let persisted = PersistedHistoryView {
+            schema: &self.schema,
+            undo_stack: undo_view,
+            redo_stack: redo_view,
+            selected_shot_id: &self.selected_shot_id,
+            playhead_frame: self.playhead_frame,
+            seam_reviews: &self.seam_reviews,
+            active_repair_id: &self.active_repair_id,
+            next_take_seq: self.next_take_seq,
+            next_repair_seq: self.next_repair_seq,
+            next_asset_seq: self.next_asset_seq,
+            interrupted_job_note: &self.interrupted_job_note,
+            source_plan_path: &self.source_plan_path,
+        };
+        let report = save_json_atomic(path, &persisted)?;
+        prune_unreferenced_snapshots(parent, &referenced);
+        Ok(report)
     }
 
     /// Monotonically allocates a new take sequence number strictly above `self.next_take_seq`
     /// and above any take count or trailing numeric suffix in `project`, `undo_stack`, or `redo_stack`.
     pub fn allocate_take_seq(&mut self, project: &ProjectV4) -> u64 {
         let mut floor = self.next_take_seq;
-        for snapshot in std::iter::once(project)
-            .chain(self.undo_stack.iter().map(|e| &e.project))
-            .chain(self.redo_stack.iter().map(|e| &e.project))
+        let ws = self.workspace_dir.as_deref();
+        for snapshot in std::iter::once(Cow::Borrowed(project))
+            .chain(
+                self.undo_stack
+                    .iter()
+                    .filter_map(|e| e.resolve_snapshot_cow(ws)),
+            )
+            .chain(
+                self.redo_stack
+                    .iter()
+                    .filter_map(|e| e.resolve_snapshot_cow(ws)),
+            )
         {
             floor = floor.max(snapshot.takes.len() as u64);
             for take in &snapshot.takes {
@@ -129,9 +355,18 @@ impl ProjectHistoryV4 {
     /// and above any repair count or trailing numeric suffix in `project`, `undo_stack`, or `redo_stack`.
     pub fn allocate_repair_seq(&mut self, project: &ProjectV4) -> u64 {
         let mut floor = self.next_repair_seq;
-        for snapshot in std::iter::once(project)
-            .chain(self.undo_stack.iter().map(|e| &e.project))
-            .chain(self.redo_stack.iter().map(|e| &e.project))
+        let ws = self.workspace_dir.as_deref();
+        for snapshot in std::iter::once(Cow::Borrowed(project))
+            .chain(
+                self.undo_stack
+                    .iter()
+                    .filter_map(|e| e.resolve_snapshot_cow(ws)),
+            )
+            .chain(
+                self.redo_stack
+                    .iter()
+                    .filter_map(|e| e.resolve_snapshot_cow(ws)),
+            )
         {
             floor = floor.max(snapshot.repairs.len() as u64);
             for repair in &snapshot.repairs {
@@ -272,10 +507,7 @@ impl ProjectHistoryV4 {
     /// Pushes a pre-mutation `ProjectV4` snapshot onto `undo_stack` (capped at 32 entries)
     /// and clears `redo_stack`.
     pub fn push_undo(&mut self, label: impl Into<String>, snapshot: ProjectV4) {
-        self.undo_stack.push(HistoryEntry {
-            label: label.into(),
-            project: snapshot,
-        });
+        self.undo_stack.push(HistoryEntry::new(label, snapshot));
         if self.undo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.undo_stack.len() - MAX_UNDO_ENTRIES;
             self.undo_stack.drain(0..excess);
@@ -285,38 +517,34 @@ impl ProjectHistoryV4 {
 
     /// Pops the latest undo entry, pushing `current` onto `redo_stack`.
     pub fn undo(&mut self, current: ProjectV4) -> Option<(String, ProjectV4)> {
+        let idx = self.undo_stack.len().checked_sub(1)?;
+        let restored = self.undo_stack[idx].resolve_snapshot(self.workspace_dir.as_deref())?;
         let entry = self.undo_stack.pop()?;
-        self.redo_stack.push(HistoryEntry {
-            label: entry.label.clone(),
-            project: current,
-        });
+        self.redo_stack
+            .push(HistoryEntry::new(entry.label.clone(), current));
         if self.redo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.redo_stack.len() - MAX_UNDO_ENTRIES;
             self.redo_stack.drain(0..excess);
         }
-        Some((entry.label, entry.project))
+        Some((entry.label, restored))
     }
 
     /// Pops the latest redo entry, pushing `current` onto `undo_stack`.
     pub fn redo(&mut self, current: ProjectV4) -> Option<(String, ProjectV4)> {
+        let idx = self.redo_stack.len().checked_sub(1)?;
+        let restored = self.redo_stack[idx].resolve_snapshot(self.workspace_dir.as_deref())?;
         let entry = self.redo_stack.pop()?;
-        self.undo_stack.push(HistoryEntry {
-            label: entry.label.clone(),
-            project: current,
-        });
+        self.undo_stack
+            .push(HistoryEntry::new(entry.label.clone(), current));
         if self.undo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.undo_stack.len() - MAX_UNDO_ENTRIES;
             self.undo_stack.drain(0..excess);
         }
-        Some((entry.label, entry.project))
+        Some((entry.label, restored))
     }
 
     /// Enforces mandatory seam-check review (and warning acknowledgement on failed seams)
     /// before adopting a repair candidate take (legacy 2-part key).
-    ///
-    /// - `RepairAfter::KeepAfter`: requires BOTH `before_checked` and `after_checked`.
-    /// - `RepairAfter::RegenerateToCut`: requires `before_checked`.
-    /// - Failed seam verification (`seam_failed == true`): also requires `warning_acknowledged == true`.
     pub fn can_adopt_candidate(
         &self,
         repair: &Repair,

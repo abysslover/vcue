@@ -2,11 +2,11 @@
 //! - Non-destructive Chapter BGM candidate import and selection (with Undo snapshots)
 //! - Speaker-driven automatic God-speech BGM mute window calculation
 
+use crate::v4_bgm_validate::validate_bgm_audio_file;
 use crate::v4_workflow::{line_audio_duration_frames, resolve_workspace_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_audio::{read_wav_header, BgmMixSpan, BgmMuteWindow};
 use vcue_model::{
@@ -18,65 +18,6 @@ pub const GOD_BGM_FADE_OUT_MS: u32 = 350;
 pub const GOD_BGM_FADE_IN_MS: u32 = 500;
 pub const DEFAULT_CHAPTER_BGM_GAIN_DB: f32 = -6.0;
 pub const DEFAULT_CHAPTER_BGM_DUCK_DB: f32 = -12.0;
-
-fn validate_bgm_audio_file(path: &Path) -> Result<(&'static str, Option<u32>), String> {
-    if !path.is_file() {
-        return Err(format!("BGM audio file not found: {}", path.display()));
-    }
-    let meta = fs::metadata(path)
-        .map_err(|e| format!("failed to stat BGM audio '{}': {e}", path.display()))?;
-    if meta.len() == 0 {
-        return Err(format!("BGM audio file is empty: {}", path.display()));
-    }
-
-    let ext_lower = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let mut hdr = [0u8; 16];
-    let n = {
-        let mut f = File::open(path)
-            .map_err(|e| format!("failed to open BGM audio '{}': {e}", path.display()))?;
-        f.read(&mut hdr)
-            .map_err(|e| format!("failed to read BGM audio header '{}': {e}", path.display()))?
-    };
-
-    let is_wav_magic = n >= 12 && &hdr[..4] == b"RIFF" && &hdr[8..12] == b"WAVE";
-    if ext_lower == "wav" || is_wav_magic {
-        let wav_hdr = read_wav_header(path)
-            .map_err(|e| format!("invalid WAV BGM file '{}': {e}", path.display()))?;
-        if wav_hdr.sample_rate == 0 || wav_hdr.channels == 0 || wav_hdr.total_frames == 0 {
-            return Err(format!(
-                "WAV BGM file '{}' has zero audio frames",
-                path.display()
-            ));
-        }
-        let dur_sec = wav_hdr.duration_sec().round().max(1.0) as u32;
-        return Ok(("wav", Some(dur_sec)));
-    }
-
-    if n >= 4 && &hdr[..4] == b"fLaC" {
-        return Ok(("flac", None));
-    }
-    if n >= 4 && &hdr[..4] == b"OggS" {
-        return Ok(("ogg", None));
-    }
-    if (n >= 3 && &hdr[..3] == b"ID3")
-        || (n >= 2 && hdr[0] == 0xFF && (hdr[1] & 0xE0) == 0xE0)
-    {
-        return Ok(("mp3", None));
-    }
-    if n >= 8 && &hdr[4..8] == b"ftyp" && matches!(ext_lower.as_str(), "m4a" | "aac" | "mp4") {
-        return Ok(("m4a", None));
-    }
-
-    Err(format!(
-        "unsupported or invalid BGM audio file '{}': expected valid WAV (or FLAC/OGG/MP3/M4A)",
-        path.display()
-    ))
-}
 
 /// Imports a Chapter BGM candidate non-destructively:
 /// - Validates the source audio (uses `read_wav_header` for WAV; rejects empty/non-audio files).
@@ -180,6 +121,40 @@ pub fn select_chapter_bgm_candidate(
     project.chapter.selected_bgm_candidate_id = Some(cid.to_string());
     history.push_undo(format!("BGM 후보 선택 ({cid})"), pre_snapshot);
     Ok(())
+}
+
+/// Renames an existing Chapter BGM candidate label, validating non-empty after trim,
+/// stripping forbidden `U+00B7` middle dots, and pushing an Undo snapshot.
+pub fn rename_chapter_bgm_candidate(
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    candidate_id: &str,
+    new_label: &str,
+) -> Result<String, String> {
+    let cid = candidate_id.trim();
+    if cid.is_empty() {
+        return Err("candidate_id must not be empty".to_string());
+    }
+    let clean_label = new_label.replace('\u{00B7}', " ").trim().to_string();
+    if clean_label.is_empty() {
+        return Err("new BGM candidate label must not be empty".to_string());
+    }
+    let Some(idx) = project
+        .chapter
+        .bgm_candidates
+        .iter()
+        .position(|c| c.id == cid)
+    else {
+        return Err(format!("unknown chapter BGM candidate '{cid}'"));
+    };
+
+    let pre_snapshot = project.clone();
+    project.chapter.bgm_candidates[idx].label = clean_label.clone();
+    history.push_undo(
+        format!("BGM 후보 이름 변경 ({cid} -> {clean_label})"),
+        pre_snapshot,
+    );
+    Ok(clean_label)
 }
 
 /// Returns `true` when `speaker` denotes God's voice (case-insensitive, trimmed,

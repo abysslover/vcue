@@ -20,8 +20,9 @@ pub use crate::v4_crud::{
 };
 
 pub use crate::v4_export::{
-    export_v4_chapter, export_v4_chapter_with_cancel, export_v4_chapter_with_mode,
-    export_v4_chapter_with_options, ChapterExportReport, ExportMode, V4ExportReport,
+    export_v4_chapter, export_v4_chapter_for_part, export_v4_chapter_with_cancel,
+    export_v4_chapter_with_mode, export_v4_chapter_with_options, ChapterExportReport, ExportMode,
+    V4ExportReport,
 };
 pub use crate::v4_repair::{
     acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4, adopt_repair_candidate,

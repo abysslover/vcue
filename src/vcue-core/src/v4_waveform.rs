@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
 use vcue_audio::wav::{read_wav_frames_f32, read_wav_header, WavHeader};
-use vcue_model::ProjectV4;
+use vcue_model::{effective_shot_part_label, ProjectV4};
 
 pub const MAX_WAVEFORM_BUCKETS: usize = 960;
 const PROBE_FRAMES_PER_BUCKET: usize = 48;
@@ -41,6 +41,9 @@ pub struct ChapterWaveformSummary {
     pub voice_windows: Vec<(f32, f32)>,
     /// Normalized `(start_frac, act_label)` act boundary ticks across the chapter.
     pub act_borders: Vec<(f32, String)>,
+    /// Normalized `(start_frac, part_label)` Part (`부`) boundary ticks across the chapter.
+    #[serde(default)]
+    pub part_borders: Vec<(f32, String)>,
 }
 
 impl ChapterWaveformSummary {
@@ -232,19 +235,25 @@ pub fn compute_chapter_waveform_summary(
     let total_sec = (total_frames as f64) / fps_f;
     let total_f32 = total_frames as f32;
 
-    // 1. Act borders from shot.act_label transitions
+    // 1. Act & Part borders from shot transitions
     let mut act_borders: Vec<(f32, String)> = Vec::new();
+    let mut part_borders: Vec<(f32, String)> = Vec::new();
     let mut last_act: Option<&str> = None;
+    let mut last_part: Option<String> = None;
     for span in &spans {
         if let Some(shot) = project.shot(&span.shot_id) {
+            let start_frac = (span.start_frame as f32 / total_f32).clamp(0.0, 1.0);
             if let Some(ref act_lbl) = shot.act_label {
                 let trimmed = act_lbl.trim();
                 if !trimmed.is_empty() && last_act != Some(trimmed) {
                     last_act = Some(trimmed);
-                    act_borders.push((
-                        (span.start_frame as f32 / total_f32).clamp(0.0, 1.0),
-                        trimmed.to_string(),
-                    ));
+                    act_borders.push((start_frac, trimmed.to_string()));
+                }
+            }
+            if let Some(part_lbl) = effective_shot_part_label(shot) {
+                if last_part.as_deref() != Some(part_lbl.as_str()) {
+                    last_part = Some(part_lbl.clone());
+                    part_borders.push((start_frac, part_lbl));
                 }
             }
         }
@@ -484,5 +493,6 @@ pub fn compute_chapter_waveform_summary(
         god_windows,
         voice_windows,
         act_borders,
+        part_borders,
     }
 }

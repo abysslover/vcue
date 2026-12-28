@@ -13,21 +13,21 @@ use crate::v4_draft_slate::{
     build_unique_temp_mp4_path, ensure_draft_slate_png, push_ffmpeg_entry_input_and_filter,
     ExportVideoEntry,
 };
+pub(crate) use crate::v4_export_part::normalize_abs_path;
+use crate::v4_export_part::{
+    bgm_region_overlaps_window, collect_protected_project_paths, part_original_window,
+    resolve_bgm_regions_for_part_export, select_spans_for_part,
+};
 use crate::v4_subtitles::{build_chapter_srt_string, write_srt_atomic};
 use crate::v4_workflow::{resolve_workspace_path, validate_chapter_line_timings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use vcue_audio::{build_chapter_audio_mix_wav, VoiceMixSpan};
-use vcue_job::MODELS_V1_FILENAME;
-use vcue_model::{
-    is_mock_asset_path, sha256_file, ProjectV4, RepairAfter, HISTORY_V4_FILENAME,
-    PROJECT_V4_FILENAME,
-};
+use vcue_model::{is_mock_asset_path, sha256_file, ProjectV4};
 use vcue_splice::{
     check_cancelled, find_ffmpeg_bin, probe_video_info_cancellable, run_command_cancellable,
 };
@@ -105,113 +105,6 @@ fn verify_file_sha256(abs: &Path, expected_sha: &str, label: &str, rel_path: &st
     Ok(())
 }
 
-fn clean_lexical_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() && !out.has_root() {
-                    out.push(comp.as_os_str());
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-    out
-}
-
-fn canonicalize_longest_ancestor(abs: &Path) -> PathBuf {
-    let mut suffix: Vec<OsString> = Vec::new();
-    let mut cur = abs;
-    loop {
-        if let Ok(canon) = fs::canonicalize(cur) {
-            let mut merged = canon;
-            for part in suffix.into_iter().rev() {
-                merged.push(part);
-            }
-            return clean_lexical_path(&merged);
-        }
-        match (cur.parent(), cur.file_name()) {
-            (Some(parent), Some(name)) => {
-                suffix.push(name.to_os_string());
-                cur = parent;
-            }
-            _ => return clean_lexical_path(abs),
-        }
-    }
-}
-
-/// Resolve `p` against the current working directory (when relative), canonicalize the longest
-/// existing ancestor directory, and resolve `.` / `..` segments so symlinks, relative paths,
-/// and non-existent target files compare accurately.
-pub(crate) fn normalize_abs_path(p: &Path) -> PathBuf {
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(p),
-            Err(_) => p.to_path_buf(),
-        }
-    };
-    if let Ok(canon) = fs::canonicalize(&abs) {
-        return canon;
-    }
-    let first_pass = canonicalize_longest_ancestor(&abs);
-    if let Ok(canon) = fs::canonicalize(&first_pass) {
-        return canon;
-    }
-    let cleaned = clean_lexical_path(&abs);
-    canonicalize_longest_ancestor(&cleaned)
-}
-
-fn collect_protected_project_paths(root: &Path, project: &ProjectV4) -> BTreeSet<PathBuf> {
-    let mut protected = BTreeSet::new();
-    let mut add = |p: PathBuf| {
-        protected.insert(normalize_abs_path(&p));
-    };
-
-    for take in &project.takes {
-        add(resolve_workspace_path(root, &take.video.path));
-        if let Some(recipe) = &take.recipe {
-            for inp in &recipe.inputs {
-                add(resolve_workspace_path(root, &inp.path));
-            }
-        }
-    }
-    for line in &project.lines {
-        if let Some(audio) = &line.audio {
-            add(resolve_workspace_path(root, &audio.path));
-        }
-    }
-    for region in &project.chapter.bgm_regions {
-        add(resolve_workspace_path(root, &region.audio.path));
-    }
-    for cand in &project.chapter.bgm_candidates {
-        add(resolve_workspace_path(root, &cand.audio.path));
-    }
-    for sheet in &project.sheets {
-        for (_, view_ref) in sheet.views.iter_named() {
-            add(resolve_workspace_path(root, &view_ref.path));
-        }
-    }
-    for repair in &project.repairs {
-        if let RepairAfter::RegenerateToCut { keyframe } = &repair.after {
-            add(resolve_workspace_path(root, &keyframe.path));
-        }
-    }
-    add(root.join(PROJECT_V4_FILENAME));
-    add(root.join(HISTORY_V4_FILENAME));
-    add(root.join(MODELS_V1_FILENAME));
-    add(root.join("vcue_cluster.json"));
-    add(root.join("vcue_assets.json"));
-    add(root.join("vcue_timeline.json"));
-
-    protected
-}
-
 /// Cancellable chapter export delegating to [`export_v4_chapter_with_options`] with
 /// `allow_overwrite = false`.
 pub fn export_v4_chapter_with_mode(
@@ -224,18 +117,30 @@ pub fn export_v4_chapter_with_mode(
     export_v4_chapter_with_options(root, project, out_mp4, mode, false, cancel)
 }
 
-/// Cancellable chapter export enforcing strict SHA-256 integrity in both `FinalMaster` and
-/// `DraftPreview`, blocking mock takes/assets, unassigned lines, timing/overlap violations, and
-/// missing/stale voices in `FinalMaster`, unconditionally preventing overwriting any
-/// project-referenced asset or `vcue_*.json` file, refusing to overwrite existing unreferenced
-/// files outside `exports/` unless `allow_overwrite == true`, and encoding to a sibling temp MP4
-/// before atomic rename so an existing `out_mp4` is never clobbered.
+/// Cancellable chapter export enforcing strict SHA-256 integrity, delegating to
+/// [`export_v4_chapter_for_part`] with `part_filter = None`.
 pub fn export_v4_chapter_with_options(
     root: &Path,
     project: &ProjectV4,
     out_mp4: &Path,
     mode: ExportMode,
     allow_overwrite: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<V4ExportReport, String> {
+    export_v4_chapter_for_part(root, project, out_mp4, mode, allow_overwrite, None, cancel)
+}
+
+/// Cancellable chapter (or single Part `부`) export enforcing strict SHA-256 integrity in both
+/// `FinalMaster` and `DraftPreview`, blocking mock takes/assets, timing/overlap violations, and
+/// missing/stale voices in `FinalMaster`, slicing timeline/subtitles/BGM cleanly when
+/// `part_filter` is `Some(...)`, and encoding atomically via a sibling temp MP4.
+pub fn export_v4_chapter_for_part(
+    root: &Path,
+    project: &ProjectV4,
+    out_mp4: &Path,
+    mode: ExportMode,
+    allow_overwrite: bool,
+    part_filter: Option<&str>,
     cancel: Option<&AtomicBool>,
 ) -> Result<V4ExportReport, String> {
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
@@ -267,12 +172,12 @@ pub fn export_v4_chapter_with_options(
         ));
     }
 
-    let spans = project.computed_shot_spans();
-    if spans.is_empty() {
-        return Err("chapter has no shots to export".to_string());
-    }
+    let part_filter_clean = part_filter.map(str::trim).filter(|s| !s.is_empty());
+    let spans = select_spans_for_part(project, part_filter_clean)?;
+    let (part_orig_start, part_orig_end) = part_original_window(&spans);
+    let selected_shot_set: BTreeSet<&str> = spans.iter().map(|s| s.shot_id.as_str()).collect();
     let fps = project.chapter.fps.max(1);
-    if project.total_frames() == 0 {
+    if spans.iter().map(|s| s.duration_frames).sum::<u32>() == 0 {
         return Err("chapter total_frames must be > 0".to_string());
     }
 
@@ -400,9 +305,17 @@ pub fn export_v4_chapter_with_options(
     }
 
     for region in &project.chapter.bgm_regions {
-        let _ = project
-            .resolve_bgm_region_frames(region)
-            .ok_or_else(|| format!("bgm_region '{}' failed to resolve frame range", region.id))?;
+        if part_filter_clean.is_some() {
+            if bgm_region_overlaps_window(project, region, part_orig_start, part_orig_end)?
+                .is_none()
+            {
+                continue;
+            }
+        } else {
+            let _ = project
+                .resolve_bgm_region_frames(region)
+                .ok_or_else(|| format!("bgm_region '{}' failed to resolve frame range", region.id))?;
+        }
         let audio_abs = resolve_workspace_path(root, &region.audio.path);
         if !audio_abs.is_file() {
             return Err(format!(
@@ -443,7 +356,8 @@ pub fn export_v4_chapter_with_options(
         None
     };
 
-    if mode == ExportMode::FinalMaster && !unassigned_lines.is_empty() {
+    if mode == ExportMode::FinalMaster && part_filter_clean.is_none() && !unassigned_lines.is_empty()
+    {
         return Err(format!(
             "최종본 내보내기 차단: 어느 샷에도 배정되지 않은 대사가 {}건 있습니다 ({})",
             unassigned_lines.len(),
@@ -452,7 +366,12 @@ pub fn export_v4_chapter_with_options(
     }
 
     if mode == ExportMode::FinalMaster {
-        let timing_violations = validate_chapter_line_timings(root, project);
+        let timing_violations: Vec<_> = validate_chapter_line_timings(root, project)
+            .into_iter()
+            .filter(|v| {
+                part_filter_clean.is_none() || selected_shot_set.contains(v.shot_id.as_str())
+            })
+            .collect();
         if !timing_violations.is_empty() {
             return Err(format!(
                 "최종본 내보내기 차단: {}",
@@ -565,13 +484,24 @@ pub fn export_v4_chapter_with_options(
     let total_duration_sec = (total_frames as f64) / (fps as f64);
 
     let bgm_spans = if !project.chapter.bgm_regions.is_empty() {
-        resolve_bgm_regions_to_mix_spans(
-            root,
-            project,
-            &exported_shot_ranges,
-            fps,
-            &god_mute_windows,
-        )?
+        if part_filter_clean.is_some() {
+            resolve_bgm_regions_for_part_export(
+                root,
+                project,
+                &spans,
+                &exported_shot_ranges,
+                fps,
+                &god_mute_windows,
+            )?
+        } else {
+            resolve_bgm_regions_to_mix_spans(
+                root,
+                project,
+                &exported_shot_ranges,
+                fps,
+                &god_mute_windows,
+            )?
+        }
     } else if let Some(audio_abs) = selected_bgm_abs {
         vec![build_selected_bgm_mix_span(
             audio_abs,

@@ -107,7 +107,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -127,7 +127,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -144,7 +144,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: vec![
@@ -257,7 +257,7 @@ fn p0_1_repair_immutability_and_shot_selected_approved_helpers() {
         selected_first_frame_id: None,
         approved_first_frame_id: None,
         no_first_frame: false,
-        act_label: None,
+        part_label: None, act_label: None,
     };
     assert!(!shot.is_selected_approved());
 

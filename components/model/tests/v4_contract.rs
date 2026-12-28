@@ -105,7 +105,7 @@ fn sample_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -125,7 +125,7 @@ fn sample_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -142,7 +142,7 @@ fn sample_project() -> ProjectV4 {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: vec![
@@ -553,7 +553,18 @@ fn history_v4_undo_redo_cap_and_seam_review_adoption_guard() {
     let hist_path = dir.join(HISTORY_V4_FILENAME);
     history.save_atomic(&hist_path).expect("save history");
     let loaded = ProjectHistoryV4::load(&hist_path).expect("load history");
-    assert_eq!(loaded, history);
+    assert_eq!(loaded.selected_shot_id, history.selected_shot_id);
+    assert_eq!(loaded.playhead_frame, history.playhead_frame);
+    assert_eq!(loaded.active_repair_id, history.active_repair_id);
+    assert_eq!(loaded.seam_reviews, history.seam_reviews);
+    assert_eq!(loaded.undo_stack.len(), history.undo_stack.len());
+    assert_eq!(loaded.redo_stack.len(), history.redo_stack.len());
+    for (l, h) in loaded.undo_stack.iter().zip(history.undo_stack.iter()) {
+        assert_eq!(l.label, h.label);
+        assert!(l.snapshot.is_none());
+        assert!(l.snapshot_file.is_some());
+        assert_eq!(l.resolve_snapshot(Some(&dir)), h.resolve_snapshot(Some(&dir)));
+    }
 
     // Ensure no unknown fields slip through
     let mut map: BTreeMap<String, serde_json::Value> =
@@ -671,7 +682,7 @@ fn classify_audit_and_shots_needing_tier_pass_contract() {
         selected_first_frame_id: None,
         approved_first_frame_id: None,
         no_first_frame: false,
-        act_label: None,
+        part_label: None, act_label: None,
     });
 
     // s1: target Highlight, only has Draft take (BelowTarget)

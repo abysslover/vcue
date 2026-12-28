@@ -109,7 +109,7 @@ pub fn create_blank_v4_project(
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
-            act_label: None,
+            part_label: None, act_label: None,
         }],
         takes: Vec::new(),
         repairs: Vec::new(),
@@ -182,7 +182,7 @@ pub fn add_shot_to_project(
         selected_first_frame_id: None,
         approved_first_frame_id: None,
         no_first_frame: false,
-        act_label: None,
+        part_label: None, act_label: None,
     });
     project.chapter.shot_ids.push(shot_id.clone());
     history.selected_shot_id = Some(shot_id);

@@ -568,7 +568,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: SAMPLE_SHOT2_ID.to_string(),
@@ -585,7 +585,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: vec![take_shot1, take_shot2],

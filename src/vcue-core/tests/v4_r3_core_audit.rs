@@ -393,7 +393,7 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
             selected_first_frame_id: None,
             approved_first_frame_id: None,
             no_first_frame: false,
-            act_label: None,
+            part_label: None, act_label: None,
         }],
         takes: vec![Take {
             id: "t1".to_string(),

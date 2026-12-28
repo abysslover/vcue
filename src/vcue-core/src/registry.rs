@@ -89,14 +89,14 @@ pub fn all_commands() -> Vec<CommandSpec> {
         ),
         spec(
             "v4-export",
-            "Export v0.0.4 chapter selected takes and mixed voice/BGM audio into BT.709 MP4",
-            "vcue v4-export --root <dir> --out <mp4> [--mode final|draft] [--overwrite] [--json]",
+            "Export v0.0.4 chapter (or single Part) selected takes and mixed voice/BGM audio into BT.709 MP4",
+            "vcue v4-export --root <dir> --out <mp4> [--mode final|draft] [--part <label>] [--overwrite] [--json]",
             &["vcue-model", "vcue-audio", "vcue-splice"],
         ),
         spec(
             "export-subtitles",
-            "Export deterministic UTF-8 .srt subtitles (voiced + subtitle_only lines) for a v0.0.4 chapter",
-            "vcue export-subtitles --root <dir> --out <file.srt> [--json] [--dry-run]",
+            "Export deterministic UTF-8 .srt subtitles (voiced + subtitle_only lines) for a chapter or single Part",
+            "vcue export-subtitles --root <dir> --out <file.srt> [--part <label>] [--json] [--dry-run]",
             &["vcue-model", "vcue-audio"],
         ),
         spec(
@@ -120,14 +120,26 @@ pub fn all_commands() -> Vec<CommandSpec> {
         spec(
             "import-take",
             "Import one shot MP4 or a directory of <shot_id>.mp4 takes non-destructively with undo history",
-            "vcue import-take --root <dir> (--shot <id> --video <file.mp4> | --dir <folder>) [--approve] [--json] [--dry-run]",
+            "vcue import-take --root <dir> (--shot <id> --video <file.mp4> | --dir <folder>) [--approve] [--changed-only] [--json] [--dry-run]",
             &["vcue-model", "vcue-splice"],
+        ),
+        spec(
+            "import-voice",
+            "Import one voice WAV or a directory of line/shot WAVs non-destructively with undo history",
+            "vcue import-voice --root <dir> (--line <id> --audio <file.wav> | --dir <folder>) [--changed-only] [--json] [--dry-run]",
+            &["vcue-model", "vcue-audio"],
         ),
         spec(
             "import-bgm-plan",
             "Import a multi-piece shot-anchored BGM plan JSON into chapter.bgm_regions with undo history",
             "vcue import-bgm-plan --root <dir> --plan <bgm_pieces.json> [--json] [--dry-run]",
             &["vcue-model", "vcue-audio"],
+        ),
+        spec(
+            "bgm-label",
+            "Rename a chapter BGM candidate label non-destructively with undo history",
+            "vcue bgm-label --root <dir> --id <cand_id> --label <new_label> [--json] [--dry-run]",
+            &["vcue-model"],
         ),
         spec(
             "models-status",

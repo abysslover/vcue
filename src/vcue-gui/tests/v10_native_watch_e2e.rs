@@ -164,7 +164,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                     text: "Opening vista across the valley.".into(),
                     shot_id: Some("sh_01".into()),
                     adapted: false,
-                    act_label: Some("Act 1".into()),
+                    part_label: None, act_label: Some("Act 1".into()),
                 },
                 ScriptEntry {
                     id: "v2".into(),
@@ -174,7 +174,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                     text: "Sunlight breaks through the clouds.".into(),
                     shot_id: Some("sh_02".into()),
                     adapted: false,
-                    act_label: Some("Act 1".into()),
+                    part_label: None, act_label: Some("Act 1".into()),
                 },
                 ScriptEntry {
                     id: "v3".into(),
@@ -184,7 +184,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                     text: "The hills settle into quiet dusk.".into(),
                     shot_id: Some("sh_03".into()),
                     adapted: false,
-                    act_label: Some("Act 2".into()),
+                    part_label: None, act_label: Some("Act 2".into()),
                 },
             ],
         },
@@ -206,7 +206,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: Some("Act 1".into()),
+                part_label: None, act_label: Some("Act 1".into()),
             },
             Shot {
                 id: "sh_02".into(),
@@ -223,7 +223,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: Some("Act 1".into()),
+                part_label: None, act_label: Some("Act 1".into()),
             },
             Shot {
                 id: "sh_03".into(),
@@ -240,7 +240,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: true,
-                act_label: Some("Act 2".into()),
+                part_label: None, act_label: Some("Act 2".into()),
             },
         ],
         takes: vec![

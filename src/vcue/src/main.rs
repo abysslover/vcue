@@ -523,7 +523,55 @@ mod tests {
                 "--shot",
                 "sh_01",
                 "--video",
-                "clip.mp4"
+                "clip.mp4",
+                "--changed-only"
+            ])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "import-voice",
+                "--root",
+                "dir",
+                "--dir",
+                "voices",
+                "--changed-only"
+            ])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "bgm-label",
+                "--root",
+                "dir",
+                "--id",
+                "bgm_cand_0001",
+                "--label",
+                "A 대금 언약"
+            ])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "v4-export",
+                "--root",
+                "dir",
+                "--out",
+                "part1.mp4",
+                "--part",
+                "1부"
+            ])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "export-subtitles",
+                "--root",
+                "dir",
+                "--out",
+                "part1.srt",
+                "--part",
+                "1부"
             ])),
             None
         );

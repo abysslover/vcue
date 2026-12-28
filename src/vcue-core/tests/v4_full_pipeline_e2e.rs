@@ -101,7 +101,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "sh_std".to_string(),
@@ -121,7 +121,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
             Shot {
                 id: "sh_hero".to_string(),
@@ -141,7 +141,7 @@ fn seed_three_tier_workspace(dir: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: None,
+                part_label: None, act_label: None,
             },
         ],
         takes: Vec::new(),

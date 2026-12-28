@@ -126,7 +126,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
                     say: "voice".to_string(),
                     shot_id: Some("sh_01".to_string()),
                     text: "In the beginning the light broke over the waters.".to_string(),
-                    act_label: Some("Act 1".to_string()),
+                    part_label: None, act_label: Some("Act 1".to_string()),
                     adapted: false,
                 },
                 ScriptEntry {
@@ -136,7 +136,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
                     say: "voice".to_string(),
                     shot_id: Some("sh_02".to_string()),
                     text: "Let there be peace across the valley.".to_string(),
-                    act_label: Some("Act 2".to_string()),
+                    part_label: None, act_label: Some("Act 2".to_string()),
                     adapted: false,
                 },
             ],
@@ -189,7 +189,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("Act 1".to_string()),
+                part_label: None, act_label: Some("Act 1".to_string()),
             },
             Shot {
                 id: "sh_02".to_string(),
@@ -210,7 +210,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
                 selected_first_frame_id: Some("kf_02_1".to_string()),
                 approved_first_frame_id: Some("kf_02_1".to_string()),
                 no_first_frame: false,
-                act_label: Some("Act 2".to_string()),
+                part_label: None, act_label: Some("Act 2".to_string()),
             },
             Shot {
                 id: "sh_03".to_string(),
@@ -227,7 +227,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("Act 2".to_string()),
+                part_label: None, act_label: Some("Act 2".to_string()),
             },
             Shot {
                 id: "sh_04".to_string(),
@@ -244,7 +244,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
                 selected_first_frame_id: None,
                 approved_first_frame_id: None,
                 no_first_frame: false,
-                act_label: Some("Act 2".to_string()),
+                part_label: None, act_label: Some("Act 2".to_string()),
             },
         ],
         takes: vec![Take {

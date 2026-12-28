@@ -7,8 +7,8 @@ use crate::cmd_helpers::{
 use crate::import_director::{import_director_episode, validate_episode_id};
 use crate::registry::{all_commands, find_command, format_help_text};
 use crate::v4_cli::{
-    cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_init_sample, cmd_v4_export,
-    cmd_v4_status,
+    cmd_bgm_label, cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_import_voice,
+    cmd_init_sample, cmd_v4_export, cmd_v4_status,
 };
 use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
@@ -123,7 +123,9 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "import-v4" => cmd_import_v4(&root, args, opts),
         "import-plan" => cmd_import_plan(&root, args, opts),
         "import-take" => cmd_import_take(&root, args, opts),
+        "import-voice" => cmd_import_voice(&root, args, opts),
         "import-bgm-plan" => cmd_import_bgm_plan(&root, args, opts),
+        "bgm-label" => cmd_bgm_label(&root, args, opts),
         "models-status" => cmd_models_status(&root, opts),
         "tier-plan" => cmd_tier_plan(&root, opts),
         "tier-set" => cmd_tier_set(&root, args, opts),

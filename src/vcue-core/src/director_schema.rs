@@ -47,6 +47,10 @@ pub(crate) struct DirAct {
     #[allow(dead_code)]
     pub id: Option<String>,
     #[serde(default)]
+    pub part: Option<String>,
+    #[serde(default)]
+    pub part_label: Option<String>,
+    #[serde(default)]
     pub label_ko: Option<String>,
     #[serde(default)]
     pub scenes: Vec<String>,

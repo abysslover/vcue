@@ -1,9 +1,10 @@
-//! V10 Fast CLI Take Importer (`vcue import-take`).
+//! V10/V11 Fast CLI Take Importer (`vcue import-take`).
 //!
 //! Imports one shot MP4 or an entire directory of `<shot_id>.mp4` clips non-destructively:
 //! - Copies into `media/takes/<shot_slug>_imp_{seq:04}.mp4` using `allocate_asset_seq()`
 //! - Probes frame count via `vcue_splice::probe_video_info`
 //! - Preserves planned `shot.duration_frames` (V3 invariant)
+//! - Optional `--changed-only` skips shots whose currently selected take already matches SHA-256
 //! - Pushes one Undo snapshot and atomically saves `vcue_project.json` + `vcue_history.json`
 //! - Flags matching shot remarks with `fixed_watch_again = Some(true)`
 
@@ -13,7 +14,7 @@ use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use vcue_model::{FileRef, ProjectHistoryV4, ProjectV4, Take, TakeOrigin};
+use vcue_model::{sha256_file, FileRef, ProjectHistoryV4, ProjectV4, Take, TakeOrigin};
 use vcue_splice::{find_ffmpeg_bin, probe_video_info};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,8 @@ pub struct TakeImportItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeImportSummary {
     pub imported: Vec<TakeImportItem>,
+    #[serde(default)]
+    pub unchanged_shots: Vec<String>,
     pub skipped_files: Vec<String>,
     pub warnings: Vec<String>,
     pub total_remarks_marked_fixed: usize,
@@ -57,6 +60,28 @@ fn allocate_unique_import_take_and_rel(
         }
     };
     (take_id, rel_path)
+}
+
+fn is_take_unchanged_for_shot(
+    project: &ProjectV4,
+    shot_id: &str,
+    src_video: &Path,
+) -> Result<bool, String> {
+    if !src_video.is_file() {
+        return Err(format!("source video file not found: {}", src_video.display()));
+    }
+    let Some(shot) = project.shot(shot_id) else {
+        return Err(format!("shot '{shot_id}' not found in project"));
+    };
+    let Some(sel_id) = shot.selected_take_id.as_deref() else {
+        return Ok(false);
+    };
+    let Some(sel_take) = project.take(sel_id) else {
+        return Ok(false);
+    };
+    let src_sha = sha256_file(src_video)
+        .map_err(|e| format!("hash source video '{}': {e}", src_video.display()))?;
+    Ok(sel_take.video.sha256 == src_sha)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,16 +162,21 @@ fn import_one_into_loaded(
     })
 }
 
-/// Import a single MP4 take for `shot_id`, preserving `shot.duration_frames` and marking
-/// matching open/replied remarks with `fixed_watch_again = Some(true)`.
-pub fn import_take_for_shot(
+/// Import a single MP4 take for `shot_id` with optional `changed_only` SHA-256 skip.
+/// Returns `Ok(None)` when `changed_only == true` and the shot's selected take already matches.
+pub fn import_take_for_shot_with_options(
     root: &Path,
     shot_id: &str,
     src_video: &Path,
     approve: bool,
-) -> Result<TakeImportItem, String> {
-    let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
+    changed_only: bool,
+) -> Result<Option<TakeImportItem>, String> {
     let (mut project, mut history) = load_v4_workspace(root)?;
+    if changed_only && is_take_unchanged_for_shot(&project, shot_id, src_video)? {
+        return Ok(None);
+    }
+
+    let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
     let pre_snapshot = project.clone();
     let mut warnings = Vec::new();
 
@@ -164,7 +194,19 @@ pub fn import_take_for_shot(
     history.push_undo(format!("import-take: {}", item.shot_id), pre_snapshot);
     save_v4_workspace_pair(root, &project, &history)?;
     item.remarks_marked_fixed = mark_shot_remarks_fixed(root, &item.shot_id)?;
-    Ok(item)
+    Ok(Some(item))
+}
+
+/// Import a single MP4 take for `shot_id`, preserving `shot.duration_frames` and marking
+/// matching open/replied remarks with `fixed_watch_again = Some(true)`.
+pub fn import_take_for_shot(
+    root: &Path,
+    shot_id: &str,
+    src_video: &Path,
+    approve: bool,
+) -> Result<TakeImportItem, String> {
+    import_take_for_shot_with_options(root, shot_id, src_video, approve, false)?
+        .ok_or_else(|| format!("shot '{shot_id}' take import returned no item"))
 }
 
 fn match_shot_id_for_stem(project: &ProjectV4, stem: &str) -> Option<String> {
@@ -178,11 +220,13 @@ fn match_shot_id_for_stem(project: &ProjectV4, stem: &str) -> Option<String> {
         .map(|s| s.id.clone())
 }
 
-/// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`.
-pub fn import_takes_from_dir(
+/// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`,
+/// optionally skipping shots whose currently selected take already matches the incoming SHA-256.
+pub fn import_takes_from_dir_with_options(
     root: &Path,
     film_dir: &Path,
     approve: bool,
+    changed_only: bool,
 ) -> Result<TakeImportSummary, String> {
     if !film_dir.is_dir() {
         return Err(format!("take import directory not found: {}", film_dir.display()));
@@ -202,13 +246,14 @@ pub fn import_takes_from_dir(
         .collect();
     mp4_files.sort();
 
-    let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
     let (mut project, mut history) = load_v4_workspace(root)?;
     let pre_snapshot = project.clone();
 
     let mut imported = Vec::new();
+    let mut unchanged_shots = Vec::new();
     let mut skipped_files = Vec::new();
     let mut warnings = Vec::new();
+    let mut ffmpeg_opt: Option<PathBuf> = None;
 
     for path in &mp4_files {
         let file_name = path
@@ -225,6 +270,20 @@ pub fn import_takes_from_dir(
             continue;
         };
 
+        if changed_only && is_take_unchanged_for_shot(&project, &shot_id, path)? {
+            unchanged_shots.push(shot_id);
+            continue;
+        }
+
+        let ffmpeg = match &ffmpeg_opt {
+            Some(bin) => bin.clone(),
+            None => {
+                let bin = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
+                ffmpeg_opt = Some(bin.clone());
+                bin
+            }
+        };
+
         let item = import_one_into_loaded(
             root,
             &ffmpeg,
@@ -238,7 +297,7 @@ pub fn import_takes_from_dir(
         imported.push(item);
     }
 
-    if imported.is_empty() {
+    if imported.is_empty() && unchanged_shots.is_empty() {
         return Err(format!(
             "no matching <shot_id>.mp4 files found in {} ({} mp4 scanned)",
             film_dir.display(),
@@ -246,20 +305,32 @@ pub fn import_takes_from_dir(
         ));
     }
 
-    history.push_undo(format!("import-take batch ({} shots)", imported.len()), pre_snapshot);
-    save_v4_workspace_pair(root, &project, &history)?;
-
     let mut total_remarks_marked_fixed = 0usize;
-    for item in &mut imported {
-        let fixed = mark_shot_remarks_fixed(root, &item.shot_id)?;
-        item.remarks_marked_fixed = fixed;
-        total_remarks_marked_fixed += fixed;
+    if !imported.is_empty() {
+        history.push_undo(format!("import-take batch ({} shots)", imported.len()), pre_snapshot);
+        save_v4_workspace_pair(root, &project, &history)?;
+
+        for item in &mut imported {
+            let fixed = mark_shot_remarks_fixed(root, &item.shot_id)?;
+            item.remarks_marked_fixed = fixed;
+            total_remarks_marked_fixed += fixed;
+        }
     }
 
     Ok(TakeImportSummary {
         imported,
+        unchanged_shots,
         skipped_files,
         warnings,
         total_remarks_marked_fixed,
     })
+}
+
+/// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`.
+pub fn import_takes_from_dir(
+    root: &Path,
+    film_dir: &Path,
+    approve: bool,
+) -> Result<TakeImportSummary, String> {
+    import_takes_from_dir_with_options(root, film_dir, approve, false)
 }
