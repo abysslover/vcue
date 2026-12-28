@@ -624,6 +624,7 @@ impl WorkbenchState {
             false,
         ) {
             Ok(()) => {
+                self.record_project_disk_stamp();
                 self.note_non_text_mutation();
                 self.refresh_tier_summary();
                 self.refresh_change_impact();
@@ -665,6 +666,7 @@ impl WorkbenchState {
             &shot.id,
         ) {
             Ok(sel_id) => {
+                self.record_project_disk_stamp();
                 self.note_non_text_mutation();
                 self.refresh_change_impact();
                 self.dirty = false;

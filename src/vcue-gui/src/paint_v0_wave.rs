@@ -33,6 +33,8 @@ const GOD_SILENCE_BG: u32 = 0xFF34_3A46;
 const VOICE_GOLD: u32 = 0xFFE6_C35C;
 const REMARK_PIN_RED: u32 = 0xFFFF_6B6B;
 const ACT_TICK_WHITE: u32 = 0xFFE9_EAEE;
+const RANGE_FILL_CYAN: u32 = 0x5538_BDF8;
+const RANGE_EDGE_CYAN: u32 = 0xFF38_BDF8;
 
 fn short_act_label(label: &str) -> String {
     let trimmed = label.trim();
@@ -166,8 +168,29 @@ pub(crate) fn paint_v0_waveform_panel(
         );
     }
 
-    // 6. Red vertical Remark pins (clickable to jump film & audio to that exact position!)
+    // 5.5 Translucent cyan/blue highlight for active dragged/selected review range
     let total_f = total_frames as f32;
+    if let Some((rs, re)) = state.active_review_range() {
+        let clamped_s = tl.clamp_global(rs.min(re));
+        let clamped_e = tl.clamp_global(rs.max(re));
+        let rx0 = x_for_frac(clamped_s as f32 / total_f) as i32;
+        let rx1 = x_for_frac(clamped_e as f32 / total_f) as i32;
+        let rw = (rx1 - rx0).max(4);
+        rect(buf, width, height, rx0, wy0 + 1, rw, wh - 2, RANGE_FILL_CYAN);
+        rect(buf, width, height, rx0, wy0 + 1, 2, wh - 2, RANGE_EDGE_CYAN);
+        rect(
+            buf,
+            width,
+            height,
+            (rx0 + rw - 2).max(rx0),
+            wy0 + 1,
+            2,
+            wh - 2,
+            RANGE_EDGE_CYAN,
+        );
+    }
+
+    // 6. Red vertical Remark pins (clickable to jump film & audio to that exact position!)
     for rem in &state.remarks.items {
         let pin_frame = rem.context.global_frame.or_else(|| {
             rem.context.shot_id.as_deref().and_then(|sid| {
@@ -254,5 +277,37 @@ pub(crate) fn paint_v0_waveform_panel(
             color_from_argb(TEXT_MUTED),
         );
         lx += 14.0 + drawn + 14.0;
+    }
+
+    // Right-aligned active range label or drag-range hint
+    let hint_txt = if let Some((rs, re)) = state.active_review_range() {
+        let ss = rs.to_string();
+        let es = re.to_string();
+        i18n.tf("video.review.range_fmt", &[("s", &ss), ("e", &es)])
+    } else {
+        i18n.t("remarks.range_hint").to_string()
+    };
+    let hint_w = controls.width(fs, &hint_txt) * 0.78;
+    let hint_x = right_limit - hint_w - 4.0;
+    if hint_x > lx + 8.0 {
+        let hint_col = if state.active_review_range().is_some() {
+            RANGE_EDGE_CYAN
+        } else {
+            TEXT_MUTED
+        };
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            hint_x,
+            ly + 1.0,
+            right_limit as i32,
+            &hint_txt,
+            state.active_review_range().is_some(),
+            76,
+            color_from_argb(hint_col),
+        );
     }
 }

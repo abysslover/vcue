@@ -194,6 +194,9 @@ impl WorkbenchState {
             TextInputTarget::RemarkInput => {
                 "Type a remark for the agent (Enter to send, Esc to cancel)"
             }
+            TextInputTarget::LicoSessionInput => {
+                "Editing Lico target session name (Enter/Esc to save)"
+            }
         };
         self.status_line = label.to_string();
     }
@@ -204,6 +207,10 @@ impl WorkbenchState {
         self.text_edit_session_gen = None;
         if was == Some(TextInputTarget::BlenderBinPath) {
             self.action_save_blender_bin_path();
+            return;
+        }
+        if was == Some(TextInputTarget::LicoSessionInput) {
+            self.action_save_lico_session();
             return;
         }
         if matches!(
@@ -309,6 +316,9 @@ impl WorkbenchState {
             TextInputTarget::RemarkInput => {
                 self.remarks.input_text.push_str(&text);
             }
+            TextInputTarget::LicoSessionInput => {
+                self.remarks.lico_session_input.push_str(&text);
+            }
         }
     }
 
@@ -407,6 +417,9 @@ impl WorkbenchState {
             }
             TextInputTarget::RemarkInput => {
                 self.remarks.input_text.pop();
+            }
+            TextInputTarget::LicoSessionInput => {
+                self.remarks.lico_session_input.pop();
             }
         }
     }

@@ -2,7 +2,7 @@
 //! to keep every Rust source file well under the 800-line limit).
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
 use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
 use vcue_model::RemarkEntry;
@@ -182,6 +182,8 @@ pub struct BgmUiState {
 #[derive(Clone, Debug, Default)]
 pub struct RemarksUiState {
     pub input_text: String,
+    pub lico_session: Option<String>,
+    pub lico_session_input: String,
     pub show_drawer: bool,
     pub scroll: usize,
     pub items: Vec<RemarkEntry>,
@@ -190,11 +192,16 @@ pub struct RemarksUiState {
 impl RemarksUiState {
     pub fn reset_for_workspace(&mut self) {
         self.input_text.clear();
+        self.lico_session = None;
+        self.lico_session_input.clear();
         self.show_drawer = false;
         self.scroll = 0;
         self.items.clear();
     }
 }
+
+/// Disk file fingerprint `(mtime, byte_len, inode_or_zero)` for external hot-reload detection.
+pub(crate) type DiskFileStamp = (SystemTime, u64, u64);
 
 /// UI state and bounded caches for V0 Unified Main Screen (`0. Watch / 보기`).
 #[derive(Clone, Debug, Default)]
@@ -207,6 +214,9 @@ pub struct V0MainState {
     pub fallback_blocking_shot_id: Option<String>,
     pub fallback_blocking_frame: Option<RgbFrame>,
     pub chapter_audio_loaded: bool,
+    pub(crate) project_disk_stamp: Option<DiskFileStamp>,
+    pub(crate) remarks_disk_stamp: Option<DiskFileStamp>,
+    pub(crate) last_watch_poll: Option<Instant>,
 }
 
 impl V0MainState {
@@ -219,5 +229,8 @@ impl V0MainState {
         self.fallback_blocking_shot_id = None;
         self.fallback_blocking_frame = None;
         self.chapter_audio_loaded = false;
+        self.project_disk_stamp = None;
+        self.remarks_disk_stamp = None;
+        self.last_watch_poll = None;
     }
 }

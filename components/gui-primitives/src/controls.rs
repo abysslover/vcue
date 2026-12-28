@@ -38,6 +38,7 @@ pub enum TextInputTarget {
     BlenderBinPath,
     ReviewJumpInput,
     RemarkInput,
+    LicoSessionInput,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +65,7 @@ pub enum Action {
     SetReviewSpeed(u8),
     SetReviewRangeIn,
     SetReviewRangeOut,
+    SetReviewGlobalRange(u32, u32),
     ClearReviewRange,
     ApplyReviewJump,
     CopyReviewRef,
@@ -105,6 +107,8 @@ pub enum Action {
     PlayChapterAudioAt(f32),
     ScrollBgmCandidates(i32),
     SubmitRemark,
+    SaveLicoSession,
+    WatchRemarkRange(usize),
     ToggleRemarksDrawer,
     ScrollRemarks(i32),
     RefreshRemarks,

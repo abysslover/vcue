@@ -1,12 +1,18 @@
-//! V8 Native GUI Always-Visible Remarks actions:
-//! - Auto-captures current UI context (tab, shot_id, local/global frame, BGM candidate & pos)
+//! V8/V10 Native GUI Always-Visible Remarks actions:
+//! - Auto-captures current UI context (tab, shot_id, local/global frame, dragged range,
+//!   chapter time, video path, BGM candidate & pos)
 //! - Appends atomically to `vcue_remarks.json` via `vcue_core::add_remark`
-//! - Reloads latest remarks & CLI agent replies on drawer toggle or refresh.
+//! - Persists optional target Lico session (`set_remarks_lico_session`) and forwards saved
+//!   remarks asynchronously (`spawn_lico_remark_send`)
+//! - Supports one-click `WatchRemarkRange` ("Fixed - Watch again") jumping straight to `0. Watch`.
 
 use crate::state::{WorkbenchState, WorkbenchTab};
 use crate::v4_bgm_actions::format_mm_ss;
-use vcue_core::{add_remark, load_remarks};
-use vcue_gui_primitives::controls::Action;
+use vcue_core::{
+    add_remark, format_review_ref, get_remarks_lico_session, load_remarks,
+    set_remarks_lico_session, spawn_lico_remark_send, ReviewLoopMode,
+};
+use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::RemarkContext;
 
 impl WorkbenchState {
@@ -34,6 +40,32 @@ impl WorkbenchState {
             }
             _ => (None, None),
         };
+
+        let (range_start_global, range_end_global, range_start_frame, range_end_frame) =
+            if let Some(gf) = global_frame {
+                let tl = self.chapter_timeline();
+                if let Some((rs_g, re_g)) = self.active_review_range() {
+                    let (rs_f, re_f) = if let Some(span) = tl.span(self.selected_shot) {
+                        let max_f = span.duration_frames.saturating_sub(1);
+                        if rs_g < span.global_end_excl && re_g >= span.global_start {
+                            let sf = rs_g.saturating_sub(span.global_start).min(max_f);
+                            let ef = re_g.saturating_sub(span.global_start).min(max_f);
+                            (Some(sf), Some(ef))
+                        } else {
+                            let sf = tl.locate_global_clamped(rs_g).map(|(_, l, _)| l);
+                            let ef = tl.locate_global_clamped(re_g).map(|(_, l, _)| l);
+                            (sf, ef)
+                        }
+                    } else {
+                        (local_frame, local_frame)
+                    };
+                    (Some(rs_g), Some(re_g), rs_f, re_f)
+                } else {
+                    (Some(gf), Some(gf), local_frame, local_frame)
+                }
+            } else {
+                (None, None, None, None)
+            };
 
         let (bgm_candidate_id, bgm_label, bgm_pos_sec) = if self.active_tab == WorkbenchTab::Main {
             self.active_v0_bgm_context()
@@ -77,10 +109,10 @@ impl WorkbenchState {
             shot_id,
             local_frame,
             global_frame,
-            range_start_frame: None,
-            range_end_frame: None,
-            range_start_global: None,
-            range_end_global: None,
+            range_start_frame,
+            range_end_frame,
+            range_start_global,
+            range_end_global,
             chapter_time_sec,
             video_path,
             bgm_candidate_id,
@@ -111,6 +143,16 @@ impl WorkbenchState {
             }
         }
         if let Some(ref sid) = ctx.shot_id {
+            if let (Some(sf), Some(ef), Some(gs), Some(ge)) = (
+                ctx.range_start_frame,
+                ctx.range_end_frame,
+                ctx.range_start_global,
+                ctx.range_end_global,
+            ) {
+                if gs < ge {
+                    return format!("{tab_short} | {sid} f{sf}~f{ef}");
+                }
+            }
             if let Some(lf) = ctx.local_frame {
                 if let Some(gf) = ctx.global_frame {
                     return format!("{tab_short} | {sid} {lf}f (g{gf})");
@@ -122,23 +164,68 @@ impl WorkbenchState {
         tab_short.to_string()
     }
 
-    /// Reload `vcue_remarks.json` from disk so newly written CLI agent replies appear immediately.
+    /// Reload `vcue_remarks.json` from disk so newly written CLI/Lico agent replies and
+    /// configured `lico_session` appear immediately.
     pub fn refresh_remarks_from_disk(&mut self) {
         if self.is_demo || !self.project_loaded {
             return;
         }
         if let Ok(store) = load_remarks(&self.workspace_dir) {
             self.remarks.items = store.remarks;
+            let sess = store
+                .lico_session
+                .or_else(|| get_remarks_lico_session(&self.workspace_dir).ok().flatten());
+            self.remarks.lico_session = sess.clone();
+            if self.focused_text_input != Some(TextInputTarget::LicoSessionInput) {
+                self.remarks.lico_session_input = sess.unwrap_or_default();
+            }
             let max_sc = self.remarks.items.len().saturating_sub(1);
             self.remarks.scroll = self.remarks.scroll.min(max_sc);
+            self.record_remarks_disk_stamp();
         }
     }
 
-    /// Dispatch V8 Remarks actions. Returns `true` if handled.
+    /// Persist `self.remarks.lico_session_input` into `vcue_remarks.json`.
+    pub(crate) fn action_save_lico_session(&mut self) {
+        if self.is_demo {
+            self.status_line = self.i18n.t("remarks.demo_blocked").to_string();
+            return;
+        }
+        if !self.project_loaded {
+            self.status_line = self.i18n.t("status.save_blocked").to_string();
+            return;
+        }
+        let trimmed = self.remarks.lico_session_input.trim().to_string();
+        let req = (!trimmed.is_empty()).then_some(trimmed.as_str());
+        match set_remarks_lico_session(&self.workspace_dir, req) {
+            Ok(saved) => {
+                self.remarks.lico_session = saved.clone();
+                self.remarks.lico_session_input = saved.clone().unwrap_or_default();
+                self.record_remarks_disk_stamp();
+                self.status_line = match saved {
+                    Some(s) => self.i18n.tf("remarks.lico_session_saved", &[("session", &s)]),
+                    None => self.i18n.t("remarks.lico_session_cleared").to_string(),
+                };
+            }
+            Err(e) => {
+                self.status_line = format!("Failed to save Lico session: {e}");
+            }
+        }
+    }
+
+    /// Dispatch V8/V10 Remarks actions. Returns `true` if handled.
     pub(crate) fn apply_remarks_action(&mut self, action: Action) -> bool {
         match action {
             Action::SubmitRemark => {
                 self.action_submit_remark();
+                true
+            }
+            Action::SaveLicoSession => {
+                self.action_save_lico_session();
+                true
+            }
+            Action::WatchRemarkRange(idx) => {
+                self.action_watch_remark_range(idx);
                 true
             }
             Action::ToggleRemarksDrawer => {
@@ -187,14 +274,113 @@ impl WorkbenchState {
             Ok(entry) => {
                 self.remarks.input_text.clear();
                 self.ime_preedit = None;
+                if self.focused_text_input == Some(TextInputTarget::RemarkInput) {
+                    self.focused_text_input = None;
+                }
                 self.refresh_remarks_from_disk();
-                self.status_line = self
-                    .i18n
-                    .tf("remarks.saved", &[("id", &entry.id), ("ctx", &ctx_tag)]);
+
+                let target_session = self
+                    .remarks
+                    .lico_session
+                    .clone()
+                    .filter(|s| !s.trim().is_empty());
+                if let Some(sess) = target_session {
+                    spawn_lico_remark_send(
+                        self.workspace_dir.clone(),
+                        entry.id.clone(),
+                        sess.clone(),
+                    );
+                    self.status_line = self
+                        .i18n
+                        .tf("remarks.lico_sending", &[("session", &sess)]);
+                } else {
+                    self.status_line = self
+                        .i18n
+                        .tf("remarks.saved", &[("id", &entry.id), ("ctx", &ctx_tag)]);
+                }
             }
             Err(e) => {
                 self.status_line = format!("Failed to save remark: {e}");
             }
+        }
+    }
+
+    fn action_watch_remark_range(&mut self, idx: usize) {
+        let Some(entry) = self.remarks.items.get(idx).cloned() else {
+            return;
+        };
+        self.remarks.show_drawer = false;
+        self.playing = false;
+        self.audio_player.pause();
+        self.clear_seam_loop();
+        self.review.review_frame_accum = 0.0;
+
+        self.active_tab = WorkbenchTab::Main;
+        self.on_select_main_tab();
+
+        let tl = self.chapter_timeline();
+        if tl.is_empty() {
+            return;
+        }
+
+        let shot_idx = entry.context.shot_id.as_deref().and_then(|sid| {
+            self.project
+                .chapter
+                .shot_ids
+                .iter()
+                .position(|id| id == sid)
+        });
+
+        let target_range = match (
+            entry.context.range_start_global,
+            entry.context.range_end_global,
+        ) {
+            (Some(s), Some(e)) if s < e => Some((tl.clamp_global(s), tl.clamp_global(e))),
+            _ => match (
+                shot_idx,
+                entry.context.range_start_frame,
+                entry.context.range_end_frame,
+            ) {
+                (Some(si), Some(sf), Some(ef)) if sf < ef => {
+                    let lo = tl.clamp_global(tl.global_of(si, sf));
+                    let hi = tl.clamp_global(tl.global_of(si, ef));
+                    (lo < hi).then_some((lo, hi))
+                }
+                _ => None,
+            },
+        };
+
+        if let Some((lo, hi)) = target_range {
+            self.review.review_range_start = Some(lo);
+            self.review.review_range_end = Some(hi);
+            self.review.review_loop_mode = ReviewLoopMode::Range {
+                start_global: lo,
+                end_global: hi,
+            };
+            self.seek_review_global(lo, true);
+            let formatted = format_review_ref(&tl, lo, Some((lo, hi)));
+            self.status_line = self
+                .i18n
+                .tf("video.review.jumped", &[("ref", &formatted)]);
+        } else {
+            self.review.review_range_start = None;
+            self.review.review_range_end = None;
+            if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
+                self.review.review_loop_mode = ReviewLoopMode::Chapter;
+            }
+            let target_g = if let Some(si) = shot_idx {
+                let lf = entry.context.local_frame.unwrap_or(0);
+                tl.clamp_global(tl.global_of(si, lf))
+            } else if let Some(gf) = entry.context.global_frame {
+                tl.clamp_global(gf)
+            } else {
+                0
+            };
+            self.seek_review_global(target_g, true);
+            let formatted = format_review_ref(&tl, target_g, None);
+            self.status_line = self
+                .i18n
+                .tf("video.review.jumped", &[("ref", &formatted)]);
         }
     }
 }

@@ -246,6 +246,7 @@ impl WorkbenchState {
             self.reset_bgm_and_remarks_for_workspace();
             self.ensure_v0_waveform_cached();
             self.sync_v0_script_autoscroll();
+            self.sync_disk_watch_stamps();
         } else if missing_project {
             self.auto_saved_note = self.i18n.t("status.no_project_note").to_string();
             self.status_line = self.i18n.t("status.welcome_ready").to_string();

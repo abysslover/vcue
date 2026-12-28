@@ -6,7 +6,7 @@ use crate::state::WorkbenchState;
 use crate::workspace::{load_bounded_image_thumbnail, resolve_workspace_path};
 use std::time::{Duration, Instant};
 use vcue_core::{
-    compute_chapter_waveform_summary, effective_chapter_script, is_god_speaker,
+    compute_chapter_waveform_summary, effective_chapter_script, is_god_speaker, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::Action;
 use vcue_model::ScriptEntry;
@@ -292,6 +292,30 @@ impl WorkbenchState {
                 self.v0.script_scroll = (self.v0.script_scroll as isize + delta as isize)
                     .clamp(0, max_sc as isize) as usize;
                 self.v0.last_manual_scroll = Some(Instant::now());
+                true
+            }
+            Action::SetReviewGlobalRange(a, b) => {
+                let tl = self.chapter_timeline();
+                if !tl.is_empty() {
+                    let lo = tl.clamp_global(a.min(b));
+                    let hi = tl.clamp_global(a.max(b));
+                    self.playing = false;
+                    self.audio_player.pause();
+                    self.clear_seam_loop();
+                    self.review.review_frame_accum = 0.0;
+                    self.review.review_range_start = Some(lo);
+                    self.review.review_range_end = Some(hi);
+                    self.review.review_loop_mode = ReviewLoopMode::Range {
+                        start_global: lo,
+                        end_global: hi,
+                    };
+                    self.seek_review_global(lo, false);
+                    let ss = lo.to_string();
+                    let es = hi.to_string();
+                    self.status_line = self
+                        .i18n
+                        .tf("video.review.range_out_set", &[("s", &ss), ("e", &es)]);
+                }
                 true
             }
             _ => false,

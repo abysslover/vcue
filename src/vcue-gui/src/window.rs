@@ -22,11 +22,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum TimelineDrag {
     None,
     Scrub,
     ScrubGlobal,
+    WaveformGlobal {
+        start_x: f32,
+        start_frame: u32,
+        is_range: bool,
+    },
     DefectStart,
     DefectEnd,
     StageChar(usize),
@@ -132,6 +137,11 @@ impl ApplicationHandler for VcueApp {
                 w.request_redraw();
             }
         }
+        if self.state.poll_external_disk_changes_throttled() {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
         if self.state.playing || self.state.bgm_preview_playing {
             let now = Instant::now();
             let frame_dur = self.frame_duration();
@@ -148,6 +158,10 @@ impl ApplicationHandler for VcueApp {
         } else if self.state.has_active_bg_job() || self.state.proxy_prefetcher.is_busy() {
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(25),
+            ));
+        } else if !self.state.is_demo && self.state.project_loaded {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_secs(1),
             ));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
@@ -204,6 +218,27 @@ impl ApplicationHandler for VcueApp {
                             self.state.apply_action(Action::ScrubGlobalFrame(frame));
                             if let Some(w) = &self.window {
                                 w.request_redraw();
+                            }
+                        }
+                    }
+                    TimelineDrag::WaveformGlobal {
+                        start_x,
+                        start_frame,
+                        is_range,
+                    } => {
+                        if is_range || (self.cursor_x - start_x).abs() >= 6.0 {
+                            self.drag_mode = TimelineDrag::WaveformGlobal {
+                                start_x,
+                                start_frame,
+                                is_range: true,
+                            };
+                            if let Some(end_frame) = self.controls.global_frame_at_x(self.cursor_x)
+                            {
+                                self.state
+                                    .apply_action(Action::SetReviewGlobalRange(start_frame, end_frame));
+                                if let Some(w) = &self.window {
+                                    w.request_redraw();
+                                }
                             }
                         }
                     }
@@ -321,6 +356,15 @@ impl ApplicationHandler for VcueApp {
                 if let Some(action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
                     self.drag_mode = match action {
                         Action::ScrubFrame(_) => TimelineDrag::Scrub,
+                        Action::ScrubGlobalFrame(frame)
+                            if self.state.active_tab == WorkbenchTab::Main =>
+                        {
+                            TimelineDrag::WaveformGlobal {
+                                start_x: self.cursor_x,
+                                start_frame: frame,
+                                is_range: false,
+                            }
+                        }
                         Action::ScrubGlobalFrame(_) => TimelineDrag::ScrubGlobal,
                         Action::DragDefectStart(_) => TimelineDrag::DefectStart,
                         Action::DragDefectEnd(_) => TimelineDrag::DefectEnd,

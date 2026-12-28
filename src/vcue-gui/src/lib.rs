@@ -6,6 +6,7 @@
 
 mod bg_poll;
 pub mod bg_worker;
+mod disk_watch;
 pub mod paint;
 mod paint_blocking;
 mod paint_blocking_center;

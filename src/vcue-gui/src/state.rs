@@ -362,6 +362,7 @@ impl WorkbenchState {
             state.refresh_remarks_from_disk();
             state.ensure_v0_waveform_cached();
             state.sync_v0_script_autoscroll();
+            state.sync_disk_watch_stamps();
         }
         state
     }

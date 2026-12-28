@@ -30,6 +30,7 @@ impl WorkbenchState {
         self.history.playhead_frame = self.playhead_frame;
 
         save_v4_workspace_pair(&self.workspace_dir, &self.project, &self.history)?;
+        self.record_project_disk_stamp();
         self.dirty = false;
         self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
         Ok(())
@@ -707,11 +708,8 @@ impl WorkbenchState {
             lbl
         } else {
             match undo_v4(&self.workspace_dir, &mut self.project, &mut self.history) {
-                Ok(lbl) => lbl,
-                Err(_) => {
-                    self.status_line = self.i18n.t("status.undo_empty").to_string();
-                    return;
-                }
+                Ok(lbl) => { self.record_project_disk_stamp(); lbl }
+                Err(_) => { self.status_line = self.i18n.t("status.undo_empty").to_string(); return; }
             }
         };
         self.refresh_tier_summary();
@@ -752,11 +750,8 @@ impl WorkbenchState {
             lbl
         } else {
             match redo_v4(&self.workspace_dir, &mut self.project, &mut self.history) {
-                Ok(lbl) => lbl,
-                Err(_) => {
-                    self.status_line = self.i18n.t("status.redo_empty").to_string();
-                    return;
-                }
+                Ok(lbl) => { self.record_project_disk_stamp(); lbl }
+                Err(_) => { self.status_line = self.i18n.t("status.redo_empty").to_string(); return; }
             }
         };
         self.refresh_tier_summary();
