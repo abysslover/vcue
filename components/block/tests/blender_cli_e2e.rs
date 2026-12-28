@@ -330,6 +330,103 @@ fn launch_blender_gui_spawns_detached_and_validates_paths() {
     assert!(pid > 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn headless_blender_isolates_xdg_runtime_dir_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = ENV_LOCK.lock().unwrap();
+    let dir = TempDirGuard::new("vcue_blender_xdg_iso");
+    let fake_bin = dir.path().join("fake_blender_xdg");
+    let log_path = dir.path().join("xdg_log.txt");
+
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+echo "$XDG_RUNTIME_DIR" >> "{log}"
+if [ ! -d "$XDG_RUNTIME_DIR" ]; then
+    echo "missing XDG_RUNTIME_DIR" >&2
+    exit 2
+fi
+for a in "$@"; do
+    if [ "$a" = "--version" ]; then
+        echo "Blender 5.2.6"
+        exit 0
+    fi
+done
+payload=""
+prev=""
+for a in "$@"; do
+    if [ "$prev" = "--" ]; then
+        payload="$a"
+        break
+    fi
+    prev="$a"
+done
+extract() {{
+    sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" "$payload"
+}}
+for key in blend_out viewport_out depth_out pose_out; do
+    p="$(extract "$key")"
+    if [ -n "$p" ]; then
+        mkdir -p "$(dirname "$p")"
+        printf 'OK' > "$p"
+    fi
+done
+echo "VCUE_BLENDER_VERSION:5.2.6"
+"#,
+        log = log_path.display()
+    );
+    fs::write(&fake_bin, script).expect("write fake blender");
+    let mut perms = fs::metadata(&fake_bin).expect("stat fake blender").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_bin, perms).expect("chmod fake blender");
+
+    let orig_xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    let fake_gvfs_parent = "/run/user/99999";
+    std::env::set_var("XDG_RUNTIME_DIR", fake_gvfs_parent);
+
+    // 1. Version probe
+    let info = find_blender_bin(Some(&fake_bin), None).expect("probe fake blender");
+    assert_eq!(info.version, "5.2.6");
+
+    // 2. Build & render passes
+    let blend_out = dir.path().join("s1.blend");
+    let vp_out = dir.path().join("vp.png");
+    let dp_out = dir.path().join("dp.png");
+    let po_out = dir.path().join("po.png");
+    let spec = genesis_altar_scene();
+    build_and_render_blender_passes(&fake_bin, &spec, &blend_out, &vp_out, &dp_out, &po_out)
+        .expect("build passes with isolated XDG_RUNTIME_DIR");
+
+    // 3. Re-render from existing .blend
+    let vp2 = dir.path().join("vp2.png");
+    let dp2 = dir.path().join("dp2.png");
+    let po2 = dir.path().join("po2.png");
+    render_passes_from_existing_blend(&fake_bin, &blend_out, &vp2, &dp2, &po2, 160, 90)
+        .expect("reimport passes with isolated XDG_RUNTIME_DIR");
+
+    match orig_xdg {
+        Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+        None => std::env::remove_var("XDG_RUNTIME_DIR"),
+    }
+
+    let log_text = fs::read_to_string(&log_path).expect("read xdg log");
+    let recorded: Vec<&str> = log_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(recorded.len() >= 3, "expected >=3 headless calls, got {recorded:?}");
+    for xdg in recorded {
+        assert_ne!(xdg, fake_gvfs_parent, "must not inherit outer XDG_RUNTIME_DIR");
+        assert!(
+            !xdg.starts_with("/run/user/"),
+            "headless XDG_RUNTIME_DIR must not be under /run/user/: {xdg}"
+        );
+        assert!(
+            !Path::new(xdg).exists(),
+            "private XDG_RUNTIME_DIR must be cleaned up after exit: {xdg}"
+        );
+    }
+}
+
 fn verify_headless_blender_roundtrip(blender_path: &Path) {
     let dir = TempDirGuard::new("vcue_blender_e2e");
     let blend_out = dir.path().join("shot_altar.blend");

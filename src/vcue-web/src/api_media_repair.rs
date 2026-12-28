@@ -10,7 +10,7 @@ use crate::http::{
 use crate::state::{
     copy_into_subdir_if_external, parse_tier, seed_for_tag, synth_style, WebStudioState,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -118,6 +118,16 @@ pub fn handle_media_get(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
     serve_file_with_range(&canon_target, mime, req.header("range"), is_head)
 }
 
+fn take_duration_warning(playable_frames: u32, planned_frames: u32) -> Option<String> {
+    if playable_frames != planned_frames {
+        Some(format!(
+            "take duration {playable_frames}f differs from planned shot duration {planned_frames}f; planned duration preserved"
+        ))
+    } else {
+        None
+    }
+}
+
 fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
     let body = match req.json_body() {
         Ok(b) => b,
@@ -200,7 +210,6 @@ fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
     }
     if let Some(s) = st.project.shot_mut(&shot.id) {
         s.selected_take_id = Some(take_id.clone());
-        s.duration_frames = probed_frames;
     }
     st.history
         .push_undo(format!("Import video: {take_id}"), prev);
@@ -208,12 +217,24 @@ fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
         return HttpResponse::bad_request(e);
     }
     st.refresh_derived();
-    let msg = format!(
-        "Imported video for '{}': {rel} ({probed_frames}f)",
-        shot.title
-    );
+    let warning = take_duration_warning(probed_frames, shot.duration_frames);
+    let msg = match &warning {
+        Some(w) => format!(
+            "Imported video for '{}': {rel} ({probed_frames}f) - warning: {w}",
+            shot.title
+        ),
+        None => format!(
+            "Imported video for '{}': {rel} ({probed_frames}f)",
+            shot.title
+        ),
+    };
     st.status_message = msg.clone();
-    HttpResponse::ok_json(&st.ok_response_json(msg))
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "message": msg,
+        "warning": warning,
+        "state": st.to_state_json(),
+    }))
 }
 
 fn synthesize_shot_take_inner(
@@ -533,6 +554,13 @@ fn handle_video_select_take(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>
         ));
     }
 
+    let take_playable = take.frame_count;
+    let planned_frames = st
+        .project
+        .shot(&shot_id)
+        .map(|s| s.duration_frames)
+        .unwrap_or(take_playable);
+
     let prev = st.project.clone();
     if let Some(s) = st.project.shot_mut(&shot_id) {
         s.selected_take_id = Some(take_id.clone());
@@ -543,9 +571,18 @@ fn handle_video_select_take(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>
         return HttpResponse::bad_request(e);
     }
     st.refresh_derived();
-    let msg = format!("Selected take '{take_id}' for shot '{shot_id}'");
+    let warning = take_duration_warning(take_playable, planned_frames);
+    let msg = match &warning {
+        Some(w) => format!("Selected take '{take_id}' for shot '{shot_id}' - warning: {w}"),
+        None => format!("Selected take '{take_id}' for shot '{shot_id}'"),
+    };
     st.status_message = msg.clone();
-    HttpResponse::ok_json(&st.ok_response_json(msg))
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "message": msg,
+        "warning": warning,
+        "state": st.to_state_json(),
+    }))
 }
 
 fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -> HttpResponse {
@@ -616,7 +653,23 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
     };
 
     st.refresh_derived();
-    let msg = format!("Approved shot '{shot_id}' (take {approved_id})");
+    let warning = st
+        .project
+        .shot(&shot_id)
+        .and_then(|s| {
+            st.project
+                .take(&approved_id)
+                .and_then(|t| take_duration_warning(t.frame_count, s.duration_frames))
+        });
+    let msg = match &warning {
+        Some(w) => format!("Approved shot '{shot_id}' (take {approved_id}) - warning: {w}"),
+        None => format!("Approved shot '{shot_id}' (take {approved_id})"),
+    };
     st.status_message = msg.clone();
-    HttpResponse::ok_json(&st.ok_response_json(msg))
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "message": msg,
+        "warning": warning,
+        "state": st.to_state_json(),
+    }))
 }

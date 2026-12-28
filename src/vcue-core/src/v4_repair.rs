@@ -596,9 +596,6 @@ pub fn adopt_repair_candidate(
     if approve {
         shot.approved_take_id = Some(candidate_take_id.to_string());
     }
-    if candidate_take.frame_count > 0 {
-        shot.duration_frames = candidate_take.frame_count;
-    }
 
     if let Some(rep) = project.repair_mut(repair_id) {
         rep.chosen_take_id = Some(candidate_take_id.to_string());

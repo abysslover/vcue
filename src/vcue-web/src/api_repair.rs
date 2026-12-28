@@ -626,25 +626,23 @@ fn handle_export(
         Err(e) => return HttpResponse::bad_request(e),
     };
 
-    let mut st = lock_state(state);
-    if !st.project_loaded {
-        st.export_summary = None;
-        return HttpResponse::bad_request("no loaded project to export");
-    }
-
-    let out_mp4 = st.workspace_dir.join("exports").join(&out_name);
-    let res = if is_draft {
-        export_v4_chapter_with_mode(
-            &st.workspace_dir,
-            &st.project,
-            &out_mp4,
-            ExportMode::DraftPreview,
-            None,
-        )
-    } else {
-        export_v4_chapter(&st.workspace_dir, &st.project, &out_mp4)
+    let (ws, project_snap) = {
+        let mut st = lock_state(state);
+        if !st.project_loaded {
+            st.export_summary = None;
+            return HttpResponse::bad_request("no loaded project to export");
+        }
+        (st.workspace_dir.clone(), st.project.clone())
     };
 
+    let out_mp4 = ws.join("exports").join(&out_name);
+    let res = if is_draft {
+        export_v4_chapter_with_mode(&ws, &project_snap, &out_mp4, ExportMode::DraftPreview, None)
+    } else {
+        export_v4_chapter(&ws, &project_snap, &out_mp4)
+    };
+
+    let mut st = lock_state(state);
     match res {
         Ok(report) => {
             let media_url = format!("/api/media/exports/{out_name}");

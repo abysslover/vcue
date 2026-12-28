@@ -32,10 +32,15 @@ pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
 pub use v4_blocking_ops::{
     add_2d_keyframe, build_blender_scene_spec, default_shot_blocking_for_shot, delete_spatial_set,
     discover_blender, evaluate_all_shots_blocking, evaluate_shot_blocking, import_2d_clip,
-    open_shot_in_blender_gui, parse_guidance_mode, pose_presets_catalog,
-    reimport_blender_passes_for_shot, remove_2d_keyframe, render_2d_animatic,
-    render_blender_passes_for_shot, set_shot_guidance_mode, update_shot_blocking,
-    upsert_spatial_set, BlenderDiscoveryInfo, PosePresetInfo,
+    merge_2d_animatic_result, merge_2d_clip_result, merge_blender_reimport_result,
+    merge_blender_render_result, open_shot_in_blender_gui, parse_guidance_mode,
+    pose_presets_catalog, prepare_2d_animatic_plan, prepare_2d_clip_plan,
+    prepare_blender_reimport_plan, prepare_blender_render_plan, reimport_blender_passes_for_shot,
+    remove_2d_keyframe, render_2d_animatic, render_blender_passes_for_shot, require_blender_bin,
+    run_2d_animatic_detached, run_2d_clip_detached, run_blender_reimport_detached,
+    run_blender_render_detached, set_shot_guidance_mode, update_shot_blocking, upsert_spatial_set,
+    BlenderDiscoveryInfo, DetachedAnimatic2DPlan, DetachedBlenderReimportPlan,
+    DetachedBlenderRenderPlan, DetachedBlenderRenderResult, DetachedClip2DPlan, PosePresetInfo,
 };
 pub use v4_import::{import_director_to_v4, ImportV4Report};
 pub use v4_pipeline::{

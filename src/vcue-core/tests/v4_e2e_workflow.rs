@@ -499,3 +499,141 @@ fn v4_cli_init_sample_status_and_export_commands() {
     assert_eq!(exp.data["report"]["total_frames"], 216);
     assert_eq!(exp.data["report"]["unapproved_shots"], json!([SAMPLE_SHOT2_ID]));
 }
+
+#[test]
+fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
+    use vcue_core::{export_v4_chapter_with_mode, ExportMode};
+    use vcue_model::{Chapter, ProjectV4, QualityTier, Shot, Take, TakeOrigin, SCHEMA_PROJECT_V4};
+    use vcue_splice::{synthesize_shot_mp4, SynthTierStyle, SynthVisualSpec};
+
+    let dir = audit_dir("v3_take_span_export");
+    let takes_dir = dir.join("media/takes");
+    fs::create_dir_all(&takes_dir).expect("create takes dir");
+
+    let mk_take = |id: &str, shot_id: &str, frames: u32, seed: u64| -> Take {
+        let rel = format!("media/takes/{id}.mp4");
+        let abs = dir.join(&rel);
+        let spec = SynthVisualSpec::new(160, 90, 24, frames, seed, SynthTierStyle::Standard, id);
+        synthesize_shot_mp4(&abs, &spec).expect("synth take mp4");
+        Take {
+            id: id.to_string(),
+            shot_id: shot_id.to_string(),
+            origin: TakeOrigin::Imported,
+            video: FileRef::from_file(&abs, rel).expect("hash take"),
+            in_frame: 0,
+            frame_count: frames,
+            parent_take_id: None,
+            repair_id: None,
+            recipe: None,
+            quality_tier: Some(QualityTier::Standard),
+        }
+    };
+
+    let t_158 = mk_take("take_s1_158f", "s1", 158, 11);
+    let t_175 = mk_take("take_s1_175f", "s1", 175, 22);
+    let t_250 = mk_take("take_s1_250f", "s1", 250, 33);
+    let t_s2 = mk_take("take_s2_48f", "s2", 48, 44);
+
+    let mut project = ProjectV4 {
+        schema: SCHEMA_PROJECT_V4.to_string(),
+        chapter: Chapter {
+            schema: "vcue.chapter/v4".to_string(),
+            id: "ch_v3".to_string(),
+            title: "V3 Duration Regression".to_string(),
+            fps: 24,
+            width: 160,
+            height: 90,
+            shot_ids: vec!["s1".to_string(), "s2".to_string()],
+            bgm_regions: Vec::new(),
+        },
+        lines: Vec::new(),
+        shots: vec![
+            Shot {
+                id: "s1".to_string(),
+                title: "Shot 1 Planned 209f".to_string(),
+                direction: "Keep planned 209f".to_string(),
+                duration_frames: 209,
+                lines: Vec::new(),
+                sheet_ids: Vec::new(),
+                selected_take_id: Some("take_s1_158f".to_string()),
+                approved_take_id: None,
+                quality_tier: QualityTier::Standard,
+                blocking: None,
+            },
+            Shot {
+                id: "s2".to_string(),
+                title: "Shot 2 Planned 48f".to_string(),
+                direction: "Matching 48f".to_string(),
+                duration_frames: 48,
+                lines: Vec::new(),
+                sheet_ids: Vec::new(),
+                selected_take_id: Some("take_s2_48f".to_string()),
+                approved_take_id: None,
+                quality_tier: QualityTier::Standard,
+                blocking: None,
+            },
+        ],
+        takes: vec![t_158, t_175, t_250, t_s2],
+        repairs: Vec::new(),
+        sheets: Vec::new(),
+        sets: Vec::new(),
+    };
+
+    // 1. Shorter 158f take on 209f planned shot -> exports 158 + 48 = 206f cleanly
+    let rep1 = export_v4_chapter_with_mode(
+        &dir,
+        &project,
+        &dir.join("exports/v3_158.mp4"),
+        ExportMode::DraftPreview,
+        None,
+    )
+    .expect("export with 158f take must succeed");
+    assert!(rep1.verified_ok);
+    assert_eq!(rep1.total_frames, 158 + 48);
+    assert_eq!(rep1.probed_frames, 158 + 48);
+    assert!(!rep1.duration_warnings.is_empty());
+    assert_eq!(project.shot("s1").unwrap().duration_frames, 209);
+
+    // 2. Switch to 175f take -> exports 175 + 48 = 223f cleanly
+    project.shot_mut("s1").unwrap().selected_take_id = Some("take_s1_175f".to_string());
+    let rep2 = export_v4_chapter_with_mode(
+        &dir,
+        &project,
+        &dir.join("exports/v3_175.mp4"),
+        ExportMode::DraftPreview,
+        None,
+    )
+    .expect("export with 175f take must succeed");
+    assert!(rep2.verified_ok);
+    assert_eq!(rep2.total_frames, 175 + 48);
+    assert_eq!(rep2.probed_frames, 175 + 48);
+
+    // 3. Re-select 158f take -> still exports 158 + 48 = 206f cleanly
+    project.shot_mut("s1").unwrap().selected_take_id = Some("take_s1_158f".to_string());
+    let rep3 = export_v4_chapter_with_mode(
+        &dir,
+        &project,
+        &dir.join("exports/v3_158_again.mp4"),
+        ExportMode::DraftPreview,
+        None,
+    )
+    .expect("re-selected 158f take export must succeed");
+    assert!(rep3.verified_ok);
+    assert_eq!(rep3.total_frames, 158 + 48);
+    assert_eq!(rep3.probed_frames, 158 + 48);
+
+    // 4. Longer 250f take on 209f planned shot -> trims to planned 209f (209 + 48 = 257f)
+    project.shot_mut("s1").unwrap().selected_take_id = Some("take_s1_250f".to_string());
+    let rep4 = export_v4_chapter_with_mode(
+        &dir,
+        &project,
+        &dir.join("exports/v3_250.mp4"),
+        ExportMode::DraftPreview,
+        None,
+    )
+    .expect("longer 250f take export must succeed");
+    assert!(rep4.verified_ok);
+    assert_eq!(rep4.total_frames, 209 + 48);
+    assert_eq!(rep4.probed_frames, 209 + 48);
+    assert_eq!(project.shot("s1").unwrap().duration_frames, 209);
+}

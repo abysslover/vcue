@@ -22,7 +22,11 @@ use vcue_splice::{
 };
 
 pub use crate::v4_blocking_blender::{
-    open_shot_in_blender_gui, reimport_blender_passes_for_shot, render_blender_passes_for_shot,
+    merge_blender_reimport_result, merge_blender_render_result, open_shot_in_blender_gui,
+    prepare_blender_reimport_plan, prepare_blender_render_plan, reimport_blender_passes_for_shot,
+    render_blender_passes_for_shot, require_blender_bin, run_blender_reimport_detached,
+    run_blender_render_detached, DetachedBlenderReimportPlan, DetachedBlenderRenderPlan,
+    DetachedBlenderRenderResult,
 };
 
 const MAX_BLENDER_PASS_WIDTH: u32 = 512;
@@ -536,6 +540,96 @@ fn allocate_unique_rel_path(
     }
 }
 
+/// Lock-free execution plan for normalizing an external 2D V2V clip via ffmpeg.
+#[derive(Debug, Clone)]
+pub struct DetachedClip2DPlan {
+    pub shot_id: String,
+    pub src_path: PathBuf,
+    pub out_abs: PathBuf,
+    pub rel: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration_frames: u32,
+    pub min_asset_seq: u64,
+}
+
+/// Lock-free execution plan for rendering a 2D animatic MP4 via ffmpeg.
+#[derive(Debug, Clone)]
+pub struct DetachedAnimatic2DPlan {
+    pub shot_id: String,
+    pub req: Animatic2DRequest,
+    pub rel: String,
+    pub min_asset_seq: u64,
+}
+
+pub fn prepare_2d_clip_plan(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_idx: usize,
+    src_path: &Path,
+) -> Result<DetachedClip2DPlan, String> {
+    let shot_id = resolve_shot_id(project, shot_idx)?;
+    let duration_frames = project
+        .shot(&shot_id)
+        .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
+        .duration_frames
+        .max(1);
+    let (out_abs, rel) = allocate_unique_rel_path(
+        workspace_dir,
+        history,
+        "blocking/animatic",
+        &format!("{shot_id}_clip"),
+        "mp4",
+    )?;
+    Ok(DetachedClip2DPlan {
+        shot_id,
+        src_path: src_path.to_path_buf(),
+        out_abs,
+        rel,
+        width: project.chapter.width,
+        height: project.chapter.height,
+        fps: project.chapter.fps.max(1),
+        duration_frames,
+        min_asset_seq: history.next_asset_seq,
+    })
+}
+
+pub fn run_2d_clip_detached(
+    plan: &DetachedClip2DPlan,
+) -> Result<(Animatic2DResult, FileRef), String> {
+    let res = normalize_2d_clip_for_v2v(
+        &plan.src_path,
+        &plan.out_abs,
+        plan.width,
+        plan.height,
+        plan.fps,
+        plan.duration_frames,
+    )?;
+    let fref = FileRef::from_file(&plan.out_abs, plan.rel.clone())
+        .map_err(|e| format!("failed hashing normalized 2D clip: {e}"))?;
+    Ok((res, fref))
+}
+
+pub fn merge_2d_clip_result(
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_id: &str,
+    fref: FileRef,
+) -> Result<(), String> {
+    let prev = project.clone();
+    let mut starter = default_shot_blocking_for_shot(project, shot_id);
+    starter.mode = GuidanceMode::Animatic2D;
+    let shot = project
+        .shot_mut(shot_id)
+        .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?;
+    let blk = shot.blocking.get_or_insert(starter);
+    blk.animatic_2d.external_clip = Some(fref);
+    history.push_undo(format!("Import 2D clip ({shot_id})"), prev);
+    Ok(())
+}
+
 /// Normalize an external 2D anime MP4 clip for V2V guidance into a unique `blocking/animatic/`
 /// MP4 matching the project's dimensions, FPS, and shot frame count.
 pub fn import_2d_clip(
@@ -545,48 +639,19 @@ pub fn import_2d_clip(
     shot_idx: usize,
     src_path: &Path,
 ) -> Result<Animatic2DResult, String> {
-    let shot_id = resolve_shot_id(project, shot_idx)?;
-    let duration_frames = project
-        .shot(&shot_id)
-        .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
-        .duration_frames
-        .max(1);
-    let width = project.chapter.width;
-    let height = project.chapter.height;
-    let fps = project.chapter.fps.max(1);
-
-    let (out_abs, rel) = allocate_unique_rel_path(
-        workspace_dir,
-        history,
-        "blocking/animatic",
-        &format!("{shot_id}_clip"),
-        "mp4",
-    )?;
-    let res = normalize_2d_clip_for_v2v(src_path, &out_abs, width, height, fps, duration_frames)?;
-    let fref = FileRef::from_file(&out_abs, rel)
-        .map_err(|e| format!("failed hashing normalized 2D clip: {e}"))?;
-
-    let prev = project.clone();
-    let mut starter = default_shot_blocking_for_shot(project, &shot_id);
-    starter.mode = GuidanceMode::Animatic2D;
-    let shot = project
-        .shot_mut(&shot_id)
-        .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?;
-    let blk = shot.blocking.get_or_insert(starter);
-    blk.animatic_2d.external_clip = Some(fref);
-    history.push_undo(format!("Import 2D clip ({shot_id})"), prev);
+    let plan = prepare_2d_clip_plan(workspace_dir, project, history, shot_idx, src_path)?;
+    let (res, fref) = run_2d_clip_detached(&plan)?;
+    merge_2d_clip_result(project, history, &plan.shot_id, fref)?;
     Ok(res)
 }
 
-/// Render a 2D animatic MP4 from `shot.blocking.animatic_2d.keyframes` into a unique
-/// `blocking/animatic/` path and record it with undo.
-pub fn render_2d_animatic(
+pub fn prepare_2d_animatic_plan(
     workspace_dir: &Path,
-    project: &mut ProjectV4,
+    project: &ProjectV4,
     history: &mut ProjectHistoryV4,
     shot_idx: usize,
     motion_pan_zoom: Option<bool>,
-) -> Result<Animatic2DResult, String> {
+) -> Result<DetachedAnimatic2DPlan, String> {
     let shot_id = resolve_shot_id(project, shot_idx)?;
     let shot = project
         .shot(&shot_id)
@@ -599,17 +664,12 @@ pub fn render_2d_animatic(
         return Err(format!("shot '{shot_id}' has no 2D keyframes to render"));
     }
     let eff_motion = motion_pan_zoom.unwrap_or(blk.animatic_2d.motion_pan_zoom);
-    let keyframe_paths: Vec<PathBuf> = blk
+    let keyframes: Vec<PathBuf> = blk
         .animatic_2d
         .keyframes
         .iter()
         .map(|k| resolve_path(workspace_dir, &k.path))
         .collect();
-    let duration_frames = shot.duration_frames.max(1);
-    let width = project.chapter.width;
-    let height = project.chapter.height;
-    let fps = project.chapter.fps.max(1);
-
     let (out_abs, rel) = allocate_unique_rel_path(
         workspace_dir,
         history,
@@ -617,28 +677,62 @@ pub fn render_2d_animatic(
         &format!("{shot_id}_animatic"),
         "mp4",
     )?;
-    let req = Animatic2DRequest {
-        keyframes: keyframe_paths,
-        out_mp4: out_abs.clone(),
-        width,
-        height,
-        fps,
-        total_frames: duration_frames,
-        motion_pan_zoom: eff_motion,
-    };
-    let res = render_2d_animatic_mp4(&req)?;
-    let fref = FileRef::from_file(&out_abs, rel)
-        .map_err(|e| format!("failed hashing rendered 2D animatic: {e}"))?;
+    Ok(DetachedAnimatic2DPlan {
+        shot_id,
+        req: Animatic2DRequest {
+            keyframes,
+            out_mp4: out_abs,
+            width: project.chapter.width,
+            height: project.chapter.height,
+            fps: project.chapter.fps.max(1),
+            total_frames: shot.duration_frames.max(1),
+            motion_pan_zoom: eff_motion,
+        },
+        rel,
+        min_asset_seq: history.next_asset_seq,
+    })
+}
 
+pub fn run_2d_animatic_detached(
+    plan: &DetachedAnimatic2DPlan,
+) -> Result<(Animatic2DResult, FileRef), String> {
+    let res = render_2d_animatic_mp4(&plan.req)?;
+    let fref = FileRef::from_file(&plan.req.out_mp4, plan.rel.clone())
+        .map_err(|e| format!("failed hashing rendered 2D animatic: {e}"))?;
+    Ok((res, fref))
+}
+
+pub fn merge_2d_animatic_result(
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_id: &str,
+    motion_pan_zoom: bool,
+    fref: FileRef,
+) -> Result<(), String> {
     let prev = project.clone();
     let shot_mut = project
-        .shot_mut(&shot_id)
+        .shot_mut(shot_id)
         .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?;
     if let Some(b) = shot_mut.blocking.as_mut() {
-        b.animatic_2d.motion_pan_zoom = eff_motion;
+        b.animatic_2d.motion_pan_zoom = motion_pan_zoom;
         b.animatic_2d.rendered_animatic = Some(fref);
     }
     history.push_undo(format!("Render 2D animatic ({shot_id})"), prev);
+    Ok(())
+}
+
+/// Render a 2D animatic MP4 from `shot.blocking.animatic_2d.keyframes` into a unique
+/// `blocking/animatic/` path and record it with undo.
+pub fn render_2d_animatic(
+    workspace_dir: &Path,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_idx: usize,
+    motion_pan_zoom: Option<bool>,
+) -> Result<Animatic2DResult, String> {
+    let plan = prepare_2d_animatic_plan(workspace_dir, project, history, shot_idx, motion_pan_zoom)?;
+    let (res, fref) = run_2d_animatic_detached(&plan)?;
+    merge_2d_animatic_result(project, history, &plan.shot_id, plan.req.motion_pan_zoom, fref)?;
     Ok(res)
 }
 

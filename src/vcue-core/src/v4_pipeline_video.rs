@@ -205,9 +205,14 @@ pub(crate) fn run_stage_video_shots(
                         .take(&best_id)
                         .map(|t| t.frame_count)
                         .unwrap_or(shot.duration_frames);
+                    if probed_frames != shot.duration_frames {
+                        warnings.push(format!(
+                            "shot '{}': take '{}' duration {}f differs from planned shot duration {}f; planned duration preserved",
+                            shot.id, best_id, probed_frames, shot.duration_frames
+                        ));
+                    }
                     if let Some(shot_mut) = project.shot_mut(&shot.id) {
                         shot_mut.selected_take_id = Some(best_id);
-                        shot_mut.duration_frames = probed_frames;
                     }
                     mutated = true;
                 }

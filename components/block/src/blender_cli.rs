@@ -92,11 +92,28 @@ struct RerenderPayload {
 }
 
 struct TempFileGuard(PathBuf);
-
 impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+struct PrivateRuntimeDir(PathBuf);
+impl PrivateRuntimeDir {
+    fn create() -> Result<Self, String> {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vcue_blender_xdg_{}_{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed creating private XDG_RUNTIME_DIR {}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("failed setting 0700 on {}: {e}", dir.display()))?;
+        }
+        Ok(Self(dir))
     }
+}
+impl Drop for PrivateRuntimeDir {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
 }
 
 /// Discover a local Blender executable (`4.x` or `5.x`) using strict deterministic priority:
@@ -236,8 +253,10 @@ struct CmdOutput {
 }
 
 fn run_cmd_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> Result<CmdOutput, String> {
+    let runtime_dir = PrivateRuntimeDir::create()?;
     let mut child = Command::new(program)
         .args(args)
+        .env("XDG_RUNTIME_DIR", &runtime_dir.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

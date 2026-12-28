@@ -51,6 +51,8 @@ pub struct ChapterExportReport {
     pub missing_voice_lines: Vec<String>,
     #[serde(default)]
     pub unassigned_lines: Vec<String>,
+    #[serde(default)]
+    pub duration_warnings: Vec<String>,
 }
 
 /// Canonical alias for v0.0.4 chapter export reports used by CLI and GUI callers.
@@ -283,22 +285,23 @@ pub fn export_v4_chapter_with_options(
         return Err("chapter has no shots to export".to_string());
     }
     let fps = project.chapter.fps.max(1);
-    let total_frames = project.total_frames();
-    if total_frames == 0 {
+    if project.total_frames() == 0 {
         return Err("chapter total_frames must be > 0".to_string());
     }
 
     let unassigned_lines = project.unassigned_line_ids();
     let mut unapproved_shots = Vec::new();
     let mut shot_take_ids = Vec::with_capacity(spans.len());
-    // (video_abs, in_frame, duration_frames)
-    let mut shot_video_entries: Vec<(PathBuf, u32, u32)> = Vec::with_capacity(spans.len());
-    let mut voice_spans = Vec::new();
+    // (shot_id, take_id, video_abs, in_frame, take_frame_count, planned_frames)
+    let mut validated_shots: Vec<(String, String, PathBuf, u32, u32, u32)> =
+        Vec::with_capacity(spans.len());
+    // (shot_idx, audio_abs, offset_frames)
+    let mut pending_voices: Vec<(usize, PathBuf, u32)> = Vec::new();
     let mut has_mock_takes = false;
     let mut has_mock_assets = false;
     let mut missing_voice_lines = Vec::new();
 
-    for span in &spans {
+    for (shot_order_idx, span) in spans.iter().enumerate() {
         let shot = project
             .shot(&span.shot_id)
             .ok_or_else(|| format!("missing shot '{}'", span.shot_id))?;
@@ -337,7 +340,14 @@ pub fn export_v4_chapter_with_options(
         }
 
         shot_take_ids.push((shot.id.clone(), take.id.clone()));
-        shot_video_entries.push((video_abs, take.in_frame, span.duration_frames));
+        validated_shots.push((
+            shot.id.clone(),
+            take.id.clone(),
+            video_abs,
+            take.in_frame,
+            take.frame_count,
+            span.duration_frames,
+        ));
 
         for line_ref in &shot.lines {
             let line = project.line(&line_ref.line_id).ok_or_else(|| {
@@ -385,18 +395,13 @@ pub fn export_v4_chapter_with_options(
                 }
             }
 
-            let global_frame = span.start_frame.saturating_add(line_ref.offset_frames);
-            let start_sec = (global_frame as f64) / (fps as f64);
-            voice_spans.push(VoiceMixSpan {
-                audio_path: audio_abs,
-                start_sec,
-            });
+            pending_voices.push((shot_order_idx, audio_abs, line_ref.offset_frames));
         }
     }
 
-    let mut bgm_spans = Vec::with_capacity(project.chapter.bgm_regions.len());
+    let mut validated_bgms = Vec::with_capacity(project.chapter.bgm_regions.len());
     for region in &project.chapter.bgm_regions {
-        let (start_f, end_f) = project
+        let _ = project
             .resolve_bgm_region_frames(region)
             .ok_or_else(|| format!("bgm_region '{}' failed to resolve frame range", region.id))?;
         let audio_abs = resolve_workspace_path(root, &region.audio.path);
@@ -418,16 +423,7 @@ pub fn export_v4_chapter_with_options(
                 ));
             }
         }
-        bgm_spans.push(BgmMixSpan {
-            audio_path: audio_abs,
-            start_sec: (start_f as f64) / (fps as f64),
-            end_sec: (end_f as f64) / (fps as f64),
-            source_in_ms: region.source_in_ms,
-            gain_db: region.gain_db,
-            duck_db: region.duck_db,
-            fade_in_ms: region.fade_in_ms,
-            fade_out_ms: region.fade_out_ms,
-        });
+        validated_bgms.push((region, audio_abs));
     }
 
     if mode == ExportMode::FinalMaster && !unassigned_lines.is_empty() {
@@ -453,6 +449,104 @@ pub fn export_v4_chapter_with_options(
     }
 
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
+    let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
+
+    // Probe each selected take so export uses the actual playable span of the selected take
+    // (capped at planned shot.duration_frames) without mutating planned shot durations.
+    // (video_abs, in_frame, src_trim_frames, out_shot_frames, same_fps)
+    let mut shot_video_entries: Vec<(PathBuf, u32, u32, u32, bool)> =
+        Vec::with_capacity(validated_shots.len());
+    // (shot_id, export_start_frame, out_shot_frames)
+    let mut export_spans: Vec<(String, u32, u32)> = Vec::with_capacity(validated_shots.len());
+    let mut duration_warnings = Vec::new();
+    let mut export_cursor = 0u32;
+
+    for (shot_id, take_id, video_abs, in_frame, take_frame_count, planned_frames) in validated_shots
+    {
+        let probed_src = probe_video_info_cancellable(&ffmpeg, &video_abs, cancel)
+            .map_err(|e| format!("probe selected take '{take_id}' ({}): {e}", video_abs.display()))?;
+        let file_remaining = probed_src.frame_count.saturating_sub(in_frame);
+        if file_remaining == 0 {
+            return Err(format!(
+                "selected take '{take_id}' for shot '{shot_id}' has no playable frames after in_frame={in_frame} (probed {} frames)",
+                probed_src.frame_count
+            ));
+        }
+        let take_playable = if take_frame_count > 0 {
+            take_frame_count.min(file_remaining)
+        } else {
+            file_remaining
+        };
+        let src_fps = if probed_src.fps.is_finite() && probed_src.fps > 0.1 {
+            probed_src.fps
+        } else {
+            fps as f64
+        };
+        let same_fps = (src_fps - fps as f64).abs() <= 0.05;
+        let (src_trim_frames, out_shot_frames) = if same_fps {
+            let n = take_playable.min(planned_frames).max(1);
+            (n, n)
+        } else {
+            let max_out = ((take_playable as f64) * (fps as f64) / src_fps)
+                .floor()
+                .max(1.0) as u32;
+            let out_f = max_out.min(planned_frames).max(1);
+            let src_f = (((out_f as f64) * src_fps / (fps as f64)).ceil().max(1.0) as u32)
+                .min(take_playable);
+            (src_f, out_f)
+        };
+        if take_playable != planned_frames || out_shot_frames != planned_frames {
+            duration_warnings.push(format!(
+                "shot '{shot_id}' take '{take_id}' duration {take_playable}f differs from planned duration {planned_frames}f (exporting {out_shot_frames}f)"
+            ));
+        }
+        export_spans.push((shot_id, export_cursor, out_shot_frames));
+        shot_video_entries.push((video_abs, in_frame, src_trim_frames, out_shot_frames, same_fps));
+        export_cursor = export_cursor.saturating_add(out_shot_frames);
+    }
+
+    let total_frames = export_cursor;
+    if total_frames == 0 {
+        return Err("exported chapter total_frames must be > 0".to_string());
+    }
+
+    let mut voice_spans = Vec::with_capacity(pending_voices.len());
+    for (shot_order_idx, audio_abs, offset_frames) in pending_voices {
+        let (_, export_start, _) = export_spans[shot_order_idx];
+        let global_frame = export_start.saturating_add(offset_frames);
+        voice_spans.push(VoiceMixSpan {
+            audio_path: audio_abs,
+            start_sec: (global_frame as f64) / (fps as f64),
+        });
+    }
+
+    let mut bgm_spans = Vec::with_capacity(validated_bgms.len());
+    for (region, audio_abs) in validated_bgms {
+        let (_, start_base, start_dur) = export_spans
+            .iter()
+            .find(|(sid, _, _)| sid == &region.start.shot_id)
+            .ok_or_else(|| format!("bgm_region '{}' unknown start shot", region.id))?;
+        let (_, end_base, end_dur) = export_spans
+            .iter()
+            .find(|(sid, _, _)| sid == &region.end.shot_id)
+            .ok_or_else(|| format!("bgm_region '{}' unknown end shot", region.id))?;
+        let start_f = start_base.saturating_add(region.start.offset_frames.min(*start_dur));
+        let end_f = end_base
+            .saturating_add(region.end.offset_frames.min(*end_dur))
+            .max(start_f);
+        bgm_spans.push(BgmMixSpan {
+            audio_path: audio_abs,
+            start_sec: (start_f as f64) / (fps as f64),
+            end_sec: (end_f as f64) / (fps as f64),
+            source_in_ms: region.source_in_ms,
+            gain_db: region.gain_db,
+            duck_db: region.duck_db,
+            fade_in_ms: region.fade_in_ms,
+            fade_out_ms: region.fade_out_ms,
+        });
+    }
+
+    check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
 
     // 1. Pure-Rust chapter master WAV mix
     let master_wav = root.join("work").join("export_master.wav");
@@ -473,7 +567,6 @@ pub fn export_v4_chapter_with_options(
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
 
     // 2. Concatenate selected shot takes (honoring Take.in_frame) + mux master WAV into temp MP4
-    let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
     if let Some(parent) = out_mp4.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -492,7 +585,7 @@ pub fn export_v4_chapter_with_options(
         "-threads".to_string(),
         "2".to_string(),
     ];
-    for (video_path, _, _) in &shot_video_entries {
+    for (video_path, _, _, _, _) in &shot_video_entries {
         args.push("-i".to_string());
         args.push(video_path.to_string_lossy().into_owned());
     }
@@ -502,16 +595,23 @@ pub fn export_v4_chapter_with_options(
 
     let mut filter_parts = Vec::with_capacity(shot_video_entries.len() + 1);
     let mut concat_inputs = String::new();
-    for (idx, (_, in_frame, dur_frames)) in shot_video_entries.iter().enumerate() {
+    for (idx, (_, in_frame, src_trim_frames, out_shot_frames, same_fps)) in
+        shot_video_entries.iter().enumerate()
+    {
         let label = if shot_video_entries.len() == 1 {
             "vout".to_string()
         } else {
             format!("v{idx}")
         };
-        let end_frame = in_frame.saturating_add(*dur_frames);
+        let end_frame = in_frame.saturating_add(*src_trim_frames);
+        let post_fps_trim = if *same_fps {
+            String::new()
+        } else {
+            format!("trim=start_frame=0:end_frame={out_shot_frames},setpts=PTS-STARTPTS,")
+        };
         filter_parts.push(format!(
             "[{idx}:v]trim=start_frame={in_frame}:end_frame={end_frame},setpts=PTS-STARTPTS,\
-             fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,\
+             fps={fps},{post_fps_trim}scale={w}:{h}:force_original_aspect_ratio=decrease,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,\
              setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[{label}]"
         ));
@@ -642,5 +742,6 @@ pub fn export_v4_chapter_with_options(
         has_mock_assets,
         missing_voice_lines,
         unassigned_lines,
+        duration_warnings,
     })
 }
