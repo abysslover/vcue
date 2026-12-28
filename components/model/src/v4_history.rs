@@ -62,6 +62,8 @@ pub struct ProjectHistoryV4 {
     pub next_asset_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_job_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plan_path: Option<String>,
 }
 
 impl Default for ProjectHistoryV4 {
@@ -84,6 +86,7 @@ impl ProjectHistoryV4 {
             next_repair_seq: 0,
             next_asset_seq: 0,
             interrupted_job_note: None,
+            source_plan_path: None,
         }
     }
 

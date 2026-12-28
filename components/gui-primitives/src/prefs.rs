@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const MAX_RECENT_PROJECTS: usize = 8;
+pub const MAX_RECENT_PLANS: usize = 8;
 pub const DEFAULT_THEME: &str = "dark";
 pub const CONFIG_DIR_ENV: &str = "VCUE_CONFIG_DIR";
 
@@ -41,6 +42,11 @@ pub struct UserPrefs {
     pub lang: String,
     pub theme: String,
     pub recent_projects: Vec<String>,
+    pub last_plan_path: Option<String>,
+    pub last_plan_dir: Option<String>,
+    pub last_media_dir: Option<String>,
+    pub last_project_dir: Option<String>,
+    pub recent_plans: Vec<String>,
 }
 
 impl Default for UserPrefs {
@@ -49,6 +55,11 @@ impl Default for UserPrefs {
             lang: DEFAULT_LANG.to_string(),
             theme: DEFAULT_THEME.to_string(),
             recent_projects: Vec::new(),
+            last_plan_path: None,
+            last_plan_dir: None,
+            last_media_dir: None,
+            last_project_dir: None,
+            recent_plans: Vec::new(),
         }
     }
 }
@@ -114,25 +125,55 @@ impl UserPrefs {
         self.recent_projects.truncate(MAX_RECENT_PROJECTS);
     }
 
+    /// Record a Markdown plan path verbatim (preserving symlinks/FUSE paths), updating
+    /// `last_plan_path`, `last_plan_dir` (from `path.parent()`), and `recent_plans` (cap 8).
+    pub fn record_recent_plan(&mut self, path: &Path) {
+        let entry = path.to_string_lossy().trim().to_string();
+        if entry.is_empty() {
+            return;
+        }
+        self.last_plan_path = Some(entry.clone());
+        if let Some(parent) = path.parent() {
+            let parent_str = parent.to_string_lossy().trim().to_string();
+            if !parent_str.is_empty() {
+                self.last_plan_dir = Some(parent_str);
+            }
+        }
+        self.recent_plans.retain(|existing| existing != &entry);
+        self.recent_plans.insert(0, entry);
+        self.recent_plans.truncate(MAX_RECENT_PLANS);
+    }
+
+    /// Record the last browsed external media directory verbatim (preserving symlinks/FUSE paths).
+    pub fn record_media_dir(&mut self, dir: &Path) {
+        let entry = dir.to_string_lossy().trim().to_string();
+        if !entry.is_empty() {
+            self.last_media_dir = Some(entry);
+        }
+    }
+
+    /// Record the last browsed project/episode directory verbatim (preserving symlinks/FUSE paths).
+    pub fn record_project_dir(&mut self, dir: &Path) {
+        let entry = dir.to_string_lossy().trim().to_string();
+        if !entry.is_empty() {
+            self.last_project_dir = Some(entry);
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\n  \"lang\": ");
         push_json_string(&mut out, &self.lang);
         out.push_str(",\n  \"theme\": ");
         push_json_string(&mut out, &self.theme);
-        out.push_str(",\n  \"recent_projects\": [");
-        for (idx, item) in self.recent_projects.iter().take(MAX_RECENT_PROJECTS).enumerate() {
-            if idx == 0 {
-                out.push('\n');
-            } else {
-                out.push_str(",\n");
-            }
-            out.push_str("    ");
-            push_json_string(&mut out, item);
-        }
-        if !self.recent_projects.is_empty() {
-            out.push_str("\n  ");
-        }
-        out.push_str("]\n}\n");
+        out.push_str(",\n  \"recent_projects\": ");
+        push_json_string_array(&mut out, &self.recent_projects, MAX_RECENT_PROJECTS);
+        push_json_opt_field(&mut out, "last_plan_path", self.last_plan_path.as_deref());
+        push_json_opt_field(&mut out, "last_plan_dir", self.last_plan_dir.as_deref());
+        push_json_opt_field(&mut out, "last_media_dir", self.last_media_dir.as_deref());
+        push_json_opt_field(&mut out, "last_project_dir", self.last_project_dir.as_deref());
+        out.push_str(",\n  \"recent_plans\": ");
+        push_json_string_array(&mut out, &self.recent_plans, MAX_RECENT_PLANS);
+        out.push_str("\n}\n");
         out
     }
 
@@ -172,7 +213,22 @@ impl UserPrefs {
                     }
                 }
                 "recent_projects" => {
-                    prefs.recent_projects = parse_string_array(&mut cur)?;
+                    prefs.recent_projects = parse_string_array(&mut cur, MAX_RECENT_PROJECTS)?;
+                }
+                "last_plan_path" => {
+                    prefs.last_plan_path = parse_optional_string(&mut cur)?;
+                }
+                "last_plan_dir" => {
+                    prefs.last_plan_dir = parse_optional_string(&mut cur)?;
+                }
+                "last_media_dir" => {
+                    prefs.last_media_dir = parse_optional_string(&mut cur)?;
+                }
+                "last_project_dir" => {
+                    prefs.last_project_dir = parse_optional_string(&mut cur)?;
+                }
+                "recent_plans" => {
+                    prefs.recent_plans = parse_string_array(&mut cur, MAX_RECENT_PLANS)?;
                 }
                 _ => {
                     cur.skip_value()?;
@@ -208,7 +264,51 @@ impl UserPrefs {
     }
 }
 
-fn parse_string_array(cur: &mut JsonCursor<'_>) -> Result<Vec<String>, String> {
+fn push_json_opt_field(out: &mut String, key: &str, val: Option<&str>) {
+    out.push_str(",\n  \"");
+    out.push_str(key);
+    out.push_str("\": ");
+    match val.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => push_json_string(out, s),
+        None => out.push_str("null"),
+    }
+}
+
+fn push_json_string_array(out: &mut String, items: &[String], cap: usize) {
+    out.push('[');
+    let mut count = 0usize;
+    for item in items.iter().take(cap) {
+        if count == 0 {
+            out.push('\n');
+        } else {
+            out.push_str(",\n");
+        }
+        out.push_str("    ");
+        push_json_string(out, item);
+        count += 1;
+    }
+    if count > 0 {
+        out.push_str("\n  ");
+    }
+    out.push(']');
+}
+
+fn parse_optional_string(cur: &mut JsonCursor<'_>) -> Result<Option<String>, String> {
+    cur.skip_ws();
+    if cur.bytes.get(cur.pos..cur.pos + 4) == Some(b"null") {
+        cur.pos += 4;
+        return Ok(None);
+    }
+    let v = cur.parse_string()?;
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_string()))
+    }
+}
+
+fn parse_string_array(cur: &mut JsonCursor<'_>, cap: usize) -> Result<Vec<String>, String> {
     cur.expect_byte(b'[')?;
     let mut out: Vec<String> = Vec::new();
     cur.skip_ws();
@@ -222,7 +322,7 @@ fn parse_string_array(cur: &mut JsonCursor<'_>) -> Result<Vec<String>, String> {
         let trimmed = item.trim();
         if !trimmed.is_empty()
             && !out.iter().any(|existing| existing == trimmed)
-            && out.len() < MAX_RECENT_PROJECTS
+            && out.len() < cap
         {
             out.push(trimmed.to_string());
         }
@@ -242,7 +342,7 @@ fn parse_string_array(cur: &mut JsonCursor<'_>) -> Result<Vec<String>, String> {
             }
             other => {
                 return Err(format!(
-                    "expected ',' or ']' in recent_projects at byte {}, found {:?}",
+                    "expected ',' or ']' in string array at byte {}, found {:?}",
                     cur.pos, other
                 ));
             }

@@ -64,6 +64,16 @@ fn next_unique_project_dir(base_dir: &Path, stem: &str, suffix: &str) -> PathBuf
     }
 }
 
+pub(crate) fn preserve_path_verbatim(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
 impl WorkbenchState {
     pub(crate) fn save_prefs_best_effort(&self) {
         if should_use_user_prefs() {
@@ -74,7 +84,42 @@ impl WorkbenchState {
     pub(crate) fn record_recent_project(&mut self, dir: &Path) {
         if should_record_recent_path(dir) {
             self.prefs.record_recent(dir);
+            let nav_dir = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(dir);
+            self.prefs.record_project_dir(nav_dir);
             self.save_prefs_best_effort();
+        }
+    }
+
+    pub(crate) fn record_project_dir(&mut self, dir: &Path) {
+        if should_record_recent_path(dir) {
+            self.prefs.record_project_dir(dir);
+            self.save_prefs_best_effort();
+        }
+    }
+
+    pub(crate) fn record_recent_plan(&mut self, plan_path: &Path) {
+        let kept = preserve_path_verbatim(plan_path);
+        if should_record_recent_path(&kept) {
+            self.prefs.record_recent_plan(&kept);
+            self.save_prefs_best_effort();
+        }
+    }
+
+    pub(crate) fn record_external_media_dir(&mut self, src: &Path) {
+        if src.starts_with(&self.workspace_dir) {
+            return;
+        }
+        let canon_ws = fs::canonicalize(&self.workspace_dir).unwrap_or_else(|_| self.workspace_dir.clone());
+        let canon_src = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+        if canon_src.starts_with(&canon_ws) {
+            return;
+        }
+        if let Some(parent) = src.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let kept = preserve_path_verbatim(parent);
+            if should_record_recent_path(&kept) {
+                self.prefs.record_media_dir(&kept);
+                self.save_prefs_best_effort();
+            }
         }
     }
 
@@ -155,21 +200,9 @@ impl WorkbenchState {
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.jobs = load_real_jobs(&dir);
         self.candidate_files = scan_candidate_videos(&dir);
-        self.line_audio_cache = if project_loaded {
-            build_line_audio_cache(&dir, &self.project)
-        } else {
-            BTreeMap::new()
-        };
-        self.prefilter_cache = if project_loaded {
-            run_line_prefilter_cache(&dir, &self.project)
-        } else {
-            BTreeMap::new()
-        };
-        self.bgm_prefilter_cache = if project_loaded {
-            run_bgm_prefilter_cache(&dir, &self.project)
-        } else {
-            BTreeMap::new()
-        };
+        self.line_audio_cache = if project_loaded { build_line_audio_cache(&dir, &self.project) } else { BTreeMap::new() };
+        self.prefilter_cache = if project_loaded { run_line_prefilter_cache(&dir, &self.project) } else { BTreeMap::new() };
+        self.bgm_prefilter_cache = if project_loaded { run_bgm_prefilter_cache(&dir, &self.project) } else { BTreeMap::new() };
 
         let fps_u32 = self.project.chapter.fps.max(1);
         self.sync_clock = AudioSyncClock::new(fps_u32 as f64, 48_000)
@@ -339,23 +372,21 @@ impl WorkbenchState {
             match create_project_from_markdown_plan(plan_path, &new_dir) {
                 Ok((_proj, _hist, summary)) => {
                     self.reload_workspace_dir(&new_dir);
+                    self.record_recent_plan(plan_path);
                     self.active_tab = WorkbenchTab::Chapter;
                     self.selected_shot = 0;
                     self.selected_line = 0;
                     self.shot_scroll = 0;
                     self.line_scroll = 0;
-                    let s_shots = summary.shots_imported.to_string();
-                    let s_chars = summary.characters_imported.to_string();
-                    let s_lines = summary.lines_imported.to_string();
-                    let s_dir = new_dir.display().to_string();
+                    let (s_shots, s_chars, s_lines, s_dir) = (
+                        summary.shots_imported.to_string(),
+                        summary.characters_imported.to_string(),
+                        summary.lines_imported.to_string(),
+                        new_dir.display().to_string(),
+                    );
                     self.status_line = self.i18n.tf(
                         "status.plan_created",
-                        &[
-                            ("shots", &s_shots),
-                            ("chars", &s_chars),
-                            ("lines", &s_lines),
-                            ("dir", &s_dir),
-                        ],
+                        &[("shots", &s_shots), ("chars", &s_chars), ("lines", &s_lines), ("dir", &s_dir)],
                     );
                 }
                 Err(e) => {
@@ -375,6 +406,9 @@ impl WorkbenchState {
         };
         match import_markdown_plan_into_project(&mut self.project, &mut self.history, &raw) {
             Ok(summary) => {
+                let kept_plan = preserve_path_verbatim(plan_path);
+                self.history.source_plan_path = Some(kept_plan.to_string_lossy().into_owned());
+                self.record_recent_plan(&kept_plan);
                 self.note_non_text_mutation();
                 self.selected_shot = 0;
                 self.selected_line = 0;
@@ -433,10 +467,10 @@ impl WorkbenchState {
                 if let Some(director_root) = parent.parent() {
                     match import_director_to_v4(director_root, name, &out_dir) {
                         Ok(rep) => {
+                            let nav = src_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(src_dir);
+                            self.record_project_dir(nav);
                             self.reload_workspace_dir(&out_dir);
-                            let s_shots = rep.shots_count.to_string();
-                            let s_lines = rep.lines_count.to_string();
-                            let s_dir = out_dir.display().to_string();
+                            let (s_shots, s_lines, s_dir) = (rep.shots_count.to_string(), rep.lines_count.to_string(), out_dir.display().to_string());
                             self.status_line = self.i18n.tf(
                                 "status.episode_imported",
                                 &[("shots", &s_shots), ("lines", &s_lines), ("dir", &s_dir)],
@@ -471,9 +505,10 @@ impl WorkbenchState {
             match create_project_from_markdown_plan(plan_md, &out_dir) {
                 Ok((_p, _h, summary)) => {
                     self.reload_workspace_dir(&out_dir);
-                    let s_shots = summary.shots_imported.to_string();
-                    let s_lines = summary.lines_imported.to_string();
-                    let s_dir = out_dir.display().to_string();
+                    self.record_recent_plan(plan_md);
+                    let nav = src_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(src_dir);
+                    self.record_project_dir(nav);
+                    let (s_shots, s_lines, s_dir) = (summary.shots_imported.to_string(), summary.lines_imported.to_string(), out_dir.display().to_string());
                     self.status_line = self.i18n.tf(
                         "status.episode_imported",
                         &[("shots", &s_shots), ("lines", &s_lines), ("dir", &s_dir)],

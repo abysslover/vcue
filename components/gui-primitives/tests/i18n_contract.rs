@@ -5,7 +5,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_gui_primitives::controls::{Action, FilePickerKind, TextInputTarget};
 use vcue_gui_primitives::i18n::{I18n, LangPack, BUILTIN_EN_JSON, BUILTIN_KO_JSON};
-use vcue_gui_primitives::prefs::{UserPrefs, CONFIG_DIR_ENV, MAX_RECENT_PROJECTS};
+use vcue_gui_primitives::prefs::{
+    UserPrefs, CONFIG_DIR_ENV, MAX_RECENT_PLANS, MAX_RECENT_PROJECTS,
+};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -254,6 +256,84 @@ fn user_prefs_persist_deduplicate_and_cap_recent_under_isolated_config_dir() {
     // Corrupt prefs.json must degrade to defaults without panicking
     fs::write(cfg.path().join("prefs.json"), "{ corrupt").unwrap();
     assert_eq!(UserPrefs::load(), UserPrefs::default());
+
+    std::env::remove_var(CONFIG_DIR_ENV);
+}
+
+#[test]
+fn user_prefs_path_memory_roundtrip_and_legacy_backwards_compatibility() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let cfg = TempDirGuard::new("prefs_mem");
+    std::env::set_var(CONFIG_DIR_ENV, cfg.path());
+
+    // 1. Minimal legacy prefs.json without new path-memory fields parses cleanly
+    let legacy_json = r#"{
+  "lang": "ko",
+  "theme": "light",
+  "recent_projects": [
+    "/studio/projects/ep01"
+  ]
+}"#;
+    let legacy = UserPrefs::parse_json(legacy_json).expect("parse legacy prefs.json");
+    assert_eq!(legacy.lang, "ko");
+    assert_eq!(legacy.theme, "light");
+    assert_eq!(legacy.recent_projects, vec!["/studio/projects/ep01"]);
+    assert_eq!(legacy.last_plan_path, None);
+    assert_eq!(legacy.last_plan_dir, None);
+    assert_eq!(legacy.last_media_dir, None);
+    assert_eq!(legacy.last_project_dir, None);
+    assert!(legacy.recent_plans.is_empty());
+
+    // 2. Full path memory round-trip, deduplication, and 8-entry cap
+    let mut prefs = UserPrefs::default();
+    for idx in 0..10 {
+        let p = PathBuf::from(format!("/mnt/cloud_mount/plans/ch{idx:02}_plan.md"));
+        prefs.record_recent_plan(&p);
+    }
+    // Re-recording an earlier plan promotes it to index 0 and updates last_plan_path / last_plan_dir
+    let promoted = Path::new("/mnt/cloud_mount/plans/ch03_plan.md");
+    prefs.record_recent_plan(promoted);
+    assert_eq!(
+        prefs.last_plan_path.as_deref(),
+        Some("/mnt/cloud_mount/plans/ch03_plan.md")
+    );
+    assert_eq!(
+        prefs.last_plan_dir.as_deref(),
+        Some("/mnt/cloud_mount/plans")
+    );
+    assert_eq!(prefs.recent_plans.len(), MAX_RECENT_PLANS);
+    assert_eq!(prefs.recent_plans[0], "/mnt/cloud_mount/plans/ch03_plan.md");
+    assert_eq!(prefs.recent_plans[1], "/mnt/cloud_mount/plans/ch09_plan.md");
+    assert_eq!(
+        prefs
+            .recent_plans
+            .iter()
+            .filter(|p| p.as_str() == "/mnt/cloud_mount/plans/ch03_plan.md")
+            .count(),
+        1
+    );
+
+    prefs.record_media_dir(Path::new("/mnt/cloud_mount/media/voices \"v2\""));
+    prefs.record_project_dir(Path::new("/mnt/cloud_mount/projects"));
+    assert_eq!(
+        prefs.last_media_dir.as_deref(),
+        Some("/mnt/cloud_mount/media/voices \"v2\"")
+    );
+    assert_eq!(
+        prefs.last_project_dir.as_deref(),
+        Some("/mnt/cloud_mount/projects")
+    );
+
+    prefs.save().expect("save full prefs.json");
+    let reloaded = UserPrefs::load();
+    assert_eq!(reloaded, prefs);
+
+    // 3. Explicit null fields parse back cleanly as None
+    let null_fields = UserPrefs::parse_json(
+        r#"{"lang":"en","theme":"dark","recent_projects":[],"last_plan_path":null,"last_plan_dir":null,"last_media_dir":null,"last_project_dir":null,"recent_plans":[]}"#,
+    )
+    .expect("parse null optional fields");
+    assert_eq!(null_fields, UserPrefs::default());
 
     std::env::remove_var(CONFIG_DIR_ENV);
 }

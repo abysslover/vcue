@@ -512,6 +512,14 @@ pub fn create_project_from_markdown_plan(
     let mut history = ProjectHistoryV4::new();
     history.selected_shot_id = project.chapter.shot_ids.first().cloned();
     history.playhead_frame = 0;
+    let preserved_plan_path = if plan_path.is_absolute() {
+        plan_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(plan_path))
+            .unwrap_or_else(|_| plan_path.to_path_buf())
+    };
+    history.source_plan_path = Some(preserved_plan_path.to_string_lossy().into_owned());
 
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("create output dir '{}': {e}", out_dir.display()))?;

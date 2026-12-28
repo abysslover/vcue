@@ -10,7 +10,7 @@ use vcue_core::validate_chapter_line_timings;
 use vcue_gui::{render_frame_to_png, WorkbenchState as S, WorkbenchTab};
 use vcue_gui_primitives::controls::{Action as A, FilePickerKind as K, TextInputTarget as T};
 use vcue_gui_primitives::prefs::CONFIG_DIR_ENV;
-use vcue_model::{QualityTier, PROJECT_V4_FILENAME};
+use vcue_model::{ProjectHistoryV4, QualityTier, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME};
 
 static E2E_SERIAL: Mutex<()> = Mutex::new(());
 
@@ -413,4 +413,120 @@ fn folder_navigable_file_and_project_browser() {
     assert_eq!(s.project.chapter.title, "Existing Project");
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persistent_plan_folder_memory_and_source_plan_path_survive_reload() {
+    let _g = serial_guard();
+    let root = temp_dir("plan_memory_ws");
+    let cfg = temp_dir("plan_memory_cfg");
+    let real_plans = temp_dir("plan_memory_real");
+    let nested_real = real_plans.join("season1").join("chapter9");
+    fs::create_dir_all(&nested_real).expect("create nested real plan dir");
+    fs::write(nested_real.join("gen_ch09_v3_1.md"), GEN09_V31_PLAN).expect("write nested md");
+
+    // Simulate a FUSE/symlink cloud mount path and verify it is preserved verbatim.
+    #[cfg(unix)]
+    let mount_link = root.join("cloud_mount");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_plans, &mount_link).expect("create symlink mount");
+    #[cfg(unix)]
+    let plan_dir = mount_link.join("season1").join("chapter9");
+    #[cfg(not(unix))]
+    let plan_dir = nested_real.clone();
+
+    let expected_plan_path = plan_dir.join("gen_ch09_v3_1.md");
+    let expected_plan_str = expected_plan_path.to_string_lossy().into_owned();
+    let expected_dir_str = plan_dir.to_string_lossy().into_owned();
+
+    std::env::set_var(CONFIG_DIR_ENV, &cfg);
+
+    let mut s = S::load_workspace(Some(&root));
+    s.use_null_audio_backend();
+    assert!(s.missing_project);
+
+    // Navigate from root -> cloud_mount -> season1 -> chapter9 -> pick gen_ch09_v3_1.md
+    s.apply_action(A::ImportMarkdownPlan);
+    for seg in ["cloud_mount", "season1", "chapter9"] {
+        #[cfg(unix)]
+        {
+            let dir_idx = s
+                .file_picker
+                .as_ref()
+                .expect("picker open")
+                .dirs
+                .iter()
+                .position(|d| d.file_name().and_then(|n| n.to_str()) == Some(seg))
+                .unwrap_or_else(|| panic!("dir segment '{seg}' not found"));
+            s.apply_action(A::BrowsePickerDir(dir_idx));
+        }
+        #[cfg(not(unix))]
+        let _ = seg;
+    }
+    let md_idx = s
+        .file_picker
+        .as_ref()
+        .expect("picker open in nested folder")
+        .entries
+        .iter()
+        .position(|p| p.ends_with("gen_ch09_v3_1.md"))
+        .expect("nested md found");
+    s.apply_action(A::PickBrowserFile(md_idx));
+
+    assert!(s.project_loaded);
+    assert_eq!(s.prefs.last_plan_path.as_deref(), Some(expected_plan_str.as_str()));
+    assert_eq!(s.prefs.last_plan_dir.as_deref(), Some(expected_dir_str.as_str()));
+    assert_eq!(
+        s.prefs.recent_plans.first().map(String::as_str),
+        Some(expected_plan_str.as_str())
+    );
+    assert_eq!(
+        s.history.source_plan_path.as_deref(),
+        Some(expected_plan_str.as_str())
+    );
+
+    // Reopening ImportMarkdownPlan inside the loaded project opens directly in the nested folder!
+    s.apply_action(A::ImportMarkdownPlan);
+    let fp_same = s.file_picker.as_ref().expect("reopened plan picker");
+    assert_eq!(fp_same.current_dir, plan_dir);
+    assert!(fp_same.entries.iter().any(|p| p == &expected_plan_path));
+    s.apply_action(A::CloseFilePicker);
+
+    // Reloading the created project preserves exact source_plan_path in vcue_history.json!
+    let imported_dir = s.workspace_dir.clone();
+    let disk_hist =
+        ProjectHistoryV4::load(imported_dir.join(HISTORY_V4_FILENAME)).expect("load disk history");
+    assert_eq!(
+        disk_hist.source_plan_path.as_deref(),
+        Some(expected_plan_str.as_str())
+    );
+    let mut reloaded = S::load_workspace(Some(&imported_dir));
+    reloaded.use_null_audio_backend();
+    assert_eq!(
+        reloaded.history.source_plan_path.as_deref(),
+        Some(expected_plan_str.as_str())
+    );
+
+    // Launching fresh Start Screen on an unrelated empty folder remembers the nested plan dir
+    // and renders the Start Screen with the remembered plan hint cleanly!
+    let fresh_empty = temp_dir("plan_memory_fresh");
+    let mut s_fresh = S::load_workspace(Some(&fresh_empty));
+    s_fresh.use_null_audio_backend();
+    assert!(s_fresh.missing_project);
+    let welcome_png = fresh_empty.join("welcome_with_last_plan.png");
+    let rep = render_frame_to_png(&mut s_fresh, 1280, 720, &welcome_png)
+        .expect("render welcome with last plan hint");
+    assert!(welcome_png.is_file());
+    assert!(rep.rss_mib <= 100.0);
+
+    s_fresh.apply_action(A::ImportMarkdownPlan);
+    let fp_fresh = s_fresh.file_picker.as_ref().expect("fresh plan picker");
+    assert_eq!(fp_fresh.current_dir, plan_dir);
+    assert!(fp_fresh.entries.iter().any(|p| p == &expected_plan_path));
+
+    std::env::remove_var(CONFIG_DIR_ENV);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&fresh_empty);
+    let _ = fs::remove_dir_all(&real_plans);
+    let _ = fs::remove_dir_all(&cfg);
 }

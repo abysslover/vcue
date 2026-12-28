@@ -290,20 +290,45 @@ fn looks_like_structured_md_plan(raw: &str) -> bool {
     })
 }
 
+fn remembered_dir_if_exists(opt: Option<&str>) -> Option<PathBuf> {
+    let raw = opt?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    p.is_dir().then_some(p)
+}
+
 impl WorkbenchState {
     pub(crate) fn action_open_file_picker(&mut self, kind: FilePickerKind) {
-        let current_dir = self.workspace_dir.clone();
+        let remembered = match kind {
+            FilePickerKind::PlanMarkdown => {
+                remembered_dir_if_exists(self.prefs.last_plan_dir.as_deref())
+            }
+            FilePickerKind::Script if self.missing_project => {
+                remembered_dir_if_exists(self.prefs.last_plan_dir.as_deref())
+            }
+            FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => {
+                remembered_dir_if_exists(self.prefs.last_project_dir.as_deref())
+            }
+            FilePickerKind::VoiceWav
+            | FilePickerKind::VideoMp4
+            | FilePickerKind::CandidateMp4
+            | FilePickerKind::KeyframePng => {
+                remembered_dir_if_exists(self.prefs.last_media_dir.as_deref())
+            }
+            FilePickerKind::Script => None,
+        };
+        let current_dir = remembered.unwrap_or_else(|| self.workspace_dir.clone());
         let dirs = scan_subdirs(&current_dir);
-        let entries = scan_picker_files(&self.workspace_dir, kind);
+        let entries = if current_dir == self.workspace_dir {
+            scan_picker_files(&self.workspace_dir, kind)
+        } else {
+            scan_single_dir_files(&self.workspace_dir, &current_dir, kind)
+        };
         let d_s = dirs.len().to_string();
         let f_s = entries.len().to_string();
-        self.file_picker = Some(FilePickerState {
-            kind,
-            current_dir,
-            dirs,
-            entries,
-            scroll: 0,
-        });
+        self.file_picker = Some(FilePickerState { kind, current_dir, dirs, entries, scroll: 0 });
         self.status_line = self
             .i18n
             .tf("status.picker_opened", &[("dirs", &d_s), ("files", &f_s)]);
@@ -332,25 +357,19 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_browse_picker_dir(&mut self, idx: usize) {
-        let Some(target) = self
-            .file_picker
-            .as_ref()
-            .and_then(|fp| fp.dirs.get(idx).cloned())
-        else {
-            return;
-        };
-        self.navigate_picker_to(target, false);
+        if let Some(target) = self.file_picker.as_ref().and_then(|fp| fp.dirs.get(idx).cloned()) {
+            self.navigate_picker_to(target, false);
+        }
     }
 
     pub(crate) fn action_browse_picker_parent(&mut self) {
-        let Some(parent) = self
+        if let Some(parent) = self
             .file_picker
             .as_ref()
             .and_then(|fp| fp.current_dir.parent().map(Path::to_path_buf))
-        else {
-            return;
-        };
-        self.navigate_picker_to(parent, false);
+        {
+            self.navigate_picker_to(parent, false);
+        }
     }
 
     pub(crate) fn action_browse_picker_home(&mut self) {
@@ -366,21 +385,15 @@ impl WorkbenchState {
 
     pub(crate) fn action_scroll_picker(&mut self, delta: i32) {
         if let Some(ref mut fp) = self.file_picker {
-            let total = fp.dirs.len() + fp.entries.len();
-            let max_sc = total.saturating_sub(1);
+            let max_sc = (fp.dirs.len() + fp.entries.len()).saturating_sub(1);
             fp.scroll = (fp.scroll as isize + delta as isize).clamp(0, max_sc as isize) as usize;
         }
     }
 
     pub(crate) fn action_confirm_picker_folder(&mut self) {
-        let Some((kind, dir)) = self
-            .file_picker
-            .as_ref()
-            .map(|fp| (fp.kind, fp.current_dir.clone()))
-        else {
+        let Some((kind, dir)) = self.file_picker.take().map(|fp| (fp.kind, fp.current_dir)) else {
             return;
         };
-        self.file_picker = None;
         match kind {
             FilePickerKind::ProjectFolder => self.reload_workspace_dir(&dir),
             FilePickerKind::EpisodeFolder => self.import_episode_folder(&dir),
@@ -407,15 +420,16 @@ impl WorkbenchState {
         };
         let kind = fp.kind;
         let start_dir = fp.current_dir.to_string_lossy().into_owned();
+        let zenity_flag = if start_dir.ends_with('/') {
+            format!("--filename={start_dir}")
+        } else {
+            format!("--filename={start_dir}/")
+        };
         let out = if fp.is_folder_mode() {
             Command::new("zenity")
-                .args(["--file-selection", "--directory", "--title", "VCUE Select Folder"])
+                .args(["--file-selection", "--directory", "--title", "VCUE Select Folder", &zenity_flag])
                 .output()
-                .or_else(|_| {
-                    Command::new("kdialog")
-                        .args(["--getexistingdirectory", &start_dir])
-                        .output()
-                })
+                .or_else(|_| Command::new("kdialog").args(["--getexistingdirectory", &start_dir]).output())
         } else {
             let filter_glob = match kind {
                 FilePickerKind::Script => "*.txt *.md",
@@ -426,19 +440,9 @@ impl WorkbenchState {
                 FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => "*",
             };
             Command::new("zenity")
-                .args([
-                    "--file-selection",
-                    "--title",
-                    "VCUE Select File",
-                    "--file-filter",
-                    filter_glob,
-                ])
+                .args(["--file-selection", "--title", "VCUE Select File", &zenity_flag, "--file-filter", filter_glob])
                 .output()
-                .or_else(|_| {
-                    Command::new("kdialog")
-                        .args(["--getopenfilename", &start_dir, filter_glob])
-                        .output()
-                })
+                .or_else(|_| Command::new("kdialog").args(["--getopenfilename", &start_dir, filter_glob]).output())
         };
         match out {
             Ok(o) if o.status.success() => {
@@ -592,21 +596,18 @@ impl WorkbenchState {
             }
         }
 
+        if is_md {
+            let kept = crate::v4_project_actions::preserve_path_verbatim(src);
+            self.history.source_plan_path = Some(kept.to_string_lossy().into_owned());
+            self.record_recent_plan(&kept);
+        }
         self.note_non_text_mutation();
         self.line_audio_cache = build_line_audio_cache(&self.workspace_dir, &self.project);
         self.dirty = true;
         let _ = self.persist_workspace();
         self.refresh_change_impact();
-        let tts_note = if cleared_tts_count > 0 {
-            " (tts_text cleared)"
-        } else {
-            ""
-        };
-        self.status_line = format!(
-            "Imported {} script line(s): {}{tts_note}",
-            parsed.len(),
-            src.display()
-        );
+        let tts_note = if cleared_tts_count > 0 { " (tts_text cleared)" } else { "" };
+        self.status_line = format!("Imported {} script line(s): {}{tts_note}", parsed.len(), src.display());
     }
 
     fn import_voice_wav_file(&mut self, src: &Path) {
@@ -614,27 +615,15 @@ impl WorkbenchState {
             self.status_line = "No dialogue line selected for voice WAV".to_string();
             return;
         };
-        let (abs, rel) = match copy_into_subdir_if_external(
-            &self.workspace_dir,
-            &mut self.history,
-            src,
-            "audio",
-        ) {
+        let (abs, rel) = match copy_into_subdir_if_external(&self.workspace_dir, &mut self.history, src, "audio") {
             Ok(v) => v,
-            Err(e) => {
-                self.status_line = e;
-                return;
-            }
+            Err(e) => { self.status_line = e; return; }
         };
         let fref = match FileRef::from_file(&abs, rel.clone()) {
             Ok(f) => f,
-            Err(e) => {
-                self.status_line = format!("Failed to hash voice WAV: {e}");
-                return;
-            }
+            Err(e) => { self.status_line = format!("Failed to hash voice WAV: {e}"); return; }
         };
-        self.history
-            .push_undo(format!("Import voice: {}", line.id), self.project.clone());
+        self.history.push_undo(format!("Import voice: {}", line.id), self.project.clone());
         if let Some(l) = self.project.lines.get_mut(self.selected_line) {
             l.audio = Some(fref);
             l.audio_text_sha256 = Some(sha256_bytes(l.text.as_bytes()));
@@ -647,6 +636,7 @@ impl WorkbenchState {
         self.note_non_text_mutation();
         self.prefilter_cache = run_line_prefilter_cache(&self.workspace_dir, &self.project);
         self.refresh_shot_audio_player();
+        self.record_external_media_dir(src);
         self.dirty = true;
         let _ = self.persist_workspace();
         self.refresh_change_impact();
@@ -658,24 +648,13 @@ impl WorkbenchState {
             self.status_line = "No shot selected for video MP4".to_string();
             return;
         };
-        let (abs, rel) = match copy_into_subdir_if_external(
-            &self.workspace_dir,
-            &mut self.history,
-            src,
-            "media/takes",
-        ) {
+        let (abs, rel) = match copy_into_subdir_if_external(&self.workspace_dir, &mut self.history, src, "media/takes") {
             Ok(v) => v,
-            Err(e) => {
-                self.status_line = e;
-                return;
-            }
+            Err(e) => { self.status_line = e; return; }
         };
         let fref = match FileRef::from_file(&abs, rel.clone()) {
             Ok(f) => f,
-            Err(e) => {
-                self.status_line = format!("Failed to hash video MP4: {e}");
-                return;
-            }
+            Err(e) => { self.status_line = format!("Failed to hash video MP4: {e}"); return; }
         };
         let probed_frames = find_ffmpeg_bin()
             .ok()
@@ -691,8 +670,7 @@ impl WorkbenchState {
                 break cand;
             }
         };
-        self.history
-            .push_undo(format!("Import video: {take_id}"), self.project.clone());
+        self.history.push_undo(format!("Import video: {take_id}"), self.project.clone());
         let take = Take {
             id: take_id.clone(),
             shot_id: shot.id.clone(),
@@ -716,6 +694,7 @@ impl WorkbenchState {
         self.note_non_text_mutation();
         self.compare_take_id = Some(take_id);
         self.refresh_tier_summary();
+        self.record_external_media_dir(src);
         self.dirty = true;
         let _ = self.persist_workspace();
         self.refresh_change_impact();
@@ -724,25 +703,14 @@ impl WorkbenchState {
     }
 
     fn import_candidate_mp4_file(&mut self, src: &Path) {
-        let (abs, rel) = match copy_into_subdir_if_external(
-            &self.workspace_dir,
-            &mut self.history,
-            src,
-            "media/candidates",
-        ) {
+        let (abs, rel) = match copy_into_subdir_if_external(&self.workspace_dir, &mut self.history, src, "media/candidates") {
             Ok(v) => v,
-            Err(e) => {
-                self.status_line = e;
-                return;
-            }
+            Err(e) => { self.status_line = e; return; }
         };
         self.persist_history_only();
+        self.record_external_media_dir(src);
         self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-        if let Some(idx) = self
-            .candidate_files
-            .iter()
-            .position(|p| *p == abs || p.ends_with(&rel))
-        {
+        if let Some(idx) = self.candidate_files.iter().position(|p| *p == abs || p.ends_with(&rel)) {
             self.action_import_candidate(idx);
         } else {
             self.status_line = format!("Added candidate file: {rel}");
@@ -751,28 +719,19 @@ impl WorkbenchState {
 
     fn import_keyframe_png_file(&mut self, src: &Path) {
         if is_under_sheets_dir(&self.workspace_dir, src) {
-            self.status_line =
-                "Character sheet images cannot be used as repair keyframes; select a separate PNG"
-                    .to_string();
+            self.status_line = "Character sheet images cannot be used as repair keyframes; select a separate PNG".to_string();
             return;
         }
-        let (abs, rel) = match copy_into_subdir_if_external(
-            &self.workspace_dir,
-            &mut self.history,
-            src,
-            "keyframes",
-        ) {
+        let (abs, rel) = match copy_into_subdir_if_external(&self.workspace_dir, &mut self.history, src, "keyframes") {
             Ok(v) => v,
-            Err(e) => {
-                self.status_line = e;
-                return;
-            }
+            Err(e) => { self.status_line = e; return; }
         };
         if let Err(e) = FileRef::from_file(&abs, rel.clone()) {
             self.status_line = format!("Keyframe validation failed: {e}");
             return;
         }
         self.persist_history_only();
+        self.record_external_media_dir(src);
         self.selected_keyframe_path = Some(abs);
         self.status_line = format!("Selected keyframe: {rel}");
     }

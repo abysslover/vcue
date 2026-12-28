@@ -4,12 +4,39 @@
 use crate::paint::paint_panel;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
+use std::path::Path;
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect},
     pixels::{color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED,
     TEXT_PRIMARY,
 };
+
+fn last_plan_hint(state: &WorkbenchState) -> Option<String> {
+    let raw = state.prefs.last_plan_path.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = Path::new(raw);
+    if !path.is_file() {
+        return None;
+    }
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or(raw);
+    let folder = path
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty());
+    let prefix = if state.i18n.active_code() == "ko" {
+        "최근:"
+    } else {
+        "Last:"
+    };
+    Some(match folder {
+        Some(dir) => format!("{prefix} {dir}/{fname}"),
+        None => format!("{prefix} {fname}"),
+    })
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_welcome_screen(
@@ -112,6 +139,8 @@ pub(crate) fn paint_welcome_screen(
         ),
     ];
 
+    let plan_hint = last_plan_hint(state);
+
     for (idx, (title_key, desc_key, accent, action)) in cards.into_iter().enumerate() {
         let col = (idx % 2) as f32;
         let row = (idx / 2) as f32;
@@ -165,6 +194,11 @@ pub(crate) fn paint_welcome_screen(
             112,
             color_from_argb(TEXT_PRIMARY),
         );
+        let desc_bottom = if idx == 0 && plan_hint.is_some() {
+            cy0 + card_h - 28.0
+        } else {
+            cy0 + card_h - 10.0
+        };
         controls.text_wrapped(
             fs,
             swash,
@@ -174,12 +208,30 @@ pub(crate) fn paint_welcome_screen(
             cx0 + 16.0,
             cy0 + 46.0,
             card_w - 32.0,
-            cy0 + card_h - 10.0,
+            desc_bottom,
             i18n.t(desc_key),
             false,
             88,
             color_from_argb(TEXT_MUTED),
         );
+        if idx == 0 {
+            if let Some(ref hint) = plan_hint {
+                controls.text_styled(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    cx0 + 16.0,
+                    cy0 + card_h - 24.0,
+                    (cx0 + card_w - 14.0) as i32,
+                    hint,
+                    false,
+                    78,
+                    color_from_argb(ACCENT_BLUE),
+                );
+            }
+        }
         controls.target(card, action);
     }
 
