@@ -184,6 +184,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model"],
         ),
         spec(
+            "live-gpu-shot",
+            "Submit strictly ONE explicit user-confirmed live ComfyUI GPU job for a single shot",
+            "vcue live-gpu-shot --root <dir> (--shot <id> [--tier draft|standard|highlight] [--guidance <path>] [--workflow-template <path>] [--max-wait-secs <n>] | --discard-active) --confirm-single-click [--json] [--dry-run]",
+            &["vcue-model", "vcue-job", "vcue-splice"],
+        ),
+        spec(
             "commands",
             "List all registered VCUE commands with usage and component dependencies",
             "vcue commands [--json]",

@@ -404,15 +404,18 @@ fn comfy_payload_builder_is_deterministic_and_gpu_ticket_enforces_safety_guards(
     let p_a = ComfyUiPayloadBuilder::build_payload(profile, &req).expect("payload A");
     let p_b = ComfyUiPayloadBuilder::build_payload(profile, &req).expect("payload B");
     assert_eq!(p_a, p_b);
+    assert_eq!(p_a["1"]["class_type"], "CheckpointLoaderSimple");
     assert_eq!(p_a["1"]["inputs"]["ckpt_name"], profile.model_id);
     assert_eq!(p_a["2"]["inputs"]["text"], req.prompt);
     assert_eq!(p_a["3"]["inputs"]["text"], "저고리, modern clothing");
     assert_eq!(p_a["4"]["inputs"]["width"], 1280);
     assert_eq!(p_a["4"]["inputs"]["height"], 720);
-    assert_eq!(p_a["4"]["inputs"]["overlap_frames"], 22);
+    assert_eq!(p_a["4"]["inputs"]["batch_size"], 96);
     assert_eq!(p_a["6"]["inputs"]["seed"], 777);
     assert_eq!(p_a["6"]["inputs"]["steps"], 36);
-    assert_eq!(p_a["8"]["inputs"]["color_space"], "bt709");
+    assert_eq!(p_a["8"]["class_type"], "CreateVideo");
+    assert_eq!(p_a["8"]["inputs"]["fps"], 24);
+    assert_eq!(p_a["9"]["class_type"], "SaveVideo");
 
     // Ticket in pre-GPU mode (allow_live_gpu == false):
     // 1) Dry-run ticket succeeds and resolves an allowed video GPU (never gpu7, never allow=false)
@@ -750,19 +753,14 @@ fn p1_6_all_loopback_and_local_addresses_on_18191_unconditionally_refused() {
         "http://10.0.0.10:18191",
         "http://192.168.1.5:18191",
     ] {
-        assert!(
-            !is_forbidden_local_comfyui_url(allowed),
-            "expected allowed URL: {allowed}"
-        );
+        assert!(!is_forbidden_local_comfyui_url(allowed), "expected allowed URL: {allowed}");
     }
 
     // End-to-end JobManager::submit_all refusal even with allow_live_gpu=true + unlocked catalog
     let dir = temp_dir("p1_6_loopback_18191");
     let mut unlocked = ModelCatalog::default_pre_gpu();
     unlocked.allow_live_gpu = true;
-    unlocked
-        .save_atomic(dir.join(MODELS_V1_FILENAME))
-        .expect("save unlocked catalog");
+    unlocked.save_atomic(dir.join(MODELS_V1_FILENAME)).expect("save unlocked catalog");
 
     for url in [
         "http://127.0.0.2:18191",
@@ -787,9 +785,7 @@ fn p1_6_all_loopback_and_local_addresses_on_18191_unconditionally_refused() {
         let mgr = JobManager::new(&dir, ep)
             .unwrap_or_else(|e| panic!("JobManager::new failed for {url}: {e}"))
             .with_allow_live_gpu(true);
-        let err = mgr
-            .submit_all(&[sample_req()])
-            .expect_err(&format!("submit_all must refuse {url}"));
+        let err = mgr.submit_all(&[sample_req()]).expect_err(&format!("submit_all must refuse {url}"));
         assert!(
             matches!(err, JobError::ServerRefused(ref msg) if msg.contains("18191")),
             "expected ServerRefused for {url}, got {err:?}"

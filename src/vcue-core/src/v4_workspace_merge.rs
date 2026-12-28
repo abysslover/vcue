@@ -1,68 +1,63 @@
-//! Cross-process workspace mutation lockfile and 3-way disk-aware merge save for `ProjectV4`.
+//! Cross-process OS `flock` + in-process per-workspace mutex lock (`work/.vcue_workspace.lock`)
+//! and 3-way disk-aware merge save for `ProjectV4`.
 //!
-//! Prevents an open GUI or Web Studio window with a stale in-memory `ProjectV4` snapshot from
-//! silently overwriting externally added takes, shot selections/approvals, first frames, line
-//! audio, BGM candidates, or repairs when saving a user edit.
+//! Serializes all `vcue_project.json` + `vcue_history.json` mutations across GUI, Web Studio,
+//! CLI, and live GPU writers without stale-lock wedging on crashes (the kernel releases `flock`
+//! automatically when a process exits or is killed).
 
+use crate::v4_live_gpu_lock::{canonical_ws_key, open_lock_file, OsFileLock};
 use crate::v4_workflow::save_v4_workspace_pair_unlocked;
-use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use vcue_model::{
     sha256_file, ProjectHistoryV4, ProjectV4, Shot, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME,
     SCHEMA_HISTORY_V4,
 };
 
 const WORKSPACE_LOCK_REL: &str = "work/.vcue_workspace.lock";
-const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
-const LOCK_STALE_AGE: Duration = Duration::from_secs(30);
 
-/// Cross-process RAII exclusive lockfile (`work/.vcue_workspace.lock`) acquired around
-/// `vcue_project.json` + `vcue_history.json` pair writes.
+fn workspace_mutex_map() -> &'static Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Unified blocking per-workspace mutation lock (`work/.vcue_workspace.lock`) combining an
+/// in-process per-workspace `Mutex` (serializing concurrent threads in one process) with an
+/// OS `flock(LOCK_EX)` (serializing across processes and auto-releasing immediately on crash).
+///
+/// Callers holding `WorkspaceLockGuard` MUST call `save_v4_workspace_pair_unlocked` inside
+/// the critical section and MUST NOT call `save_v4_workspace_pair` or
+/// `save_v4_workspace_pair_merging_disk` (which acquire this same lock).
 pub(crate) struct WorkspaceLockGuard {
-    path: PathBuf,
+    _in_proc_guard: MutexGuard<'static, ()>,
+    _os_lock: OsFileLock,
 }
 
 impl WorkspaceLockGuard {
     pub(crate) fn acquire(root: &Path) -> Result<Self, String> {
+        let key = canonical_ws_key(root);
+        let mtx: Arc<Mutex<()>> = {
+            let mut map = workspace_mutex_map()
+                .lock()
+                .map_err(|_| "workspace lock map poisoned".to_string())?;
+            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        // Safety: Arc is kept alive permanently in the global OnceLock BTreeMap.
+        let leaked_ref: &'static Mutex<()> = unsafe { &*(Arc::as_ptr(&mtx)) };
+        let in_proc_guard = leaked_ref
+            .lock()
+            .map_err(|_| "workspace lock mutex poisoned".to_string())?;
         let lock_path = root.join(WORKSPACE_LOCK_REL);
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("create lock dir {}: {e}", parent.display()))?;
-        }
-        let deadline = Instant::now() + LOCK_WAIT_TIMEOUT;
-        let mut backoff = Duration::from_millis(5);
-        loop {
-            match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
-                Ok(mut f) => {
-                    let ts_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-                    let _ = writeln!(f, "pid={} ts_ms={ts_ms}", std::process::id());
-                    return Ok(Self { path: lock_path });
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    if is_lock_stale(&lock_path) { let _ = fs::remove_file(&lock_path); continue; }
-                    if Instant::now() >= deadline {
-                        return Err(format!("timed out waiting for workspace lock {}", lock_path.display()));
-                    }
-                    thread::sleep(backoff);
-                    backoff = (backoff * 2).min(Duration::from_millis(50));
-                }
-                Err(e) => return Err(format!("acquire workspace lock {}: {e}", lock_path.display())),
-            }
-        }
+        let file = open_lock_file(&lock_path)?;
+        let os_lock = OsFileLock::acquire_blocking(file)
+            .map_err(|e| format!("acquire workspace lock {}: {e}", lock_path.display()))?;
+        Ok(Self {
+            _in_proc_guard: in_proc_guard,
+            _os_lock: os_lock,
+        })
     }
-}
-
-impl Drop for WorkspaceLockGuard {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
-}
-
-fn is_lock_stale(path: &Path) -> bool {
-    let Ok(modified) = fs::metadata(path).and_then(|m| m.modified()) else { return false; };
-    SystemTime::now().duration_since(modified).map(|age| age > LOCK_STALE_AGE).unwrap_or(false)
 }
 
 /// Compute the SHA-256 hex digest of `vcue_project.json` in `root`, or `None` if absent/unreadable.
