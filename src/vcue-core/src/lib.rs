@@ -12,6 +12,7 @@ mod v4_blocking_starter;
 mod v4_cli;
 mod v4_cli_pipeline;
 mod v4_crud;
+mod v4_draft_slate;
 pub mod v4_export;
 pub mod v4_import;
 mod v4_import_blocking;

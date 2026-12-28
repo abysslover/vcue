@@ -9,6 +9,10 @@ use crate::v4_bgm_ops::{
     build_selected_bgm_mix_span, compute_god_bgm_mute_windows_with_root,
     resolve_bgm_regions_to_mix_spans, validate_selected_bgm_candidate_for_export,
 };
+use crate::v4_draft_slate::{
+    build_unique_temp_mp4_path, ensure_draft_slate_png, push_ffmpeg_entry_input_and_filter,
+    ExportVideoEntry,
+};
 use crate::v4_subtitles::{build_chapter_srt_string, write_srt_atomic};
 use crate::v4_workflow::{resolve_workspace_path, validate_chapter_line_timings};
 use serde::{Deserialize, Serialize};
@@ -18,7 +22,6 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_audio::{build_chapter_audio_mix_wav, VoiceMixSpan};
 use vcue_job::MODELS_V1_FILENAME;
 use vcue_model::{
@@ -100,32 +103,6 @@ fn verify_file_sha256(abs: &Path, expected_sha: &str, label: &str, rel_path: &st
         ));
     }
     Ok(())
-}
-
-fn build_unique_temp_mp4_path(out_mp4: &Path) -> PathBuf {
-    let stem = out_mp4
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("export");
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut seq = 0u32;
-    loop {
-        let name = if seq == 0 {
-            format!(".{stem}.vcue_tmp.{pid}.{nanos}.mp4")
-        } else {
-            format!(".{stem}.vcue_tmp.{pid}.{nanos}.{seq}.mp4")
-        };
-        let candidate = out_mp4.with_file_name(name);
-        if !candidate.exists() {
-            return candidate;
-        }
-        seq = seq.saturating_add(1);
-    }
 }
 
 fn clean_lexical_path(path: &Path) -> PathBuf {
@@ -302,8 +279,8 @@ pub fn export_v4_chapter_with_options(
     let unassigned_lines = project.unassigned_line_ids();
     let mut unapproved_shots = Vec::new();
     let mut shot_take_ids = Vec::with_capacity(spans.len());
-    // (shot_id, take_id, video_abs, in_frame, take_frame_count, planned_frames)
-    let mut validated_shots: Vec<(String, String, PathBuf, u32, u32, u32)> =
+    // (shot_id, take_id, Option<(video_abs, in_frame, take_frame_count)>, planned_frames)
+    let mut validated_shots: Vec<(String, String, Option<(PathBuf, u32, u32)>, u32)> =
         Vec::with_capacity(spans.len());
     // (shot_idx, audio_abs, offset_frames)
     let mut pending_voices: Vec<(usize, PathBuf, u32)> = Vec::new();
@@ -315,49 +292,59 @@ pub fn export_v4_chapter_with_options(
         let shot = project
             .shot(&span.shot_id)
             .ok_or_else(|| format!("missing shot '{}'", span.shot_id))?;
-        let selected_id = shot
-            .selected_take_id
-            .as_deref()
-            .ok_or_else(|| format!("shot '{}' has no selected_take_id", shot.id))?;
-        if !shot.is_selected_approved() {
-            unapproved_shots.push(shot.id.clone());
-        }
-        let take = project.take(selected_id).ok_or_else(|| {
-            format!(
-                "shot '{}' selected take '{}' not found",
-                shot.id, selected_id
-            )
-        })?;
-        let video_abs = resolve_workspace_path(root, &take.video.path);
-        if !video_abs.is_file() {
-            return Err(format!(
-                "selected take '{}' video missing: {}",
-                take.id,
-                video_abs.display()
-            ));
-        }
-        verify_file_sha256(&video_abs, &take.video.sha256, "영상", &take.video.path)?;
-
-        if project.is_take_mock_or_derived(&take.id) {
-            has_mock_takes = true;
-            has_mock_assets = true;
-            if mode == ExportMode::FinalMaster {
+        if let Some(selected_id) = shot.selected_take_id.as_deref() {
+            if !shot.is_selected_approved() {
+                unapproved_shots.push(shot.id.clone());
+            }
+            let take = project.take(selected_id).ok_or_else(|| {
+                format!(
+                    "shot '{}' selected take '{}' not found",
+                    shot.id, selected_id
+                )
+            })?;
+            let video_abs = resolve_workspace_path(root, &take.video.path);
+            if !video_abs.is_file() {
                 return Err(format!(
-                    "최종본 내보내기 차단: 목업(합성) 산출물(영상/음성/BGM 또는 파생 테이크)이 포함되어 있습니다 (초안 시사용 내보내기를 사용하세요): shot='{}', take='{}'",
-                    shot.id, take.id
+                    "selected take '{}' video missing: {}",
+                    take.id,
+                    video_abs.display()
                 ));
             }
-        }
+            verify_file_sha256(&video_abs, &take.video.sha256, "영상", &take.video.path)?;
 
-        shot_take_ids.push((shot.id.clone(), take.id.clone()));
-        validated_shots.push((
-            shot.id.clone(),
-            take.id.clone(),
-            video_abs,
-            take.in_frame,
-            take.frame_count,
-            span.duration_frames,
-        ));
+            if project.is_take_mock_or_derived(&take.id) {
+                has_mock_takes = true;
+                has_mock_assets = true;
+                if mode == ExportMode::FinalMaster {
+                    return Err(format!(
+                        "최종본 내보내기 차단: 목업(합성) 산출물(영상/음성/BGM 또는 파생 테이크)이 포함되어 있습니다 (초안 시사용 내보내기를 사용하세요): shot='{}', take='{}'",
+                        shot.id, take.id
+                    ));
+                }
+            }
+
+            shot_take_ids.push((shot.id.clone(), take.id.clone()));
+            validated_shots.push((
+                shot.id.clone(),
+                take.id.clone(),
+                Some((video_abs, take.in_frame, take.frame_count)),
+                span.duration_frames,
+            ));
+        } else {
+            if mode == ExportMode::FinalMaster {
+                return Err(format!("shot '{}' has no selected_take_id", shot.id));
+            }
+            unapproved_shots.push(shot.id.clone());
+            has_mock_takes = true;
+            has_mock_assets = true;
+            shot_take_ids.push((shot.id.clone(), "draft_slate".to_string()));
+            validated_shots.push((
+                shot.id.clone(),
+                "draft_slate".to_string(),
+                None,
+                span.duration_frames,
+            ));
+        }
 
         for line_ref in &shot.lines {
             let line = project.line(&line_ref.line_id).ok_or_else(|| {
@@ -481,18 +468,31 @@ pub fn export_v4_chapter_with_options(
     check_cancelled(cancel).map_err(|e| format!("chapter export cancelled: {e}"))?;
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
 
-    // Probe each selected take so export uses the actual playable span of the selected take
-    // (capped at planned shot.duration_frames) without mutating planned shot durations.
-    // (video_abs, in_frame, src_trim_frames, out_shot_frames, same_fps)
-    let mut shot_video_entries: Vec<(PathBuf, u32, u32, u32, bool)> =
-        Vec::with_capacity(validated_shots.len());
+    // Probe each selected take (or render a neutral-grey shot-ID slate PNG in DraftPreview when
+    // no take exists yet) without mutating planned shot durations.
+    let mut shot_video_entries: Vec<ExportVideoEntry> = Vec::with_capacity(validated_shots.len());
     // (shot_id, export_start_frame, out_shot_frames)
     let mut export_spans: Vec<(String, u32, u32)> = Vec::with_capacity(validated_shots.len());
     let mut duration_warnings = Vec::new();
     let mut export_cursor = 0u32;
 
-    for (shot_id, take_id, video_abs, in_frame, take_frame_count, planned_frames) in validated_shots
-    {
+    for (shot_id, take_id, maybe_video, planned_frames) in validated_shots {
+        let Some((video_abs, in_frame, take_frame_count)) = maybe_video else {
+            let png_abs = ensure_draft_slate_png(
+                root,
+                &shot_id,
+                planned_frames,
+                project.chapter.width,
+                project.chapter.height,
+            )?;
+            export_spans.push((shot_id, export_cursor, planned_frames));
+            shot_video_entries.push(ExportVideoEntry::DraftSlatePng {
+                png_abs,
+                out_shot_frames: planned_frames,
+            });
+            export_cursor = export_cursor.saturating_add(planned_frames);
+            continue;
+        };
         let probed_src = probe_video_info_cancellable(&ffmpeg, &video_abs, cancel)
             .map_err(|e| format!("probe selected take '{take_id}' ({}): {e}", video_abs.display()))?;
         let file_remaining = probed_src.frame_count.saturating_sub(in_frame);
@@ -531,7 +531,13 @@ pub fn export_v4_chapter_with_options(
             ));
         }
         export_spans.push((shot_id, export_cursor, out_shot_frames));
-        shot_video_entries.push((video_abs, in_frame, src_trim_frames, out_shot_frames, same_fps));
+        shot_video_entries.push(ExportVideoEntry::RealTake {
+            video_abs,
+            in_frame,
+            src_trim_frames,
+            out_shot_frames,
+            same_fps,
+        });
         export_cursor = export_cursor.saturating_add(out_shot_frames);
     }
 
@@ -614,41 +620,26 @@ pub fn export_v4_chapter_with_options(
         "-threads".to_string(),
         "2".to_string(),
     ];
-    for (video_path, _, _, _, _) in &shot_video_entries {
-        args.push("-i".to_string());
-        args.push(video_path.to_string_lossy().into_owned());
+    let mut filter_parts = Vec::with_capacity(shot_video_entries.len() + 1);
+    let mut concat_inputs = String::new();
+    let single_shot = shot_video_entries.len() == 1;
+    for (idx, entry) in shot_video_entries.iter().enumerate() {
+        push_ffmpeg_entry_input_and_filter(
+            idx,
+            entry,
+            single_shot,
+            fps,
+            w,
+            h,
+            &mut args,
+            &mut filter_parts,
+            &mut concat_inputs,
+        );
     }
     let audio_input_idx = shot_video_entries.len();
     args.push("-i".to_string());
     args.push(master_wav.to_string_lossy().into_owned());
-
-    let mut filter_parts = Vec::with_capacity(shot_video_entries.len() + 1);
-    let mut concat_inputs = String::new();
-    for (idx, (_, in_frame, src_trim_frames, out_shot_frames, same_fps)) in
-        shot_video_entries.iter().enumerate()
-    {
-        let label = if shot_video_entries.len() == 1 {
-            "vout".to_string()
-        } else {
-            format!("v{idx}")
-        };
-        let end_frame = in_frame.saturating_add(*src_trim_frames);
-        let post_fps_trim = if *same_fps {
-            String::new()
-        } else {
-            format!("trim=start_frame=0:end_frame={out_shot_frames},setpts=PTS-STARTPTS,")
-        };
-        filter_parts.push(format!(
-            "[{idx}:v]trim=start_frame={in_frame}:end_frame={end_frame},setpts=PTS-STARTPTS,\
-             fps={fps},{post_fps_trim}scale={w}:{h}:force_original_aspect_ratio=decrease,\
-             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,\
-             setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[{label}]"
-        ));
-        if shot_video_entries.len() > 1 {
-            concat_inputs.push_str(&format!("[v{idx}]"));
-        }
-    }
-    if shot_video_entries.len() > 1 {
+    if !single_shot {
         filter_parts.push(format!(
             "{concat_inputs}concat=n={}:v=1:a=0[vout]",
             shot_video_entries.len()
