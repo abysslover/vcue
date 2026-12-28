@@ -737,7 +737,9 @@ fn web_ui_assets_and_plan_prefs_persist_across_server_restart() {
     let html = String::from_utf8(send_http(p1, "GET", "/", &[], &[]).body).unwrap();
     let css = String::from_utf8(send_http(p1, "GET", "/app.css", &[], &[]).body).unwrap();
     let js = String::from_utf8(send_http(p1, "GET", "/app.js", &[], &[]).body).unwrap();
-    assert!(html.contains("studio-header") && html.contains("/app.js"));
+    let fav = send_http(p1, "GET", "/favicon.ico", &[], &[]);
+    assert_eq!(fav.status, 204);
+    assert!(html.contains("studio-header") && html.contains("/app.js") && html.contains("rel=\"icon\""));
     assert!(css.contains(".theme-light") && css.contains(".video-shot-strip"));
     assert!(js.contains("renderPlanTab") && js.contains("renderVideoTab") && js.contains("/api/repair/seam-check"));
 

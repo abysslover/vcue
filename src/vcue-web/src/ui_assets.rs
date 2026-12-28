@@ -13,6 +13,7 @@ const INDEX_HTML_BODY: &str = r#####"<!DOCTYPE html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>VCUE Local Web Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233b82f6'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='18' font-weight='800' text-anchor='middle' fill='white'%3EV%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body class="theme-dark">

@@ -185,6 +185,7 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
             "/" | "/index.html" => return HttpResponse::ok_html(ui_assets::render_index_html()),
             "/app.css" => return HttpResponse::ok_css(ui_assets::render_app_css()),
             "/app.js" => return HttpResponse::ok_js(ui_assets::render_app_js()),
+            "/favicon.ico" => return HttpResponse::no_content(),
             _ => {}
         }
     }

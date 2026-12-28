@@ -78,83 +78,37 @@ body {
   overflow: hidden;
 }
 .studio-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-  flex-wrap: wrap;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 7px 12px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  flex-shrink: 0; flex-wrap: wrap;
 }
-.header-left, .header-tabs, .header-right {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
+.header-left, .header-tabs, .header-right { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .brand-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 7px;
+  display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 7px;
   background: linear-gradient(135deg, var(--accent), var(--purple));
-  color: #fff;
-  font-weight: 800;
-  font-size: 12.5px;
-  letter-spacing: 0.06em;
-  cursor: pointer;
+  color: #fff; font-weight: 800; font-size: 12px; letter-spacing: 0.06em; cursor: pointer;
 }
 .project-title-pill {
-  font-weight: 600;
-  font-size: 13.5px;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600; font-size: 13px; max-width: 165px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .source-md-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 99px;
-  padding: 2px 4px 2px 10px;
-  max-width: 260px;
+  display: inline-flex; align-items: center; gap: 4px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 99px;
+  padding: 2px 3px 2px 8px; max-width: 195px;
 }
 .source-md-name {
-  font-size: 12px;
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
+  font-size: 11.5px; color: var(--text-2); font-family: var(--font-mono);
+  max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
 }
 .source-md-name:hover { color: var(--accent); }
-.header-tabs {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 3px;
-  gap: 3px;
-}
+.header-tabs { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 2px; }
 .tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  padding: 5px 11px;
-  border-radius: 7px;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent;
+  color: var(--text-2); padding: 5px 9px; border-radius: 7px;
+  font-size: 12px; font-weight: 600; cursor: pointer;
+  transition: background 140ms ease, color 140ms ease; white-space: nowrap;
 }
 .tab-btn:hover { background: var(--surface-3); color: var(--text); }
 .tab-btn.active {
@@ -477,17 +431,13 @@ label.field-label {
 }
 .cast-chips { display: flex; flex-wrap: wrap; gap: 7px; }
 .cast-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 99px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
+  display: inline-flex; align-items: baseline; gap: 6px; padding: 6px 10px;
+  border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 600;
+  text-align: left; max-width: 100%; cursor: pointer;
 }
+.cast-chip > span:first-child { white-space: nowrap; flex-shrink: 0; font-weight: 600; }
+.cast-chip > .section-sub { font-weight: 400; line-height: 1.35; }
 .cast-chip:hover { border-color: var(--accent); color: var(--accent); }
 
 /* Tab 2: Characters */
@@ -542,7 +492,7 @@ label.field-label {
 }
 .dialogue-top {
   display: grid;
-  grid-template-columns: auto minmax(120px, 180px) minmax(170px, 240px) auto auto;
+  grid-template-columns: max-content minmax(120px, 180px) minmax(170px, 240px) max-content 1fr;
   gap: 8px;
   align-items: center;
 }
