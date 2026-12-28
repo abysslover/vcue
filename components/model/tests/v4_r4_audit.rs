@@ -89,6 +89,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 selected_take_id: Some("t1".to_string()),
                 approved_take_id: Some("t1".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -100,6 +101,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
                 selected_take_id: Some("t2".to_string()),
                 approved_take_id: Some("t2".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
         ],
         takes: vec![
@@ -130,6 +132,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
         ],
         repairs: vec![],
         sheets: vec![],
+        sets: vec![],
     }
 }
 
@@ -329,6 +332,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_take_id: Some("s3_mock_take_1".to_string()),
             approved_take_id: None,
             quality_tier: QualityTier::Standard,
+            blocking: None,
         },
         Shot {
             id: "s4".to_string(),
@@ -340,6 +344,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_take_id: Some("t4_rep_c1".to_string()),
             approved_take_id: None,
             quality_tier: QualityTier::Highlight,
+            blocking: None,
         },
         Shot {
             id: "s5".to_string(),
@@ -351,6 +356,7 @@ fn p0_7_p1_4_p1_5_mock_detection_selected_only_and_seam_failed_tier_audit() {
             selected_take_id: None,
             approved_take_id: None,
             quality_tier: QualityTier::Highlight,
+            blocking: None,
         },
     ]);
 

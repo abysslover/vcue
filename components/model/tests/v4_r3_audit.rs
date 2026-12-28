@@ -95,6 +95,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 selected_take_id: Some("t1".to_string()),
                 approved_take_id: Some("t1".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -109,6 +110,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 selected_take_id: Some("t2".to_string()),
                 approved_take_id: Some("t2".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -120,6 +122,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
                 selected_take_id: Some("t3".to_string()),
                 approved_take_id: Some("t3".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
         ],
         takes: vec![
@@ -193,6 +196,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
             forbid: vec![],
             locked: true,
         }],
+        sets: vec![],
     }
 }
 
@@ -222,6 +226,7 @@ fn p0_1_repair_immutability_and_shot_selected_approved_helpers() {
         selected_take_id: None,
         approved_take_id: None,
         quality_tier: QualityTier::Standard,
+        blocking: None,
     };
     assert!(!shot.is_selected_approved());
 

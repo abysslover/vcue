@@ -2,6 +2,7 @@
 //! and locked sheet versioning.
 
 pub use crate::io::{sha256_bytes, sha256_file};
+pub use crate::v4_blocking::{ShotBlocking, SpatialSet};
 pub use crate::v4_impact::{ChangeImpactReport, StaleStatus};
 pub use crate::v4_tiers::QualityTier;
 
@@ -127,7 +128,7 @@ pub struct ShotLineRef {
     pub offset_frames: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shot {
     pub id: String,
@@ -144,6 +145,8 @@ pub struct Shot {
     pub approved_take_id: Option<String>,
     #[serde(default)]
     pub quality_tier: QualityTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking: Option<ShotBlocking>,
 }
 
 impl Shot {
@@ -300,6 +303,8 @@ pub struct ProjectV4 {
     pub repairs: Vec<Repair>,
     #[serde(default)]
     pub sheets: Vec<Sheet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<SpatialSet>,
 }
 
 /// Dynamically computed shot span on the chapter timeline. Never persisted in JSON.
@@ -354,6 +359,14 @@ impl ProjectV4 {
 
     pub fn sheet_mut(&mut self, id: &str) -> Option<&mut Sheet> {
         self.sheets.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn set(&self, id: &str) -> Option<&SpatialSet> {
+        self.sets.iter().find(|s| s.id == id)
+    }
+
+    pub fn set_mut(&mut self, id: &str) -> Option<&mut SpatialSet> {
+        self.sets.iter_mut().find(|s| s.id == id)
     }
 
     /// Walks `parent_take_id` (and linked repair base take) recursively with a cycle guard,

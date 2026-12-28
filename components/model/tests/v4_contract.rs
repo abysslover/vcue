@@ -93,6 +93,7 @@ fn sample_project() -> ProjectV4 {
                 selected_take_id: Some("t1".to_string()),
                 approved_take_id: Some("t1".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "s2".to_string(),
@@ -107,6 +108,7 @@ fn sample_project() -> ProjectV4 {
                 selected_take_id: Some("t2".to_string()),
                 approved_take_id: Some("t2".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
             Shot {
                 id: "s3".to_string(),
@@ -118,6 +120,7 @@ fn sample_project() -> ProjectV4 {
                 selected_take_id: Some("t3".to_string()),
                 approved_take_id: Some("t3".to_string()),
                 quality_tier: QualityTier::Standard,
+                blocking: None,
             },
         ],
         takes: vec![
@@ -195,6 +198,7 @@ fn sample_project() -> ProjectV4 {
             forbid: vec!["저고리".to_string()],
             locked: true,
         }],
+        sets: vec![],
     }
 }
 
@@ -634,6 +638,7 @@ fn classify_audit_and_shots_needing_tier_pass_contract() {
         selected_take_id: None,
         approved_take_id: None,
         quality_tier: QualityTier::Draft,
+        blocking: None,
     });
 
     // s1: target Highlight, only has Draft take (BelowTarget)
