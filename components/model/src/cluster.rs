@@ -28,6 +28,8 @@ pub struct LocalGpuPolicy {
     pub reserved_gpus: Vec<String>,
     #[serde(default)]
     pub approved_endpoint: Option<String>,
+    #[serde(default)]
+    pub max_batch_jobs: Option<u32>,
 }
 
 /// Alias for [`LocalGpuPolicy`] matching external policy documentation.
@@ -269,6 +271,31 @@ pub fn load_optional_approved_live_endpoint_from_policy() -> Result<Option<Strin
         return Ok(None);
     };
     parse_approved_live_endpoint_url(raw).map(Some)
+}
+
+/// Fail-closed loader for `max_batch_jobs` in `gpu_policy.json` (`$VCUE_GPU_POLICY_PATH` /
+/// `~/.config/vcue/gpu_policy.json`). Required before any multi-job batch queue submission.
+/// Refuses missing/unreadable/corrupt policy files, missing `max_batch_jobs`, or `0`.
+pub fn load_max_batch_jobs_from_policy() -> Result<usize, String> {
+    let hint_path = default_gpu_policy_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "~/.config/vcue/gpu_policy.json".to_string());
+    let Some(policy) = read_local_gpu_policy_file()? else {
+        return Err(format!(
+            "fail-closed: local GPU policy file missing at '{hint_path}'; configure \"max_batch_jobs\" before running batch queue"
+        ));
+    };
+    let Some(limit) = policy.max_batch_jobs else {
+        return Err(format!(
+            "fail-closed: local GPU policy '{hint_path}' is missing required positive 'max_batch_jobs'"
+        ));
+    };
+    if limit == 0 {
+        return Err(format!(
+            "fail-closed: local GPU policy '{hint_path}' has invalid 'max_batch_jobs': 0 (must be >= 1)"
+        ));
+    }
+    Ok(limit as usize)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

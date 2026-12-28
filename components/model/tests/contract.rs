@@ -503,3 +503,42 @@ fn cluster_validate_gpu_allowed_enforces_node_and_slot_allow_flags() {
     assert!(cfg.validate_gpu_allowed("reserved-llm", 7).is_err());
     assert!(cfg.validate_gpu_allowed("gpu2", 0).is_ok());
 }
+
+#[test]
+fn policy_max_batch_jobs_fails_closed_when_missing_or_zero() {
+    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
+                None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+            }
+        }
+    }
+    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH));
+    let dir = temp_dir("max_batch_policy");
+
+    // Missing file -> fail-closed
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, dir.join("missing.json"));
+    assert!(vcue_model::load_max_batch_jobs_from_policy().is_err());
+
+    // Missing field -> fail-closed
+    let p_no = dir.join("no_field.json");
+    std::fs::write(&p_no, r#"{"reserved_gpus":["reserved-node:gpu7"]}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &p_no);
+    assert!(vcue_model::load_max_batch_jobs_from_policy().is_err());
+
+    // Zero -> fail-closed
+    let p_zero = dir.join("zero.json");
+    std::fs::write(&p_zero, r#"{"reserved_gpus":["reserved-node:gpu7"],"max_batch_jobs":0}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &p_zero);
+    assert!(vcue_model::load_max_batch_jobs_from_policy().is_err());
+
+    // Positive -> Ok
+    let p_ok = dir.join("ok.json");
+    std::fs::write(&p_ok, r#"{"reserved_gpus":["reserved-node:gpu7"],"max_batch_jobs":30}"#).unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &p_ok);
+    assert_eq!(vcue_model::load_max_batch_jobs_from_policy().unwrap(), 30);
+    let _ = std::fs::remove_dir_all(&dir);
+}

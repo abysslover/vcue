@@ -10,6 +10,7 @@ use crate::v4_cli::{
     cmd_bgm_label, cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_import_voice,
     cmd_init_sample, cmd_v4_export, cmd_v4_status,
 };
+use crate::v4_cli_batch_queue::cmd_render_batch_queue;
 use crate::v4_cli_live_gpu::cmd_live_gpu_shot;
 use crate::v4_cli_still::cmd_live_gpu_still;
 use crate::v4_cli_pipeline::{
@@ -137,6 +138,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "remarks" => cmd_remarks(&root, args, opts),
         "live-gpu-shot" => cmd_live_gpu_shot(&root, args, opts),
         "live-gpu-still" => cmd_live_gpu_still(&root, args, opts),
+        "render-batch-queue" => cmd_render_batch_queue(&root, args, opts),
         _ => CommandOutcome::err(cmd_id, 2, opts.dry_run, "unhandled command"),
     }
 }

@@ -17,6 +17,10 @@ Every change must preserve these security, data-integrity, and engineering invar
   - `JobManager` unconditionally refuses every local/loopback host on port `18191` (`127.0.0.0/8`, `0.0.0.0`, `0`, `localhost`, `*.localhost`, `[::1]`, `[::]`, `[::ffff:127.*]`, `[::ffff:0.0.0.0]`), even when `allow_live_gpu = true`.
 - **Live GPU Double-Lock**:
   - ComfyUI HTTP submission requires BOTH `vcue_models.json` (`allow_live_gpu: true`) AND runtime opt-in (`with_allow_live_gpu(true)`). Pre-GPU defaults keep `allow_live_gpu: false`.
+- **Single-Job Interactive Buttons vs Policy-Capped Batch Queue (`render-batch-queue`)**:
+  - Interactive live GPU entrypoints (`live-gpu-shot`, `live-gpu-still`, GUI, and Web Studio buttons) remain strictly **1 job per explicit click**.
+  - Multi-job sequential GPU submission is permitted ONLY through the dedicated `render-batch-queue` command, which fails closed unless `gpu_policy.json` specifies a positive `max_batch_jobs` ceiling and `jobs.len() <= max_batch_jobs` (otherwise 0 jobs are submitted).
+  - `render-batch-queue` re-validates `allow_live_gpu`, reserved GPU policy, `vcue_cluster.json` (`allow: false`), and the unconditional `:18191` loopback lock on every job, stops a GPU queue after 4 consecutive errors, caps retries at 3 tries per job, acquires `$TMPDIR/g9/<machine>.lock` via `flock` per ~80s portion, supports full `--dry-run` inspection, and NEVER auto-approves generated takes or keyframes.
 - **`gen_08` & Path-Traversal Prohibition**:
   - `validate_episode_id` refuses `gen_08` / `gen08` (case-insensitive) and `..`, `/`, `\` across `import-director`, `import-v4`, direct APIs, and `--dry-run`.
 

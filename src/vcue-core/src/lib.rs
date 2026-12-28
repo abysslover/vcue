@@ -5,6 +5,8 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+mod render_batch_prepare;
+pub mod render_batch_queue;
 pub mod still_image_correction;
 pub mod v4_bgm_duck;
 pub mod v4_bgm_ops;
@@ -13,6 +15,7 @@ mod v4_blocking_blender;
 pub mod v4_blocking_ops;
 mod v4_blocking_starter;
 mod v4_cli;
+mod v4_cli_batch_queue;
 mod v4_cli_live_gpu;
 mod v4_cli_pipeline;
 mod v4_cli_still;
@@ -54,6 +57,11 @@ mod v4_workspace_merge_ops;
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use render_batch_queue::{
+    dry_run_render_batch_queue, load_render_batch_job_files, run_render_batch_queue,
+    BatchDryRunItem, BatchDryRunReport, BatchQueueRunReport, RenderBatchQueueConfig,
+    MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
+};
 pub use still_image_correction::{
     build_still_correction_jobs, dry_run_single_live_still_job, format_correction_prompt,
     parse_ed_shorthand_spec, submit_single_live_still_job, CorrectionPromptStyle,

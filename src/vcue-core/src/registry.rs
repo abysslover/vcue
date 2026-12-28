@@ -196,6 +196,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-job"],
         ),
         spec(
+            "render-batch-queue",
+            "Run a policy-capped sequential GPU batch queue (q.py/go.py) with skip-existing, flock portions, and crash resume",
+            "vcue render-batch-queue --root <dir> --jobs <jobs.json>... [--node gpu1] [--gpu 0] [--endpoint <url>] [--budget-secs 80] [--max-wait-secs <n>] [--json] [--dry-run]",
+            &["vcue-model", "vcue-job", "vcue-splice"],
+        ),
+        spec(
             "commands",
             "List all registered VCUE commands with usage and component dependencies",
             "vcue commands [--json]",

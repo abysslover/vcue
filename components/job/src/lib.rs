@@ -7,6 +7,7 @@ pub mod comfyui_guards;
 mod comfyui_http;
 pub mod crypto;
 pub mod film_graph_builder;
+pub mod gpu_batch_scheduler;
 pub mod http;
 pub mod media;
 pub mod model_dispatch;
@@ -36,6 +37,10 @@ pub use film_graph_builder::{
     DEFAULT_FILM_FILENAME_PREFIX, FL2VA_LORA_4STEP, FL2VA_LORA_8STEP, FL2VA_UNET, H3_AUDIO_VAE,
     H3_CLIP_NAME, H3_VIDEO_VAE, MAX_FILM_REF_IMAGES, REF2VA_LORA_4STEP, REF2VA_LORA_8STEP,
     REF2VA_UNET,
+};
+pub use gpu_batch_scheduler::{
+    gpu_machine_lock_path, partition_jobs_into_portions, GpuMachineLock, RenderBatchJob,
+    DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
 pub use model_dispatch::{
     plan_production_phase, prepare_gpu_job_ticket, BatchProductionPlan, ComfyUiPayloadBuilder,
