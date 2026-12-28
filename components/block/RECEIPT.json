@@ -1,19 +1,19 @@
 {
   "component": "vcue-block",
-  "content_hash": "09b0fea1566e5a55d51db8409e3b4c4d0c6f7e01cc3e1f1ed2ac7c8089e45cee",
+  "content_hash": "b5f64426887e9945fe5526e532deace1aec260f61e55c2de0c2847080c4eca97",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
     "peak_mib": 3.6,
-    "wall_s": 0.14
+    "wall_s": 0.35
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "fe9e26e0f867aa31f42d41e26b6365b6e36578a2042fda3f9c51c2ee77b557fd"
+        "surface_hash": "5fd1a0e6bb496b8095f4b7aff7ee4b69095221399aa2a3b83fb94b20583a5900"
       }
     ],
     "files": [
@@ -26,6 +26,10 @@
         "02663a4e00b3b2388d11ef0f03b839fa6dc101b1decea179f8de547676e501cc"
       ],
       [
+        "src/blender_cli.rs",
+        "a9f1c34a1252d313afb9c004441d5a52e35ca34e176d01e67115e8e8131754d1"
+      ],
+      [
         "src/blender_mcp.rs",
         "7282f35ad046e4bc4ad9293dc78b6d42af182f459d0dc4055eb0c7084742f4b4"
       ],
@@ -35,11 +39,19 @@
       ],
       [
         "src/lib.rs",
-        "dab196471a9e8c792a324297a55938f4c277159581c3538e8784b669f9457830"
+        "c68d4e7a6470b02e5e7c076ff94796e2168638867307fb5f734262ef56b375e6"
       ],
       [
         "src/router.rs",
         "8296acced80a98e6e7ceaad5affd501d2ce968ab1ddaf145ba696c404422aa8f"
+      ],
+      [
+        "src/spatial_eval.rs",
+        "44c2df32f1882cc99dd55087eb6d19cba156b30a0952fe4982b355300bf6505a"
+      ],
+      [
+        "tests/blender_cli_e2e.rs",
+        "03db6542efee71714937836d96314ec2a4cb3f18522b23a006af6a683e49c2e4"
       ],
       [
         "tests/contract.rs",
@@ -57,10 +69,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 6
+    "passed": 11
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "57aa6c255898dab1b27a78915097d82d89c24745890b252843b53e153e9788d9",
+  "surface_hash": "cf436bc0c9fecff0b0f81ec22ba6d49a5e7156a7177f17aa6ca2359005c71422",
   "tool": "vcue-xtask 0.0.1",
   "version": "0.0.1"
 }
