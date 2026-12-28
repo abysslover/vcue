@@ -595,5 +595,15 @@
   "v0.speaker.subtitle_only": "자막만",
   "audio.subtitle_only_badge": "자막만",
   "audio.subtitle_only_hint": "자막 전용 (음성 없음)",
-  "audio.subtitle_only_box": "자막만 (음성 없음)"
+  "audio.subtitle_only_box": "자막만 (음성 없음)",
+  "remarks.lico_session_label": "Lico:",
+  "remarks.lico_session_placeholder": "Lico 대상 세션 이름 (선택)",
+  "remarks.lico_session_saved": "Lico 대상 세션 저장됨: {session}",
+  "remarks.lico_session_cleared": "Lico 대상 세션 해제 (로컬 파일만 저장)",
+  "remarks.lico_sending": "{session} 전송 중...",
+  "remarks.lico_replied": "{session} 응답 완료",
+  "remarks.lico_offline": "파일 저장됨 (Lico 오프라인)",
+  "remarks.fixed_watch_again": "고침, 다시 보기",
+  "remarks.range_hint": "파형을 드래그해 구간 지정",
+  "v0.reloaded_external": "외부 수정 자동 반영됨 (현재 위치 유지: {shot})"
 }
