@@ -1,8 +1,10 @@
 //! Single-shot, explicitly user-confirmed live ComfyUI GPU generation orchestrator for `ProjectV4`.
 //!
 //! Enforces all live-GPU safety invariants:
-//! - `ModelCatalog.allow_live_gpu` defaults to `false`; `:18191` is permanently blocked across all
-//!   builds; production builds permit ONLY the single `"approved_endpoint"` in `gpu_policy.json`.
+//! - `ModelCatalog.allow_live_gpu` defaults to `false`; `:18191` is blocked unless explicitly
+//!   opted in via `gpu_policy.json` `"approved_local_endpoint": "http://127.0.0.1:18191"` and
+//!   bound strictly to local nodes (`"local"` / `"local_a6000"`). Remote nodes permit ONLY
+//!   `"approved_endpoint"`.
 //! - Strictly ONE explicit user-clicked job at a time per workspace (`flock` + in-process lock +
 //!   `work/live_gpu_active.json`), preserving `work/live_gpu_active.json` across ALL uncertain
 //!   failures (P0-A), with fail-closed resume and targeted `/queue` + `/interrupt {"prompt_id"}`

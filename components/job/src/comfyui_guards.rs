@@ -545,10 +545,13 @@ fn is_local_node_name(node_id: &str) -> bool {
     lower == "local" || lower == "local_a6000"
 }
 
-/// Node-aware live GPU endpoint resolver: when `requested_target` and `requested_approved` are
-/// empty and `node_id` is `"local"` / `"local_a6000"`, resolves from `gpu_policy.json`
-/// `"approved_local_endpoint"` (fail-closed if missing); otherwise resolves from
-/// `"approved_endpoint"`.
+/// Node-aware live GPU endpoint resolver binding node identity to endpoint port:
+/// - `:18191` is permitted ONLY for local nodes (`"local"` / `"local_a6000"`).
+/// - Local nodes may ONLY use `:18191` (production always enforces this; `test-loopback`
+///   permits ephemeral fake ports only when no policy endpoint matches and port != 28194).
+/// - When `requested_target` and `requested_approved` are empty, local nodes resolve from
+///   `gpu_policy.json` `"approved_local_endpoint"` (fail-closed if missing) and remote nodes
+///   resolve from `"approved_endpoint"`.
 pub fn resolve_live_gpu_endpoint_for_node(
     node_id: &str,
     requested_target: &str,
@@ -559,7 +562,9 @@ pub fn resolve_live_gpu_endpoint_for_node(
     let policy_local_opt =
         load_optional_approved_local_endpoint_from_policy().map_err(JobError::ServerRefused)?;
 
-    let default_ep: Option<&str> = if is_local_node_name(node_id) {
+    let has_node = !node_id.trim().is_empty();
+    let is_local = is_local_node_name(node_id);
+    let default_ep: Option<&str> = if is_local {
         policy_local_opt.as_deref()
     } else {
         policy_ep_opt.as_deref()
@@ -571,7 +576,7 @@ pub fn resolve_live_gpu_endpoint_for_node(
         requested_approved
     } else if let Some(ep) = default_ep {
         ep
-    } else if is_local_node_name(node_id) {
+    } else if is_local {
         return Err(JobError::ServerRefused(format!(
             "fail-closed: local node '{node_id}' requires gpu_policy.json 'approved_local_endpoint'='{CANONICAL_LOCAL_18191_ENDPOINT}'"
         )));
@@ -588,6 +593,37 @@ pub fn resolve_live_gpu_endpoint_for_node(
     };
 
     let parsed = validate_approved_live_endpoint(eff_target, eff_approved)?;
+
+    if has_node {
+        if parsed.port == 18191 && !is_local {
+            return Err(JobError::ServerRefused(format!(
+                "fail-closed: local port 18191 is only permitted for local nodes ('local' / 'local_a6000'), refused for node '{node_id}'"
+            )));
+        }
+        if is_local && parsed.port != 18191 {
+            #[cfg(not(feature = "test-loopback"))]
+            {
+                return Err(JobError::ServerRefused(format!(
+                    "fail-closed: local node '{node_id}' may only target local port 18191, refused 'http://{}:{}'",
+                    parsed.host, parsed.port
+                )));
+            }
+            #[cfg(feature = "test-loopback")]
+            {
+                let matches_remote_policy = policy_ep_opt
+                    .as_deref()
+                    .and_then(|ep| parse_strict_loopback_http_endpoint(ep, "policy").ok())
+                    .is_some_and(|p| p.port == parsed.port);
+                if policy_local_opt.is_some() || matches_remote_policy || parsed.port == 28194 {
+                    return Err(JobError::ServerRefused(format!(
+                        "fail-closed: local node '{node_id}' may only target local port 18191, refused 'http://{}:{}'",
+                        parsed.host, parsed.port
+                    )));
+                }
+            }
+        }
+    }
+
     Ok(format!("http://{}:{}", parsed.host, parsed.port))
 }
 

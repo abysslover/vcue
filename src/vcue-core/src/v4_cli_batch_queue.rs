@@ -4,15 +4,16 @@
 use crate::cmd_helpers::parse_bool_flag;
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::render_batch_queue::{
-    discard_batch_active_checkpoint, dry_run_render_batch_queue, inspect_batch_active_checkpoint,
-    load_render_batch_job_files, run_render_batch_queue, run_render_batch_queue_multi,
-    RenderBatchQueueConfig,
+    discard_batch_active_checkpoint, discard_batch_active_checkpoints, dry_run_render_batch_queue,
+    inspect_batch_active_checkpoint, load_render_batch_job_files, run_render_batch_queue,
+    run_render_batch_queue_multi, RenderBatchQueueConfig,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
+use vcue_job::canonical_gpu_machine_name;
 
 fn reject_dash_value(flag: &str, val: &str) -> Result<String, String> {
     let trimmed = val.trim();
@@ -148,9 +149,70 @@ pub(crate) fn cmd_render_batch_queue(
             },
             Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
         };
-        let machine = machine_opt.as_deref().unwrap_or("gpu1");
+        let raw_machine = machine_opt.as_deref().unwrap_or("gpu1");
+        if raw_machine.eq_ignore_ascii_case("both") {
+            let targets = ["local", "gpu1"];
+            if opts.dry_run {
+                let mut per_machine = Vec::new();
+                let mut any_active = false;
+                for m in targets {
+                    let had = inspect_batch_active_checkpoint(root, m).unwrap_or(false);
+                    any_active |= had;
+                    per_machine.push(json!({ "machine": m, "had_active_job": had }));
+                }
+                return CommandOutcome::ok(
+                    "render-batch-queue",
+                    true,
+                    json!({
+                        "status": "dry_run",
+                        "discard_active": true,
+                        "machine": "both",
+                        "had_active_job": any_active,
+                        "machines": per_machine,
+                    }),
+                    format!(
+                        "render-batch-queue --discard-active (dry-run): machine=both had_active_job={any_active}"
+                    ),
+                );
+            }
+            return match discard_batch_active_checkpoints(root, &targets, confirmed) {
+                Ok(results) => {
+                    let any_discarded = results.iter().any(|(_, d, _)| *d);
+                    let per_machine: Vec<Value> = results
+                        .iter()
+                        .map(|(m, d, bp)| {
+                            json!({
+                                "machine": m,
+                                "discarded": d,
+                                "corrupt_backup": bp.as_ref().map(|p| p.display().to_string()),
+                            })
+                        })
+                        .collect();
+                    let human = format!(
+                        "render-batch-queue --discard-active: machine=both discarded={any_discarded} (local={}, gpu1={})",
+                        results.first().map(|(_, d, _)| *d).unwrap_or(false),
+                        results.get(1).map(|(_, d, _)| *d).unwrap_or(false),
+                    );
+                    CommandOutcome::ok(
+                        "render-batch-queue",
+                        false,
+                        json!({
+                            "status": "ok",
+                            "discard_active": true,
+                            "machine": "both",
+                            "discarded": any_discarded,
+                            "machines": per_machine,
+                        }),
+                        human,
+                    )
+                }
+                Err(e) => CommandOutcome::err("render-batch-queue", 1, false, e),
+            };
+        }
+
+        let machine = canonical_gpu_machine_name(raw_machine);
         if opts.dry_run {
-            let had_active = inspect_batch_active_checkpoint(root, machine).unwrap_or(false);
+            let had_active = inspect_batch_active_checkpoint(root, &machine).unwrap_or(false);
             return CommandOutcome::ok(
                 "render-batch-queue",
                 true,
@@ -165,7 +227,7 @@ pub(crate) fn cmd_render_batch_queue(
                 ),
             );
         }
-        return match discard_batch_active_checkpoint(root, machine, confirmed) {
+        return match discard_batch_active_checkpoint(root, &machine, confirmed) {
             Ok((discarded, backup_opt)) => {
                 let human = if let Some(ref bp) = backup_opt {
                     format!(
@@ -206,8 +268,8 @@ pub(crate) fn cmd_render_batch_queue(
     let mut cfg = RenderBatchQueueConfig::default();
     let node_explicit = match parse_nonempty_str_opt(args, "node", "--node") {
         Ok(Some(node)) => {
-            cfg.target_node_id = node.clone();
-            cfg.machine_name = node;
+            cfg.machine_name = canonical_gpu_machine_name(&node);
+            cfg.target_node_id = node;
             true
         }
         Ok(None) => false,
@@ -222,10 +284,24 @@ pub(crate) fn cmd_render_batch_queue(
         .is_some_and(|m| m.eq_ignore_ascii_case("both"));
     if let Some(ref machine) = machine_arg {
         if !run_both {
-            cfg.machine_name = machine.clone();
-            if !node_explicit && machine.eq_ignore_ascii_case("local") {
+            let m_canon = canonical_gpu_machine_name(machine);
+            if node_explicit {
+                let n_canon = canonical_gpu_machine_name(&cfg.target_node_id);
+                if (m_canon == "local") != (n_canon == "local") {
+                    return CommandOutcome::err(
+                        "render-batch-queue",
+                        2,
+                        opts.dry_run,
+                        format!(
+                            "conflicting flags: --machine '{machine}' does not match --node '{}'",
+                            cfg.target_node_id
+                        ),
+                    );
+                }
+            } else if m_canon == "local" {
                 cfg.target_node_id = "local_a6000".to_string();
             }
+            cfg.machine_name = m_canon;
         }
     }
     let local_node_arg = match parse_nonempty_str_opt(args, "local_node", "--local-node") {

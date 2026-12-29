@@ -1,34 +1,40 @@
-//! Multi-machine GPU batch scheduler (`gpu1` + `local`) ported from `go.py`.
+//! Multi-machine GPU batch scheduler (`gpu1` + `local`) ported from `go.py` with full fault
+//! isolation, handoff, cross-machine input dependency waiting, and cross-process claim guards.
 //!
-//! Coordinates two independent GPU machines sharing a single ~80s portion queue:
-//! - Each machine guards its own GPU with `$TMPDIR/g9/<machine>.lock` (`gpu1.lock` /
-//!   `local.lock`) via OS `flock` and its own crash-safe checkpoint
-//!   (`work/render_batch_active_<machine>.json`).
-//! - Portions are popped atomically under a shared mutex so two machines never submit the same
-//!   job twice.
-//! - If one machine stops (e.g. 4 consecutive errors or server down), its remaining unsubmitted
-//!   jobs return to the shared queue so the other healthy machine continues and finishes the
-//!   batch.
+//! - Each machine resumes its own `work/render_batch_active_<machine>.json` inside its own
+//!   worker thread under `$TMPDIR/g9/<machine>.lock` so a locked or down machine never blocks
+//!   the surviving machine; unresumed checkpoint jobs stay in `remaining` (never duplicated).
+//! - Healthy workers wait on a condition variable while another worker is still active so any
+//!   jobs returned by a failing machine or unblocked by a finished prerequisite are immediately
+//!   picked up and completed.
+//! - Retryable failures are tracked per machine and handed off to another healthy machine before
+//!   retrying on the same machine, preventing a broken fast machine from burning all retries.
+//! - Chained inputs (e.g., `film` consuming a `still` from the same list) wait across portions
+//!   and machines until the prerequisite lands on disk; if the prerequisite fails, dependent jobs
+//!   fail with the prerequisite error reason and 0 wasted HTTP submissions.
 
 use crate::render_batch_prepare::{
-    job_waits_for_queued_output, validate_per_job_gpu_gates, validate_policy_batch_limit,
+    job_input_paths, validate_per_job_gpu_gates, validate_policy_batch_limit,
 };
 use crate::render_batch_queue::{
-    acquire_batch_lock, append_timing_row, format_seconds_json, run_one_batch_job, BatchJobError,
-    RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
+    append_timing_row, format_seconds_json, run_one_batch_job, try_acquire_batch_lock,
+    BatchJobError, RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
 };
-use crate::render_batch_resume::{active_checkpoint_path, try_resume_active_checkpoint};
+use crate::render_batch_resume::{
+    active_checkpoint_path, read_checkpoint, scan_other_machine_active_outputs,
+    try_resume_active_checkpoint, OutputClaimGuard,
+};
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use vcue_job::{partition_jobs_into_portions, RenderBatchJob};
+use vcue_job::{canonical_gpu_machine_name, RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineBatchSummary {
@@ -55,16 +61,169 @@ pub struct MultiMachineBatchReport {
     pub machines: Vec<MachineBatchSummary>,
 }
 
+#[derive(Clone)]
+struct MultiJobEntry {
+    job: RenderBatchJob,
+    out_norm: PathBuf,
+    tries_by_machine: BTreeMap<String, u32>,
+    failed_machines: BTreeSet<String>,
+}
+
 struct SharedMultiState {
-    portions: VecDeque<Vec<(RenderBatchJob, u32)>>,
+    pending: VecDeque<MultiJobEntry>,
+    in_flight_outs: BTreeSet<PathBuf>,
+    failed_outs: BTreeMap<PathBuf, String>,
+    unresumed_outs: BTreeSet<PathBuf>,
+    unresumed_remaining: Vec<String>,
+    claimed_by_other: Vec<String>,
+    healthy_machines: BTreeSet<String>,
+    busy_workers: usize,
+    resuming_workers: usize,
     skipped_existing: usize,
     failed: Vec<String>,
 }
 
+struct SharedSync {
+    state: Mutex<SharedMultiState>,
+    cvar: Condvar,
+}
+
+fn log_multi_err(workspace_dir: &Path, out: &str, on: &str, all_secs: u64, left: usize, err: &str) {
+    append_timing_row(
+        workspace_dir,
+        &json!({ "out": out, "on": on, "seconds": Value::Null, "all": all_secs, "left": left, "error": err }),
+    );
+}
+
+impl SharedMultiState {
+    fn pending_and_inflight_outs(&self) -> BTreeSet<PathBuf> {
+        let mut set = self.in_flight_outs.clone();
+        for e in &self.pending {
+            set.insert(e.out_norm.clone());
+        }
+        set
+    }
+
+    /// Propagate failed or unresumed prerequisite inputs to dependent pending jobs.
+    fn prune_blocked_dependents(&mut self, workspace_dir: &Path) -> bool {
+        let mut changed_any = false;
+        loop {
+            let mut changed = false;
+            let mut next = VecDeque::with_capacity(self.pending.len());
+            while let Some(entry) = self.pending.pop_front() {
+                let inputs = job_input_paths(workspace_dir, &entry.job);
+                let failed_dep = inputs.iter().find_map(|p| {
+                    (!p.is_file())
+                        .then(|| self.failed_outs.get(p).map(|r| (p.display().to_string(), r.clone())))
+                        .flatten()
+                });
+                if let Some((dep_p, reason)) = failed_dep {
+                    let err_msg = format!("input '{dep_p}' failed: {reason}");
+                    log_multi_err(workspace_dir, &entry.job.out, "scheduler", 0, self.pending.len(), &err_msg);
+                    self.failed_outs.insert(entry.out_norm, err_msg);
+                    self.failed.push(entry.job.out);
+                    changed = true;
+                    continue;
+                }
+                if inputs.iter().any(|p| !p.is_file() && self.unresumed_outs.contains(p)) {
+                    self.unresumed_outs.insert(entry.out_norm);
+                    self.unresumed_remaining.push(entry.job.out);
+                    changed = true;
+                    continue;
+                }
+                next.push_back(entry);
+            }
+            self.pending = next;
+            if changed {
+                changed_any = true;
+            } else {
+                break;
+            }
+        }
+        changed_any
+    }
+
+    fn is_entry_eligible_for_machine(
+        &self,
+        workspace_dir: &Path,
+        entry: &MultiJobEntry,
+        machine: &str,
+        live_outs: &BTreeSet<PathBuf>,
+    ) -> bool {
+        let waiting_dep = job_input_paths(workspace_dir, &entry.job)
+            .into_iter()
+            .any(|p| !p.is_file() && p != entry.out_norm && live_outs.contains(&p));
+        if waiting_dep {
+            return false;
+        }
+        let my_tries = *entry.tries_by_machine.get(machine).unwrap_or(&0);
+        if my_tries >= MAX_BATCH_TRIES_PER_JOB {
+            return false;
+        }
+        if entry.failed_machines.contains(machine) {
+            let another_healthy_untried = self
+                .healthy_machines
+                .iter()
+                .any(|m| m != machine && !entry.failed_machines.contains(m));
+            if another_healthy_untried {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn find_pickable_index(
+        &self,
+        workspace_dir: &Path,
+        machine: &str,
+        preferred_make: Option<&str>,
+    ) -> Option<usize> {
+        let live_outs = self.pending_and_inflight_outs();
+        if let Some(mk) = preferred_make {
+            return self.pending.iter().position(|e| {
+                e.job.make.eq_ignore_ascii_case(mk)
+                    && self.is_entry_eligible_for_machine(workspace_dir, e, machine, &live_outs)
+            });
+        }
+        self.pending
+            .iter()
+            .position(|e| {
+                e.job.make.eq_ignore_ascii_case("still")
+                    && self.is_entry_eligible_for_machine(workspace_dir, e, machine, &live_outs)
+            })
+            .or_else(|| {
+                self.pending.iter().position(|e| {
+                    self.is_entry_eligible_for_machine(workspace_dir, e, machine, &live_outs)
+                })
+            })
+    }
+
+    fn fail_unresolvable_cycles(&mut self, workspace_dir: &Path) {
+        if self.busy_workers > 0 || self.resuming_workers > 0 || self.pending.is_empty() {
+            return;
+        }
+        let live_outs = self.pending_and_inflight_outs();
+        let any_eligible = self.healthy_machines.iter().any(|m| {
+            self.pending
+                .iter()
+                .any(|e| self.is_entry_eligible_for_machine(workspace_dir, e, m, &live_outs))
+        });
+        if any_eligible {
+            return;
+        }
+        while let Some(entry) = self.pending.pop_front() {
+            let err_msg = "cyclic or unresolvable dependency among queued jobs".to_string();
+            log_multi_err(workspace_dir, &entry.job.out, "scheduler", 0, self.pending.len(), &err_msg);
+            self.failed_outs.insert(entry.out_norm, err_msg);
+            self.failed.push(entry.job.out);
+        }
+    }
+}
+
 /// Runs a batch list across multiple GPU machines (e.g. `local` + `gpu1`) concurrently without
 /// duplicate submissions. Each machine acquires its own `$TMPDIR/g9/<machine>.lock` (`flock`)
-/// per ~80s portion; if one machine stops, its remaining unsubmitted jobs return to the shared
-/// queue so the surviving machine completes them.
+/// and resumes its own checkpoint inside its worker thread; if one machine locks up or stops,
+/// the surviving machine continues and finishes remaining work.
 pub fn run_render_batch_queue_multi(
     workspace_dir: &Path,
     jobs: &[RenderBatchJob],
@@ -76,79 +235,106 @@ pub fn run_render_batch_queue_multi(
     }
     let max_batch_jobs = validate_policy_batch_limit(jobs.len())?;
 
+    let mut normalized_cfgs = Vec::with_capacity(machine_cfgs.len());
     let mut seen_names = BTreeSet::new();
     let mut validated_endpoints = Vec::with_capacity(machine_cfgs.len());
-    for cfg in machine_cfgs {
+    for raw_cfg in machine_cfgs {
+        let mut cfg = raw_cfg.clone();
+        cfg.machine_name = canonical_gpu_machine_name(&cfg.machine_name);
         if !seen_names.insert(cfg.machine_name.clone()) {
             return Err(format!(
                 "duplicate machine '{}' in multi-machine batch queue",
                 cfg.machine_name
             ));
         }
-        let ep = validate_per_job_gpu_gates(workspace_dir, cfg)?;
+        let ep = validate_per_job_gpu_gates(workspace_dir, &cfg)?;
         validated_endpoints.push(ep);
+        normalized_cfgs.push(cfg);
     }
 
-    // Phase 1: crash-safe resume on each machine under its own <machine>.lock
-    let mut resumed_outs: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut resumed_per_machine = vec![0usize; machine_cfgs.len()];
-    for (idx, cfg) in machine_cfgs.iter().enumerate() {
+    // Read-only checkpoint pre-scan (NO locks, NO HTTP) so each worker resumes its own checkpoint
+    // in parallel while keeping checkpointed outputs reserved from other machines.
+    let mut own_ckpt_by_machine: Vec<Option<(String, PathBuf)>> =
+        Vec::with_capacity(normalized_cfgs.len());
+    let mut own_ckpt_outs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut resuming_workers = 0usize;
+    for cfg in &normalized_cfgs {
         let ckpt_path = active_checkpoint_path(workspace_dir, &cfg.machine_name);
-        let _gpu_lock = acquire_batch_lock(cfg)?;
-        if let Some(resumed_out) = try_resume_active_checkpoint(
-            workspace_dir,
-            jobs,
-            cfg,
-            &validated_endpoints[idx],
-            &ckpt_path,
-            &cancel,
-        )? {
-            resumed_per_machine[idx] += 1;
-            resumed_outs.insert(normalize_lexical_path(&resolve_workspace_path(
-                workspace_dir,
-                &resumed_out,
-            )));
+        if ckpt_path.is_file() {
+            resuming_workers += 1;
+            match read_checkpoint(&ckpt_path) {
+                Ok(Some(rec)) => {
+                    let norm =
+                        normalize_lexical_path(&resolve_workspace_path(workspace_dir, &rec.out));
+                    own_ckpt_outs.insert(norm.clone());
+                    own_ckpt_by_machine.push(Some((rec.out, norm)));
+                }
+                _ => own_ckpt_by_machine.push(None),
+            }
+        } else {
+            own_ckpt_by_machine.push(None);
         }
     }
 
-    // Phase 2: build pending list excluding resumed & existing outputs, then partition
-    let mut pending = Vec::new();
+    let exclude_refs: Vec<&str> = normalized_cfgs
+        .iter()
+        .map(|c| c.machine_name.as_str())
+        .collect();
+    let external_ckpt_outs = scan_other_machine_active_outputs(workspace_dir, &exclude_refs);
+
+    let mut pending_vec = Vec::new();
     let mut skipped_existing = 0usize;
+    let mut unresumed_outs = BTreeSet::new();
+    let mut unresumed_remaining = Vec::new();
     for job in jobs {
-        let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
-        if resumed_outs.contains(&out_abs) {
+        let out_norm = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
+        if own_ckpt_outs.contains(&out_norm) {
             continue;
         }
-        if out_abs.is_file() {
+        if out_norm.is_file() {
             skipped_existing += 1;
+        } else if external_ckpt_outs.contains_key(&out_norm) {
+            unresumed_outs.insert(out_norm);
+            unresumed_remaining.push(job.out.clone());
         } else {
-            pending.push(job.clone());
+            pending_vec.push(MultiJobEntry {
+                job: job.clone(),
+                out_norm,
+                tries_by_machine: BTreeMap::new(),
+                failed_machines: BTreeSet::new(),
+            });
         }
     }
-    let budget = machine_cfgs[0].portion_budget_secs;
-    let portions: VecDeque<Vec<(RenderBatchJob, u32)>> =
-        partition_jobs_into_portions(pending, budget)
-            .into_iter()
-            .map(|p| p.into_iter().map(|j| (j, 0u32)).collect())
-            .collect();
+    pending_vec.sort_by_key(|e| !e.job.make.eq_ignore_ascii_case("still"));
 
-    let shared = Arc::new(Mutex::new(SharedMultiState {
-        portions,
-        skipped_existing,
-        failed: Vec::new(),
-    }));
+    let sync = Arc::new(SharedSync {
+        state: Mutex::new(SharedMultiState {
+            pending: pending_vec.into(),
+            in_flight_outs: own_ckpt_outs,
+            failed_outs: BTreeMap::new(),
+            unresumed_outs,
+            unresumed_remaining,
+            claimed_by_other: Vec::new(),
+            healthy_machines: seen_names,
+            busy_workers: 0,
+            resuming_workers,
+            skipped_existing,
+            failed: Vec::new(),
+        }),
+        cvar: Condvar::new(),
+    });
 
-    // Phase 3: spawn one worker thread per machine (matches go.py)
-    let multi_machine = machine_cfgs.len() > 1;
-    let mut handles = Vec::with_capacity(machine_cfgs.len());
-    for (idx, cfg) in machine_cfgs.iter().cloned().enumerate() {
+    let all_jobs = Arc::new(jobs.to_vec());
+    let mut handles = Vec::with_capacity(normalized_cfgs.len());
+    for (idx, cfg) in normalized_cfgs.into_iter().enumerate() {
         let ws = workspace_dir.to_path_buf();
-        let sh = Arc::clone(&shared);
+        let sync_w = Arc::clone(&sync);
+        let jobs_w = Arc::clone(&all_jobs);
         let cancel_w = Arc::clone(&cancel);
         let ep = validated_endpoints[idx].clone();
-        let initial_resumed = resumed_per_machine[idx];
+        let own_ckpt = own_ckpt_by_machine[idx].clone();
         handles.push(thread::spawn(move || {
-            run_machine_worker(&ws, cfg, ep, initial_resumed, multi_machine, sh, cancel_w)
+            run_machine_worker(&ws, &jobs_w, cfg, ep, own_ckpt, sync_w, cancel_w)
         }));
     }
 
@@ -160,13 +346,20 @@ pub fn run_render_batch_queue_multi(
         summaries.push(summary);
     }
 
-    let guard = shared
+    let mut guard = sync
+        .state
         .lock()
         .map_err(|_| "multi-machine batch state mutex poisoned".to_string())?;
-    let mut remaining = Vec::new();
-    for p in &guard.portions {
-        for (j, _) in p {
-            remaining.push(j.out.clone());
+    let mut remaining = guard.unresumed_remaining.clone();
+    for e in &guard.pending {
+        remaining.push(e.job.out.clone());
+    }
+    let claimed_outs = std::mem::take(&mut guard.claimed_by_other);
+    for out in claimed_outs {
+        if resolve_workspace_path(workspace_dir, &out).is_file() {
+            guard.skipped_existing += 1;
+        } else {
+            remaining.push(out);
         }
     }
     let total_resumed: usize = summaries.iter().map(|m| m.resumed).sum();
@@ -184,38 +377,133 @@ pub fn run_render_batch_queue_multi(
     })
 }
 
-fn return_unsubmitted_to_shared(
-    shared: &Arc<Mutex<SharedMultiState>>,
-    q: &mut VecDeque<(RenderBatchJob, u32)>,
-) {
-    if q.is_empty() {
-        return;
-    }
-    let rest: Vec<(RenderBatchJob, u32)> = q.drain(..).collect();
-    if let Ok(mut g) = shared.lock() {
-        g.portions.push_front(rest);
+fn acquire_lock_while(
+    cfg: &RenderBatchQueueConfig,
+    cancel: &AtomicBool,
+    mut should_keep_waiting: impl FnMut() -> bool,
+) -> Result<Option<vcue_job::GpuMachineLock>, String> {
+    loop {
+        if cancel.load(Ordering::SeqCst) || !should_keep_waiting() {
+            return Ok(None);
+        }
+        if let Some(lock) = try_acquire_batch_lock(cfg)? {
+            return Ok(Some(lock));
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
 fn run_machine_worker(
     workspace_dir: &Path,
+    all_jobs: &[RenderBatchJob],
     cfg: RenderBatchQueueConfig,
     endpoint: String,
-    initial_resumed: usize,
-    multi_machine: bool,
-    shared: Arc<Mutex<SharedMultiState>>,
+    own_ckpt_info: Option<(String, PathBuf)>,
+    sync: Arc<SharedSync>,
     cancel: Arc<AtomicBool>,
 ) -> MachineBatchSummary {
     let ckpt_path = active_checkpoint_path(workspace_dir, &cfg.machine_name);
     let mut summary = MachineBatchSummary {
         machine: cfg.machine_name.clone(),
         node_id: cfg.target_node_id.clone(),
-        endpoint,
-        completed: initial_resumed,
-        resumed: initial_resumed,
+        endpoint: endpoint.clone(),
+        completed: 0,
+        resumed: 0,
         portions_executed: 0,
         stopped_on_consecutive_errors: false,
         fatal_error: None,
+    };
+
+    // Phase 1 (per-machine, inside worker thread): resume own checkpoint without blocking peers.
+    if ckpt_path.is_file() {
+        let resume_lock = match acquire_lock_while(&cfg, &cancel, || true) {
+            Ok(Some(l)) => Some(l),
+            Ok(None) => None,
+            Err(e) => {
+                summary.fatal_error = Some(e);
+                None
+            }
+        };
+        if let Some(_gpu_lock) = resume_lock {
+            let resume_res = try_resume_active_checkpoint(
+                workspace_dir,
+                all_jobs,
+                &cfg,
+                &endpoint,
+                &ckpt_path,
+                &cancel,
+            );
+            if let Ok(mut g) = sync.state.lock() {
+                g.resuming_workers = g.resuming_workers.saturating_sub(1);
+                match resume_res {
+                    Ok(Some(resumed_out)) => {
+                        summary.resumed += 1;
+                        summary.completed += 1;
+                        let norm = normalize_lexical_path(&resolve_workspace_path(
+                            workspace_dir,
+                            &resumed_out,
+                        ));
+                        g.in_flight_outs.remove(&norm);
+                        if let Some((_, ref pre_norm)) = own_ckpt_info {
+                            g.in_flight_outs.remove(pre_norm);
+                        }
+                    }
+                    Ok(None) => {
+                        if let Some((ref out_rel, ref pre_norm)) = own_ckpt_info {
+                            g.in_flight_outs.remove(pre_norm);
+                            if !pre_norm.is_file() {
+                                if let Some(job) = all_jobs.iter().find(|j| {
+                                    normalize_lexical_path(&resolve_workspace_path(
+                                        workspace_dir,
+                                        &j.out,
+                                    )) == *pre_norm
+                                }) {
+                                    g.pending.push_front(MultiJobEntry {
+                                        job: job.clone(),
+                                        out_norm: pre_norm.clone(),
+                                        tries_by_machine: BTreeMap::new(),
+                                        failed_machines: BTreeSet::new(),
+                                    });
+                                } else {
+                                    g.unresumed_outs.insert(pre_norm.clone());
+                                    g.unresumed_remaining.push(out_rel.clone());
+                                }
+                            }
+                        }
+                    }
+                    Err(err_msg) => {
+                        summary.fatal_error = Some(err_msg);
+                        if let Some((ref out_rel, ref pre_norm)) = own_ckpt_info {
+                            g.in_flight_outs.remove(pre_norm);
+                            g.unresumed_outs.insert(pre_norm.clone());
+                            g.unresumed_remaining.push(out_rel.clone());
+                        }
+                        g.healthy_machines.remove(&cfg.machine_name);
+                    }
+                }
+                g.prune_blocked_dependents(workspace_dir);
+                sync.cvar.notify_all();
+            }
+        } else if let Ok(mut g) = sync.state.lock() {
+            g.resuming_workers = g.resuming_workers.saturating_sub(1);
+            if let Some((ref out_rel, ref pre_norm)) = own_ckpt_info {
+                g.in_flight_outs.remove(pre_norm);
+                g.unresumed_outs.insert(pre_norm.clone());
+                g.unresumed_remaining.push(out_rel.clone());
+            }
+            g.healthy_machines.remove(&cfg.machine_name);
+            g.prune_blocked_dependents(workspace_dir);
+            sync.cvar.notify_all();
+        }
+        if summary.fatal_error.is_some() || cancel.load(Ordering::SeqCst) {
+            return summary;
+        }
+    }
+
+    let budget = if cfg.portion_budget_secs.is_finite() && cfg.portion_budget_secs > 0.0 {
+        cfg.portion_budget_secs
+    } else {
+        DEFAULT_PORTION_BUDGET_SECS
     };
     let mut consecutive_errors = 0u32;
 
@@ -226,167 +514,251 @@ fn run_machine_worker(
         {
             break;
         }
-        let has_work = shared
-            .lock()
-            .map(|g| !g.portions.is_empty())
-            .unwrap_or(false);
-        if !has_work {
+
+        // Wait until there is a pickable job for this machine, or all work across all workers ends.
+        let ready_to_lock = {
+            let Ok(mut g) = sync.state.lock() else {
+                break;
+            };
+            loop {
+                g.prune_blocked_dependents(workspace_dir);
+                g.fail_unresolvable_cycles(workspace_dir);
+                if cancel.load(Ordering::SeqCst) {
+                    break false;
+                }
+                if g.find_pickable_index(workspace_dir, &cfg.machine_name, None)
+                    .is_some()
+                {
+                    break true;
+                }
+                if g.pending.is_empty() && g.busy_workers == 0 && g.resuming_workers == 0 {
+                    break false;
+                }
+                if g.busy_workers == 0 && g.resuming_workers == 0 {
+                    // No active workers left and nothing pickable for us -> let peers or exit.
+                    let any_peer_can_pick = g.healthy_machines.iter().any(|m| {
+                        m != &cfg.machine_name
+                            && g.find_pickable_index(workspace_dir, m, None).is_some()
+                    });
+                    if !any_peer_can_pick {
+                        break false;
+                    }
+                }
+                let Ok((ng, _)) = sync.cvar.wait_timeout(g, Duration::from_millis(50)) else {
+                    break false;
+                };
+                g = ng;
+            }
+        };
+        if !ready_to_lock {
             break;
         }
 
-        let gpu_lock = match acquire_batch_lock(&cfg) {
-            Ok(l) => l,
+        // Acquire <machine>.lock non-blockingly so if a peer finishes everything while our lock
+        // is held by another program (e.g. W6), we exit promptly instead of stalling.
+        let gpu_lock = match acquire_lock_while(&cfg, &cancel, || {
+            sync.state
+                .lock()
+                .map(|g| {
+                    g.find_pickable_index(workspace_dir, &cfg.machine_name, None)
+                        .is_some()
+                })
+                .unwrap_or(false)
+        }) {
+            Ok(Some(l)) => l,
+            Ok(None) => continue,
             Err(e) => {
                 summary.fatal_error = Some(e);
                 break;
             }
         };
 
-        let next_portion = shared.lock().ok().and_then(|mut g| g.portions.pop_front());
-        let Some(portion) = next_portion else {
-            drop(gpu_lock);
-            break;
-        };
+        let mut portion_make: Option<String> = None;
+        let mut portion_cost = 0.0f64;
+        let mut portion_started = false;
 
-        summary.portions_executed += 1;
-        let mut q: VecDeque<(RenderBatchJob, u32)> = portion.into_iter().collect();
-        let mut consecutive_deferrals = 0usize;
-
-        while let Some((job, tries)) = q.pop_front() {
-            if cancel.load(Ordering::SeqCst) {
-                q.push_front((job, tries));
-                return_unsubmitted_to_shared(&shared, &mut q);
+        loop {
+            if cancel.load(Ordering::SeqCst)
+                || summary.stopped_on_consecutive_errors
+                || summary.fatal_error.is_some()
+            {
                 break;
             }
-            let out_abs = resolve_workspace_path(workspace_dir, &job.out);
-            if out_abs.is_file() {
-                if let Ok(mut g) = shared.lock() {
-                    g.skipped_existing += 1;
+
+            let next_entry = {
+                let Ok(mut g) = sync.state.lock() else {
+                    break;
+                };
+                g.prune_blocked_dependents(workspace_dir);
+                let idx_opt =
+                    g.find_pickable_index(workspace_dir, &cfg.machine_name, portion_make.as_deref());
+                match idx_opt {
+                    Some(idx) => {
+                        let est = g.pending[idx].job.estimated_cost_secs();
+                        if portion_started && portion_cost + est >= budget {
+                            None
+                        } else {
+                            let entry = g.pending.remove(idx).expect("valid pending index");
+                            portion_cost += est;
+                            if !portion_started {
+                                portion_started = true;
+                                portion_make = Some(entry.job.make.clone());
+                                summary.portions_executed += 1;
+                            }
+                            g.in_flight_outs.insert(entry.out_norm.clone());
+                            g.busy_workers += 1;
+                            Some(entry)
+                        }
+                    }
+                    None => None,
                 }
-                consecutive_deferrals = 0;
+            };
+
+            let Some(mut entry) = next_entry else {
+                break;
+            };
+
+            if entry.out_norm.is_file() {
+                if let Ok(mut g) = sync.state.lock() {
+                    g.in_flight_outs.remove(&entry.out_norm);
+                    g.busy_workers = g.busy_workers.saturating_sub(1);
+                    g.skipped_existing += 1;
+                    sync.cvar.notify_all();
+                }
                 continue;
             }
 
-            let queued_outs: BTreeSet<PathBuf> = q
-                .iter()
-                .map(|(j, _)| normalize_lexical_path(&resolve_workspace_path(workspace_dir, &j.out)))
-                .collect();
-            if consecutive_deferrals <= q.len()
-                && job_waits_for_queued_output(workspace_dir, &job, &queued_outs)
-            {
-                q.push_back((job, tries));
-                consecutive_deferrals += 1;
+            let claim = match OutputClaimGuard::try_claim(
+                workspace_dir,
+                &entry.job.out,
+                &cfg.machine_name,
+            ) {
+                Ok(Some(c)) => c,
+                Ok(None) => {
+                    if let Ok(mut g) = sync.state.lock() {
+                        g.in_flight_outs.remove(&entry.out_norm);
+                        g.busy_workers = g.busy_workers.saturating_sub(1);
+                        g.claimed_by_other.push(entry.job.out);
+                        sync.cvar.notify_all();
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    if let Ok(mut g) = sync.state.lock() {
+                        g.in_flight_outs.remove(&entry.out_norm);
+                        g.busy_workers = g.busy_workers.saturating_sub(1);
+                        g.pending.push_front(entry);
+                        sync.cvar.notify_all();
+                    }
+                    summary.fatal_error = Some(e);
+                    break;
+                }
+            };
+
+            if entry.out_norm.is_file() {
+                drop(claim);
+                if let Ok(mut g) = sync.state.lock() {
+                    g.in_flight_outs.remove(&entry.out_norm);
+                    g.busy_workers = g.busy_workers.saturating_sub(1);
+                    g.skipped_existing += 1;
+                    sync.cvar.notify_all();
+                }
                 continue;
             }
-            consecutive_deferrals = 0;
 
             let t0 = Instant::now();
-            let res = run_one_batch_job(workspace_dir, &job, &cfg, &ckpt_path, &cancel);
+            let res = run_one_batch_job(workspace_dir, &entry.job, &cfg, &ckpt_path, &cancel);
+            drop(claim);
             let all_secs = t0.elapsed().as_secs_f64().round() as u64;
 
-            match res {
-                Ok(gen_secs) => {
-                    consecutive_errors = 0;
-                    summary.completed += 1;
-                    append_timing_row(
-                        workspace_dir,
-                        &json!({
-                            "out": job.out,
-                            "on": cfg.machine_name,
-                            "seconds": format_seconds_json(gen_secs),
-                            "all": all_secs,
-                            "left": q.len(),
-                            "error": Value::Null,
-                        }),
-                    );
-                }
-                Err(BatchJobError::Uncertain(err_msg)) => {
-                    append_timing_row(
-                        workspace_dir,
-                        &json!({
-                            "out": job.out, "on": cfg.machine_name,
-                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
-                        }),
-                    );
-                    // Keep checkpoint for THIS uncertain job (never duplicate it on the other
-                    // machine!), but hand all remaining unsubmitted jobs back to the shared queue.
-                    return_unsubmitted_to_shared(&shared, &mut q);
-                    summary.fatal_error = Some(format!(
-                        "machine '{}' stopped fail-closed on uncertain state for '{}': {err_msg}",
-                        cfg.machine_name, job.out
-                    ));
-                    break;
-                }
-                Err(BatchJobError::RegisterFailed(err_msg)) => {
-                    append_timing_row(
-                        workspace_dir,
-                        &json!({
-                            "out": job.out, "on": cfg.machine_name,
-                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
-                        }),
-                    );
-                    if let Ok(mut g) = shared.lock() {
-                        g.failed.push(job.out.clone());
+            let mut should_sleep_retry = false;
+            if let Ok(mut g) = sync.state.lock() {
+                g.in_flight_outs.remove(&entry.out_norm);
+                g.busy_workers = g.busy_workers.saturating_sub(1);
+                let left_cnt = g.pending.len();
+
+                match res {
+                    Ok(gen_secs) => {
+                        consecutive_errors = 0;
+                        summary.completed += 1;
+                        append_timing_row(
+                            workspace_dir,
+                            &json!({
+                                "out": entry.job.out, "on": cfg.machine_name,
+                                "seconds": format_seconds_json(gen_secs),
+                                "all": all_secs, "left": left_cnt, "error": Value::Null,
+                            }),
+                        );
                     }
-                    return_unsubmitted_to_shared(&shared, &mut q);
-                    summary.fatal_error = Some(err_msg);
-                    break;
-                }
-                Err(BatchJobError::Permanent(err_msg)) => {
-                    consecutive_errors += 1;
-                    append_timing_row(
-                        workspace_dir,
-                        &json!({
-                            "out": job.out, "on": cfg.machine_name,
-                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
-                        }),
-                    );
-                    if let Ok(mut g) = shared.lock() {
-                        g.failed.push(job.out);
+                    Err(BatchJobError::Uncertain(err_msg)) => {
+                        log_multi_err(workspace_dir, &entry.job.out, &cfg.machine_name, all_secs, left_cnt, &err_msg);
+                        g.unresumed_outs.insert(entry.out_norm);
+                        g.unresumed_remaining.push(entry.job.out.clone());
+                        g.healthy_machines.remove(&cfg.machine_name);
+                        summary.fatal_error = Some(format!(
+                            "machine '{}' stopped fail-closed on uncertain state for '{}': {err_msg}",
+                            cfg.machine_name, entry.job.out
+                        ));
                     }
-                    if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
-                        summary.stopped_on_consecutive_errors = true;
-                        return_unsubmitted_to_shared(&shared, &mut q);
-                        break;
+                    Err(BatchJobError::RegisterFailed(err_msg)) => {
+                        log_multi_err(workspace_dir, &entry.job.out, &cfg.machine_name, all_secs, left_cnt, &err_msg);
+                        g.failed_outs.insert(entry.out_norm, err_msg.clone());
+                        g.failed.push(entry.job.out);
+                        g.healthy_machines.remove(&cfg.machine_name);
+                        summary.fatal_error = Some(err_msg);
                     }
-                }
-                Err(BatchJobError::Retryable(err_msg)) => {
-                    consecutive_errors += 1;
-                    let next_tries = tries + 1;
-                    append_timing_row(
-                        workspace_dir,
-                        &json!({
-                            "out": job.out, "on": cfg.machine_name,
-                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
-                        }),
-                    );
-                    if next_tries < MAX_BATCH_TRIES_PER_JOB {
-                        if multi_machine && q.is_empty() {
-                            if let Ok(mut g) = shared.lock() {
-                                g.portions.push_back(vec![(job, next_tries)]);
-                            }
-                        } else {
-                            q.push_back((job, next_tries));
+                    Err(BatchJobError::Permanent(err_msg)) => {
+                        consecutive_errors += 1;
+                        log_multi_err(workspace_dir, &entry.job.out, &cfg.machine_name, all_secs, left_cnt, &err_msg);
+                        g.failed_outs.insert(entry.out_norm, err_msg);
+                        g.failed.push(entry.job.out);
+                        if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
+                            summary.stopped_on_consecutive_errors = true;
+                            g.healthy_machines.remove(&cfg.machine_name);
                         }
-                    } else if let Ok(mut g) = shared.lock() {
-                        g.failed.push(job.out);
                     }
-                    if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
-                        summary.stopped_on_consecutive_errors = true;
-                        return_unsubmitted_to_shared(&shared, &mut q);
-                        break;
-                    }
-                    if cfg.retry_delay_ms > 0 {
-                        thread::sleep(Duration::from_millis(cfg.retry_delay_ms));
+                    Err(BatchJobError::Retryable(err_msg)) => {
+                        consecutive_errors += 1;
+                        let my_tries = entry.tries_by_machine.entry(cfg.machine_name.clone()).or_insert(0);
+                        *my_tries += 1;
+                        let my_tries_val = *my_tries;
+                        entry.failed_machines.insert(cfg.machine_name.clone());
+                        log_multi_err(workspace_dir, &entry.job.out, &cfg.machine_name, all_secs, left_cnt, &err_msg);
+                        if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
+                            summary.stopped_on_consecutive_errors = true;
+                            g.healthy_machines.remove(&cfg.machine_name);
+                        }
+                        let can_retry_somewhere = g.healthy_machines.iter().any(|m| {
+                            *entry.tries_by_machine.get(m).unwrap_or(&0) < MAX_BATCH_TRIES_PER_JOB
+                        });
+                        if can_retry_somewhere
+                            || (!summary.stopped_on_consecutive_errors && my_tries_val < MAX_BATCH_TRIES_PER_JOB)
+                        {
+                            g.pending.push_back(entry);
+                            should_sleep_retry = !summary.stopped_on_consecutive_errors;
+                        } else {
+                            g.failed_outs.insert(entry.out_norm, err_msg);
+                            g.failed.push(entry.job.out);
+                        }
                     }
                 }
+                g.prune_blocked_dependents(workspace_dir);
+                sync.cvar.notify_all();
+            }
+
+            if should_sleep_retry && cfg.retry_delay_ms > 0 {
+                thread::sleep(Duration::from_millis(cfg.retry_delay_ms));
             }
         }
 
         drop(gpu_lock);
-        let more_work = shared
+        let more_work = sync
+            .state
             .lock()
-            .map(|g| !g.portions.is_empty())
+            .map(|g| {
+                g.find_pickable_index(workspace_dir, &cfg.machine_name, None)
+                    .is_some()
+            })
             .unwrap_or(false);
         if more_work
             && !summary.stopped_on_consecutive_errors
@@ -398,5 +770,10 @@ fn run_machine_worker(
         }
     }
 
+    if let Ok(mut g) = sync.state.lock() {
+        g.healthy_machines.remove(&cfg.machine_name);
+        g.prune_blocked_dependents(workspace_dir);
+        sync.cvar.notify_all();
+    }
     summary
 }

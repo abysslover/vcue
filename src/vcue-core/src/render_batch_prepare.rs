@@ -577,47 +577,55 @@ pub(crate) enum PersistBatchOutput {
 
 /// Returns `true` if `job` references at least one missing input file whose normalized path
 /// matches an output path still queued ahead/behind in `queued_outs`.
-pub(crate) fn job_waits_for_queued_output(
-    workspace_dir: &Path,
-    job: &RenderBatchJob,
-    queued_outs: &BTreeSet<PathBuf>,
-) -> bool {
+/// Collects all normalized input file paths referenced by `job` (`images` for `still`;
+/// `first`, `last`, `guide`, `refs`, `voice`, `control` for `film`).
+pub(crate) fn job_input_paths(workspace_dir: &Path, job: &RenderBatchJob) -> Vec<PathBuf> {
     let Some(args) = job.args.as_object() else {
-        return false;
+        return Vec::new();
     };
-    let check_path = |raw: &str| -> bool {
-        let abs = resolve_workspace_path(workspace_dir, raw);
-        !abs.is_file() && queued_outs.contains(&normalize_lexical_path(&abs))
+    let mut out = Vec::new();
+    let mut push_path = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            out.push(normalize_lexical_path(&resolve_workspace_path(
+                workspace_dir,
+                trimmed,
+            )));
+        }
     };
     if job.make.eq_ignore_ascii_case("still") {
         if let Some(arr) = args.get("images").and_then(Value::as_array) {
             for item in arr {
                 if let Some(s) = item.as_str() {
-                    if check_path(s) {
-                        return true;
-                    }
+                    push_path(s);
                 }
             }
         }
     } else if job.make.eq_ignore_ascii_case("film") {
-        for key in ["first", "last", "guide"] {
-            if let Some(s) = args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                if check_path(s) {
-                    return true;
-                }
+        for key in ["first", "last", "guide", "voice", "control"] {
+            if let Some(s) = args.get(key).and_then(Value::as_str) {
+                push_path(s);
             }
         }
         if let Some(arr) = args.get("refs").and_then(Value::as_array) {
             for item in arr {
                 if let Some(s) = item.as_str() {
-                    if check_path(s) {
-                        return true;
-                    }
+                    push_path(s);
                 }
             }
         }
     }
-    false
+    out
+}
+
+pub(crate) fn job_waits_for_queued_output(
+    workspace_dir: &Path,
+    job: &RenderBatchJob,
+    queued_outs: &BTreeSet<PathBuf>,
+) -> bool {
+    job_input_paths(workspace_dir, job)
+        .into_iter()
+        .any(|p| !p.is_file() && queued_outs.contains(&p))
 }
 
 /// Validates downloaded media bytes and writes them atomically to `out_rel` without

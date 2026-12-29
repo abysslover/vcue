@@ -8,13 +8,18 @@ use crate::render_batch_prepare::{
 use crate::render_batch_queue::RenderBatchQueueConfig;
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_live_gpu_lock::{validate_live_media_file, WorkspaceLiveLock};
-use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
+use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use vcue_job::{ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter, LivePollError, RenderBatchJob};
-use vcue_model::{load_json, save_json_atomic, FileRef, Recipe, RoleBoundInput};
+use vcue_job::{
+    canonical_gpu_machine_name, ExpectedMediaKind, GpuMachineLock, JobError, LiveComfyAdapter,
+    LivePollError, RenderBatchJob,
+};
+use vcue_model::{load_json, save_json_atomic, sha256_bytes, FileRef, Recipe, RoleBoundInput};
 
 pub(crate) const STAGE_SUBMISSION_UNCERTAIN: &str = "submission_uncertain";
 pub(crate) const STAGE_SUBMISSION_CONFIRMED: &str = "submission_confirmed";
@@ -41,10 +46,92 @@ pub(crate) struct BatchActiveCheckpoint {
 }
 
 pub(crate) fn active_checkpoint_path(workspace_dir: &Path, machine: &str) -> PathBuf {
-    let clean = slugify_id(machine);
+    let clean = canonical_gpu_machine_name(machine);
     workspace_dir
         .join("work")
         .join(format!("render_batch_active_{clean}.json"))
+}
+
+/// Scans `work/render_batch_active_*.json` owned by machines OTHER than `exclude_machines`
+/// (canonicalized) and returns normalized output path -> owner machine stem.
+pub(crate) fn scan_other_machine_active_outputs(
+    workspace_dir: &Path,
+    exclude_machines: &[&str],
+) -> BTreeMap<PathBuf, String> {
+    let excluded: Vec<String> = exclude_machines
+        .iter()
+        .map(|m| canonical_gpu_machine_name(m))
+        .collect();
+    let mut owners = BTreeMap::new();
+    let work_dir = workspace_dir.join("work");
+    let Ok(rd) = fs::read_dir(&work_dir) else {
+        return owners;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("render_batch_active_") else {
+            continue;
+        };
+        let Some(stem) = rest.strip_suffix(".json") else {
+            continue;
+        };
+        if stem.contains(".corrupt_") {
+            continue;
+        }
+        let owner = canonical_gpu_machine_name(stem);
+        if excluded.iter().any(|e| e == &owner) {
+            continue;
+        }
+        if let Ok(ckpt) = load_json::<BatchActiveCheckpoint>(&path) {
+            let out_norm =
+                normalize_lexical_path(&resolve_workspace_path(workspace_dir, &ckpt.out));
+            if !out_norm.is_file() {
+                owners.insert(out_norm, owner);
+            }
+        }
+    }
+    owners
+}
+
+/// Cross-process per-output exclusive `flock` guard under `work/render_batch_claims/<hash>.lock`
+/// preventing two separate `vcue render-batch-queue` processes (e.g. `--machine local` and
+/// `--machine gpu1`) from submitting the same output path simultaneously.
+pub(crate) struct OutputClaimGuard {
+    _lock: GpuMachineLock,
+}
+
+impl OutputClaimGuard {
+    pub(crate) fn try_claim(
+        workspace_dir: &Path,
+        out_rel: &str,
+        machine: &str,
+    ) -> Result<Option<Self>, String> {
+        let out_norm = normalize_lexical_path(&resolve_workspace_path(workspace_dir, out_rel));
+        let digest = sha256_bytes(out_norm.to_string_lossy().as_bytes());
+        let lock_path = workspace_dir
+            .join("work")
+            .join("render_batch_claims")
+            .join(format!("{}.lock", &digest[..16]));
+        match GpuMachineLock::try_acquire_path(&lock_path) {
+            Ok(lock) => {
+                let meta = json!({
+                    "machine": canonical_gpu_machine_name(machine),
+                    "out": out_rel,
+                    "pid": std::process::id(),
+                });
+                let _ = fs::write(&lock_path, format!("{meta}\n"));
+                Ok(Some(Self { _lock: lock }))
+            }
+            Err(JobError::Task(_)) => Ok(None),
+            Err(e) => Err(format!("claim output '{}': {e}", out_rel)),
+        }
+    }
 }
 
 /// Returns `true` if `work/render_batch_active_<machine>.json` currently exists.
@@ -52,31 +139,16 @@ pub fn inspect_batch_active_checkpoint(workspace_dir: &Path, machine: &str) -> R
     Ok(active_checkpoint_path(workspace_dir, machine).is_file())
 }
 
-/// Explicitly discards `work/render_batch_active_<machine>.json` ONLY when
-/// `explicit_user_confirmed == true`. Never removes any already-created output files.
-/// If the checkpoint file is empty or corrupt JSON (so its `prompt_id` cannot be read), it is
-/// moved to a unique backup file under `work/` instead of being deleted, and returns
-/// `Ok((true, Some(backup_path)))`.
-pub fn discard_batch_active_checkpoint(
+fn discard_one_checkpoint_unlocked(
     workspace_dir: &Path,
     machine: &str,
-    explicit_user_confirmed: bool,
 ) -> Result<(bool, Option<PathBuf>), String> {
-    if !explicit_user_confirmed {
-        return Err(
-            "discard active batch checkpoint refused: explicit --confirm-single-click flag is required"
-                .to_string(),
-        );
-    }
-    let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
-    let _gpu_lock = GpuMachineLock::try_acquire_for_machine(machine)
-        .map_err(|e| format!("discard active batch checkpoint refused: {e}"))?;
-    let path = active_checkpoint_path(workspace_dir, machine);
+    let clean = canonical_gpu_machine_name(machine);
+    let path = active_checkpoint_path(workspace_dir, &clean);
     if !path.is_file() {
         return Ok((false, None));
     }
     if load_json::<BatchActiveCheckpoint>(&path).is_err() {
-        let clean = slugify_id(machine);
         let pid = std::process::id();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -107,6 +179,65 @@ pub fn discard_batch_active_checkpoint(
     }
     clear_checkpoint(&path);
     Ok((true, None))
+}
+
+/// Explicitly discards `work/render_batch_active_<machine>.json` ONLY when
+/// `explicit_user_confirmed == true`. Never removes any already-created output files.
+/// If the checkpoint file is empty or corrupt JSON (so its `prompt_id` cannot be read), it is
+/// moved to a unique backup file under `work/` instead of being deleted, and returns
+/// `Ok((true, Some(backup_path)))`.
+pub fn discard_batch_active_checkpoint(
+    workspace_dir: &Path,
+    machine: &str,
+    explicit_user_confirmed: bool,
+) -> Result<(bool, Option<PathBuf>), String> {
+    if !explicit_user_confirmed {
+        return Err(
+            "discard active batch checkpoint refused: explicit --confirm-single-click flag is required"
+                .to_string(),
+        );
+    }
+    let clean = canonical_gpu_machine_name(machine);
+    let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let _gpu_lock = GpuMachineLock::try_acquire_for_machine(&clean)
+        .map_err(|e| format!("discard active batch checkpoint refused: {e}"))?;
+    discard_one_checkpoint_unlocked(workspace_dir, &clean)
+}
+
+/// Atomically acquires GPU locks for all listed machines before discarding their checkpoints
+/// (used by `--discard-active --machine both`).
+pub fn discard_batch_active_checkpoints(
+    workspace_dir: &Path,
+    machines: &[&str],
+    explicit_user_confirmed: bool,
+) -> Result<Vec<(String, bool, Option<PathBuf>)>, String> {
+    if !explicit_user_confirmed {
+        return Err(
+            "discard active batch checkpoint refused: explicit --confirm-single-click flag is required"
+                .to_string(),
+        );
+    }
+    let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let mut canonical_list = Vec::new();
+    for m in machines {
+        let clean = canonical_gpu_machine_name(m);
+        if !canonical_list.contains(&clean) {
+            canonical_list.push(clean);
+        }
+    }
+    let mut held_locks = Vec::with_capacity(canonical_list.len());
+    for clean in &canonical_list {
+        let lock = GpuMachineLock::try_acquire_for_machine(clean)
+            .map_err(|e| format!("discard active batch checkpoint refused for '{clean}': {e}"))?;
+        held_locks.push(lock);
+    }
+    let mut results = Vec::with_capacity(canonical_list.len());
+    for clean in canonical_list {
+        let (discarded, backup) = discard_one_checkpoint_unlocked(workspace_dir, &clean)?;
+        results.push((clean, discarded, backup));
+    }
+    drop(held_locks);
+    Ok(results)
 }
 
 pub(crate) fn read_checkpoint(path: &Path) -> Result<Option<BatchActiveCheckpoint>, String> {

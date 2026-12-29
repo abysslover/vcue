@@ -41,8 +41,8 @@ pub use film_graph_builder::{
     REF2VA_UNET,
 };
 pub use gpu_batch_scheduler::{
-    gpu_machine_lock_path, partition_jobs_into_portions, GpuMachineLock, RenderBatchJob,
-    DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
+    canonical_gpu_machine_name, gpu_machine_lock_path, partition_jobs_into_portions,
+    GpuMachineLock, RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
 pub use model_dispatch::{
     plan_production_phase, prepare_gpu_job_ticket, BatchProductionPlan, ComfyUiPayloadBuilder,

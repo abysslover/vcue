@@ -1,7 +1,7 @@
 //! CLI handler for `vcue live-gpu-shot` enforcing single-click confirmation,
 //! `allow_live_gpu`, reserved GPU & `vcue_cluster.json` `allow: false` checks, single approved
-//! endpoint policy (permanently blocking `:18191`), MiniMax H3 film graph builder inputs, and
-//! full `--dry-run` graph output.
+//! endpoint policy (blocking `:18191` unless opted in via `approved_local_endpoint` for local
+//! nodes), MiniMax H3 film graph builder inputs, and full `--dry-run` graph output.
 
 use crate::cmd_helpers::parse_bool_flag;
 use crate::commands::{CommandOutcome, DispatchOptions};

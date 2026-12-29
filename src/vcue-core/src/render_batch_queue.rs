@@ -4,7 +4,7 @@
 //! - Policy `max_batch_jobs` fail-closed check: refuses ALL jobs (0 sent) if `gpu_policy.json`
 //!   lacks a positive `max_batch_jobs` or if the list exceeds it.
 //! - Per-job re-validation of `allow_live_gpu`, reserved GPU policy, `vcue_cluster.json`
-//!   `allow: false`, unconditional `:18191` block, `gen_08` guard, and graph/file integrity.
+//!   `allow: false`, policy-gated node-bound `:18191`, `gen_08` guard, and graph/file integrity.
 //! - Consecutive error stop (`4` errors stops the GPU queue) and per-job retry cap (`3` tries).
 //! - Skip-existing outputs + crash-safe `work/render_batch_active_<machine>.json` resume
 //!   (`GET /queue` -> `GET /history` check) guaranteeing 0 duplicate submissions and 0 missing
@@ -17,16 +17,18 @@ pub use crate::render_batch_multi::{
 };
 pub use crate::render_batch_prepare::load_render_batch_job_files;
 use crate::render_batch_prepare::{
-    job_waits_for_queued_output, persist_validated_output_file, register_output_in_project,
-    validate_and_prepare_job, validate_per_job_gpu_gates, validate_policy_batch_limit,
-    PersistBatchOutput,
+    job_input_paths, job_waits_for_queued_output, persist_validated_output_file,
+    register_output_in_project, validate_and_prepare_job, validate_per_job_gpu_gates,
+    validate_policy_batch_limit, PersistBatchOutput,
 };
 pub use crate::render_batch_resume::{
-    discard_batch_active_checkpoint, inspect_batch_active_checkpoint,
+    discard_batch_active_checkpoint, discard_batch_active_checkpoints,
+    inspect_batch_active_checkpoint,
 };
 use crate::render_batch_resume::{
-    active_checkpoint_path, build_recipe_for_batch, clear_checkpoint, try_resume_active_checkpoint,
-    write_checkpoint, BatchActiveCheckpoint, BATCH_DISCARD_HINT,
+    active_checkpoint_path, build_recipe_for_batch, clear_checkpoint,
+    scan_other_machine_active_outputs, try_resume_active_checkpoint, write_checkpoint,
+    BatchActiveCheckpoint, OutputClaimGuard, BATCH_DISCARD_HINT,
     STAGE_OUTPUT_WRITTEN_PENDING_REGISTER, STAGE_SUBMISSION_CONFIRMED, STAGE_SUBMISSION_UNCERTAIN,
 };
 use crate::still_image_correction::normalize_lexical_path;
@@ -34,7 +36,7 @@ use crate::v4_live_gpu_lock::mint_fresh_prompt_id;
 use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,9 +46,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    partition_jobs_into_portions, GpuMachineLock, LiveComfyAdapter, LiveComfySubmitRequest,
-    LiveGpuTimeouts, LivePollError, LivePromptSubmitError, RenderBatchJob,
-    DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
+    canonical_gpu_machine_name, partition_jobs_into_portions, GpuMachineLock, JobError,
+    LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError,
+    LivePromptSubmitError, RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS,
+    DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
 use vcue_model::GpuRole;
 
@@ -265,6 +268,7 @@ pub fn run_render_batch_queue(
     }
 
     let mut pending = Vec::new();
+    let other_active = scan_other_machine_active_outputs(workspace_dir, &[&cfg.machine_name]);
     for job in jobs {
         let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
         if resumed_out_norm.as_ref() == Some(&out_abs) {
@@ -272,15 +276,21 @@ pub fn run_render_batch_queue(
         }
         if out_abs.is_file() {
             skipped_existing += 1;
+        } else if other_active.contains_key(&out_abs) {
+            remaining.push(job.out.clone());
         } else {
             pending.push(job.clone());
         }
     }
 
-    let portions = partition_jobs_into_portions(pending, cfg.portion_budget_secs);
-    let mut portion_iter = portions.into_iter().peekable();
+    let mut failed_outs: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut claimed_by_other: Vec<String> = Vec::new();
+    let mut cross_portion_deferrals = 0usize;
+    let max_cross_portion_deferrals = pending.len().saturating_mul(2).saturating_add(4);
+    let mut portions: VecDeque<Vec<RenderBatchJob>> =
+        partition_jobs_into_portions(pending, cfg.portion_budget_secs).into();
 
-    while let Some(portion) = portion_iter.next() {
+    while let Some(portion) = portions.pop_front() {
         if cancel.load(Ordering::SeqCst) || stopped_on_consecutive_errors {
             for j in portion {
                 remaining.push(j.out);
@@ -303,30 +313,95 @@ pub fn run_render_batch_queue(
                 }
                 break;
             }
-            let out_abs = resolve_workspace_path(workspace_dir, &job.out);
+            let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
             if out_abs.is_file() {
                 skipped_existing += 1;
                 consecutive_deferrals = 0;
                 continue;
             }
 
-            // If this job depends on an earlier job's output that is still queued for retry in
-            // this portion, defer it behind that job instead of failing permanently.
-            let queued_outs: BTreeSet<PathBuf> = q
+            if scan_other_machine_active_outputs(workspace_dir, &[&cfg.machine_name])
+                .contains_key(&out_abs)
+            {
+                remaining.push(job.out);
+                consecutive_deferrals = 0;
+                continue;
+            }
+
+            let dep_failed = job_input_paths(workspace_dir, &job)
+                .into_iter()
+                .find_map(|p| {
+                    (!p.is_file())
+                        .then(|| failed_outs.get(&p).map(|r| (p.display().to_string(), r.clone())))
+                        .flatten()
+                });
+            if let Some((dep_path, reason)) = dep_failed {
+                let err_msg = format!("input '{dep_path}' failed: {reason}");
+                append_timing_row(
+                    workspace_dir,
+                    &json!({
+                        "out": job.out, "on": cfg.machine_name,
+                        "seconds": Value::Null, "all": 0, "left": q.len(), "error": err_msg,
+                    }),
+                );
+                failed_outs.insert(out_abs, err_msg);
+                failed.push(job.out);
+                consecutive_deferrals = 0;
+                continue;
+            }
+
+            // Defer behind any missing input still queued in this portion OR a later portion.
+            let queued_in_portion: BTreeSet<PathBuf> = q
                 .iter()
                 .map(|(j, _)| normalize_lexical_path(&resolve_workspace_path(workspace_dir, &j.out)))
                 .collect();
             if consecutive_deferrals <= q.len()
-                && job_waits_for_queued_output(workspace_dir, &job, &queued_outs)
+                && job_waits_for_queued_output(workspace_dir, &job, &queued_in_portion)
             {
                 q.push_back((job, tries));
                 consecutive_deferrals += 1;
                 continue;
             }
+            let queued_later: BTreeSet<PathBuf> = portions
+                .iter()
+                .flat_map(|p| p.iter())
+                .map(|j| normalize_lexical_path(&resolve_workspace_path(workspace_dir, &j.out)))
+                .collect();
+            if cross_portion_deferrals < max_cross_portion_deferrals
+                && job_waits_for_queued_output(workspace_dir, &job, &queued_later)
+            {
+                cross_portion_deferrals += 1;
+                portions.push_back(vec![job]);
+                consecutive_deferrals = 0;
+                continue;
+            }
             consecutive_deferrals = 0;
+
+            let claim = match OutputClaimGuard::try_claim(workspace_dir, &job.out, &cfg.machine_name)
+            {
+                Ok(Some(c)) => c,
+                Ok(None) => {
+                    claimed_by_other.push(job.out);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if out_abs.is_file() {
+                drop(claim);
+                skipped_existing += 1;
+                continue;
+            }
+            if scan_other_machine_active_outputs(workspace_dir, &[&cfg.machine_name])
+                .contains_key(&out_abs)
+            {
+                drop(claim);
+                remaining.push(job.out);
+                continue;
+            }
 
             let t0 = Instant::now();
             let res = run_one_batch_job(workspace_dir, &job, cfg, &ckpt_path, &cancel);
+            drop(claim);
             let all_secs = t0.elapsed().as_secs_f64().round() as u64;
 
             match res {
@@ -381,6 +456,7 @@ pub fn run_render_batch_queue(
                             "error": err_msg,
                         }),
                     );
+                    failed_outs.insert(out_abs, err_msg.clone());
                     failed.push(job.out);
                     return Err(format!(
                         "batch job output saved but shot registration failed (checkpoint preserved for register-only retry; {BATCH_DISCARD_HINT}): {err_msg}"
@@ -399,6 +475,7 @@ pub fn run_render_batch_queue(
                             "error": err_msg,
                         }),
                     );
+                    failed_outs.insert(out_abs, err_msg);
                     failed.push(job.out);
                     if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
                         stopped_on_consecutive_errors = true;
@@ -432,6 +509,7 @@ pub fn run_render_batch_queue(
                     if next_tries < MAX_BATCH_TRIES_PER_JOB {
                         q.push_back((job, next_tries));
                     } else {
+                        failed_outs.insert(out_abs, err_msg);
                         failed.push(job.out);
                     }
                     if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
@@ -449,7 +527,7 @@ pub fn run_render_batch_queue(
         }
 
         drop(_gpu_lock);
-        if portion_iter.peek().is_some()
+        if !portions.is_empty()
             && !stopped_on_consecutive_errors
             && !cancel.load(Ordering::SeqCst)
             && cfg.portion_release_pause_ms > 0
@@ -458,8 +536,17 @@ pub fn run_render_batch_queue(
         }
     }
 
+    for out in claimed_by_other {
+        let abs = resolve_workspace_path(workspace_dir, &out);
+        if abs.is_file() {
+            skipped_existing += 1;
+        } else {
+            remaining.push(out);
+        }
+    }
+
     Ok(BatchQueueRunReport {
-        machine: cfg.machine_name.clone(),
+        machine: canonical_gpu_machine_name(&cfg.machine_name),
         max_batch_jobs,
         total_jobs: jobs.len(),
         completed,
@@ -476,6 +563,20 @@ pub(crate) fn acquire_batch_lock(cfg: &RenderBatchQueueConfig) -> Result<GpuMach
     match &cfg.lock_path_override {
         Some(p) => GpuMachineLock::acquire_path(p).map_err(|e| e.to_string()),
         None => GpuMachineLock::acquire_for_machine(&cfg.machine_name).map_err(|e| e.to_string()),
+    }
+}
+
+pub(crate) fn try_acquire_batch_lock(
+    cfg: &RenderBatchQueueConfig,
+) -> Result<Option<GpuMachineLock>, String> {
+    let res = match &cfg.lock_path_override {
+        Some(p) => GpuMachineLock::try_acquire_path(p),
+        None => GpuMachineLock::try_acquire_for_machine(&cfg.machine_name),
+    };
+    match res {
+        Ok(lock) => Ok(Some(lock)),
+        Err(JobError::Task(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 

@@ -86,6 +86,32 @@ pub fn partition_jobs_into_portions(
     portions
 }
 
+/// Single canonical GPU lock/checkpoint stem for a node or machine name.
+/// Local node aliases (`"local"`, `"local_a6000"`, case-insensitive) always map to `"local"`
+/// so `render-batch-queue`, `live-gpu-still`, `live-gpu-shot`, and `go.py` all share
+/// `$TMPDIR/g9/local.lock` and `work/render_batch_active_local.json`.
+pub fn canonical_gpu_machine_name(node_or_machine: &str) -> String {
+    let trimmed = node_or_machine.trim();
+    if trimmed.eq_ignore_ascii_case("local") || trimmed.eq_ignore_ascii_case("local_a6000") {
+        return "local".to_string();
+    }
+    let clean: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "gpu1".to_string()
+    } else {
+        clean
+    }
+}
+
 /// Resolves the shared GPU lock file path `$TMPDIR/g9/<machine>.lock` matching `go.py`.
 /// Refuses to fall back when `TMPDIR` is unset or empty so VCUE always shares the exact lock
 /// directory with `go.py` and other processes.
@@ -96,17 +122,7 @@ pub fn gpu_machine_lock_path(machine: &str) -> JobResult<PathBuf> {
                 .to_string(),
         )
     })?;
-    let clean: String = machine
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let stem = if clean.is_empty() { "gpu1" } else { clean.as_str() };
+    let stem = canonical_gpu_machine_name(machine);
     Ok(PathBuf::from(tmpdir).join("g9").join(format!("{stem}.lock")))
 }
 
