@@ -23,9 +23,10 @@ use crate::v4_live_gpu_film::{
 };
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
-    mint_fresh_prompt_id, read_active_live_gpu_job, validate_resume_request_matches,
-    write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec, ServerJobPresence, TempFileGuard,
-    WorkspaceLiveLock, SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
+    clear_active_live_gpu_job_and_preserve_orphan, mint_fresh_prompt_id, read_active_live_gpu_job,
+    validate_resume_request_matches, write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec,
+    ServerJobPresence, TempFileGuard, WorkspaceLiveLock, SUBMISSION_STATE_CONFIRMED,
+    SUBMISSION_STATE_UNCERTAIN,
 };
 use crate::v4_live_gpu_workflow::{
     collect_all_shot_guard_paths, prepare_and_upload_live_workflow, resolve_workflow_template_path,
@@ -638,13 +639,19 @@ pub fn submit_single_live_gpu_job(
     //     RELOAD latest vcue_project.json + vcue_history.json, merge ONLY the new Take
     //     (+ conditional selected_take_id when frame count matches), push Undo snapshot of the
     //     latest state, and atomically save via `save_v4_workspace_pair_unlocked` (no self-deadlock!).
-    let _ws_lock = WorkspaceLockGuard::acquire(workspace_dir)?;
-    let (mut project, mut history) = load_v4_workspace(workspace_dir)?;
+    let _ws_lock = WorkspaceLockGuard::acquire(workspace_dir).map_err(|e| {
+        clear_active_live_gpu_job_and_preserve_orphan(workspace_dir, &format!("orphan_film_{}", req.shot_id), "mp4", &output.bytes, &tmp_path, &mut tmp_guard, e)
+    })?;
+    let (mut project, mut history) = load_v4_workspace(workspace_dir).map_err(|e| {
+        clear_active_live_gpu_job_and_preserve_orphan(workspace_dir, &format!("orphan_film_{}", req.shot_id), "mp4", &output.bytes, &tmp_path, &mut tmp_guard, e)
+    })?;
     let shot_latest = project
         .shot(&req.shot_id)
         .ok_or_else(|| {
-            clear_active_live_gpu_job(workspace_dir);
-            format!("shot '{}' was deleted while live GPU render ran", req.shot_id)
+            clear_active_live_gpu_job_and_preserve_orphan(
+                workspace_dir, &format!("orphan_film_{}", req.shot_id), "mp4", &output.bytes,
+                &tmp_path, &mut tmp_guard, format!("shot '{}' was deleted while live GPU render ran", req.shot_id),
+            )
         })?
         .clone();
 

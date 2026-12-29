@@ -296,6 +296,30 @@ pub fn write_active_live_gpu_job(
         .map_err(|e| format!("save {}: {e}", path.display()))
 }
 
+pub(crate) fn clear_active_live_gpu_job_and_preserve_orphan(
+    workspace_dir: &Path,
+    prefix: &str,
+    ext: &str,
+    bytes: &[u8],
+    tmp_path: &Path,
+    tmp_guard: &mut TempFileGuard,
+    reason: String,
+) -> String {
+    let note = match crate::still_image_correction::preserve_bytes_unique(
+        &workspace_dir.join("work"),
+        prefix,
+        ext,
+        bytes,
+    ) {
+        Ok(p) => format!("generated {ext} preserved at '{}'", p.display()),
+        Err(pe) => format!("failed to preserve {ext} under work/: {pe}"),
+    };
+    let _ = fs::remove_file(tmp_path);
+    tmp_guard.disarm();
+    clear_active_live_gpu_job(workspace_dir);
+    format!("{reason}; {note} and active job record cleared")
+}
+
 /// Removes `work/live_gpu_active.json` if it exists.
 pub fn clear_active_live_gpu_job(workspace_dir: &Path) {
     let path = active_job_path(workspace_dir);

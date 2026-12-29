@@ -748,3 +748,45 @@ fn r20_p2_shared_gpu_lock_blocks_live_shot_and_still_and_requires_tmpdir() {
     assert!(!s_no_tmp.ok, "live-gpu-still must refuse unset TMPDIR");
     assert_eq!(srv.post_count(), 0);
 }
+
+#[test]
+fn r23_p2_deleted_shot_during_film_render_preserves_mp4_in_work_and_clears_active() {
+    let png = minimal_png([2, 3, 4]);
+    let mp4_bytes = synth_mp4_bytes(&temp_ws("r23_mp4"));
+    let srv = R20FakeServer::start(Duration::from_millis(850), png.clone(), mp4_bytes.clone());
+    let (ws, pol, tmp) = setup_ws("r23_del_film", &srv.url(), 10);
+    let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
+    {
+        let (mut proj, hist) = v4_workflow::load_v4_workspace(&ws).unwrap();
+        for s in &mut proj.shots { s.duration_frames = 22; }
+        v4_workflow::save_v4_workspace_pair(&ws, &proj, &hist).unwrap();
+    }
+    fs::create_dir_all(ws.join("pose")).unwrap();
+    fs::write(ws.join("pose/src.png"), &png).unwrap();
+    let pf = ws.join("p.txt");
+    fs::write(&pf, "test film").unwrap();
+    let ws_del = ws.clone();
+    let deleter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(250));
+        let pp = ws_del.join("vcue_project.json");
+        let mut p: Value = serde_json::from_str(&fs::read_to_string(&pp).unwrap()).unwrap();
+        p["shots"].as_array_mut().unwrap().retain(|s| s["id"].as_str() != Some(SAMPLE_SHOT1_ID));
+        p["takes"].as_array_mut().unwrap().retain(|t| t["shot_id"].as_str() != Some(SAMPLE_SHOT1_ID));
+        p["chapter"]["shot_ids"].as_array_mut().unwrap().retain(|id| id.as_str() != Some(SAMPLE_SHOT1_ID));
+        p["chapter"]["bgm_regions"] = json!([]);
+        fs::write(&pp, serde_json::to_string_pretty(&p).unwrap()).unwrap();
+    });
+    let (ws_s, pf_s, ep_s) = (ws.display().to_string(), pf.display().to_string(), srv.url());
+    let res = invoke_cli(&["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--prompt-file", &pf_s, "--seed", "1", "--steps", "4", "--first", "pose/src.png", "--confirm-single-click", "--endpoint", &ep_s]);
+    deleter.join().unwrap();
+    assert!(!res.ok, "deleted shot film render must return error");
+    assert!(!ws.join(LIVE_GPU_ACTIVE_REL_PATH).is_file(), "active record must be cleared");
+    let orphans: Vec<PathBuf> = fs::read_dir(ws.join("work")).unwrap().flatten().map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.starts_with("orphan_film_") && n.ends_with(".mp4")))
+        .collect();
+    assert_eq!(orphans.len(), 1, "must preserve generated MP4 under work/");
+    assert_eq!(fs::read(&orphans[0]).unwrap(), mp4_bytes);
+    assert!(res.human_text.contains(&orphans[0].display().to_string()), "error must report orphan MP4 path: {}", res.human_text);
+    let next = invoke_cli(&["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT2_ID, "--prompt-file", &pf_s, "--seed", "1", "--steps", "4", "--first", "pose/src.png", "--confirm-single-click", "--endpoint", &ep_s]);
+    assert!(next.ok, "subsequent shot film render must not be blocked: {}", next.human_text);
+}
