@@ -51,6 +51,7 @@
   "plan.dur_minus_5s": "-5s",
   "plan.dur_plus_5s": "+5s",
   "plan.shot_title": "Shot Title",
+  "plan.editing_shot_badge_fmt": "Editing #{n}",
   "plan.shot_title_placeholder": "Click to edit shot title...",
   "plan.visual_prompt": "Visual Prompt",
   "plan.visual_prompt_placeholder": "Click to enter visual direction prompt...",

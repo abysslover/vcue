@@ -356,6 +356,7 @@ fn still_job(out: &str, seed: u64, img: &Path) -> RenderBatchJob {
         }),
         shot_id: None,
         tier: None,
+        select: true,
     }
 }
 

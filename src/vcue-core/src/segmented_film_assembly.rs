@@ -565,11 +565,31 @@ impl SegmentedFilmPlan {
                     seg.label, seg.render_frames
                 ));
             }
-            if seg.steps != 4 && seg.steps != 8 {
+            if seg.steps != 4 && seg.steps != 8 && seg.steps != 20 {
                 return Err(format!(
-                    "segment '{}' steps must be 4 or 8 (got {})",
+                    "segment '{}' steps must be 4, 8, or 20 (got {})",
                     seg.label, seg.steps
                 ));
+            }
+            if seg.steps == 20 {
+                if !seg.ref_images.is_empty() || seg.guide_video.is_some() || seg.guide_slice.is_some() {
+                    return Err(format!(
+                        "segment '{}' 20-step final mode does not support ref_images or guide_video/guide_slice",
+                        seg.label
+                    ));
+                }
+                if seg.first_image.is_none() {
+                    return Err(format!(
+                        "segment '{}' 20-step final mode requires first_image",
+                        seg.label
+                    ));
+                }
+                if matches!(seg.voice, SegmentVoice::None) {
+                    return Err(format!(
+                        "segment '{}' 20-step final mode requires voice audio",
+                        seg.label
+                    ));
+                }
             }
             if seg.trim_start >= seg.trim_end || seg.trim_end > seg.render_frames {
                 return Err(format!(

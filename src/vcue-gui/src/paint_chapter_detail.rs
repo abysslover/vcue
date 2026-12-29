@@ -49,8 +49,31 @@ pub(crate) fn paint_chapter_shot_inspector(
     };
 
     let fps = state.project.chapter.fps.max(1) as i32;
+    let editing_shot_badge = |target: TextInputTarget| -> Option<String> {
+        if state.focused_text_input != Some(target) {
+            return None;
+        }
+        let bound_id = state.text_cursor.entity_id.as_deref()?;
+        if bound_id == shot.id {
+            return None;
+        }
+        let n = state
+            .project
+            .chapter
+            .shot_ids
+            .iter()
+            .position(|id| id == bound_id)
+            .map(|i| (i + 1).to_string())
+            .unwrap_or_else(|| bound_id.to_string());
+        Some(i18n.tf("plan.editing_shot_badge_fmt", &[("n", &n)]))
+    };
 
     // 1. Editable Shot Title
+    let title_badge = editing_shot_badge(TextInputTarget::ShotTitle);
+    let title_hdr = match &title_badge {
+        Some(b) => format!("{} ({b})", i18n.t("plan.shot_title")),
+        None => i18n.t("plan.shot_title").to_string(),
+    };
     controls.text_styled(
         fs,
         swash,
@@ -60,10 +83,10 @@ pub(crate) fn paint_chapter_shot_inspector(
         rx,
         ry,
         (rx + rw) as i32,
-        i18n.t("plan.shot_title"),
+        &title_hdr,
         true,
         82,
-        color_from_argb(TEXT_MUTED),
+        color_from_argb(if title_badge.is_some() { ACCENT_AMBER } else { TEXT_MUTED }),
     );
     ry += 18.0;
     let editing_title = state.focused_text_input == Some(TextInputTarget::ShotTitle);
@@ -203,6 +226,11 @@ pub(crate) fn paint_chapter_shot_inspector(
     ry = tier_row_y + 32.0;
 
     // 3. Editable Visual Prompt / Direction
+    let prompt_badge = editing_shot_badge(TextInputTarget::ShotPrompt);
+    let prompt_hdr = match &prompt_badge {
+        Some(b) => format!("{} ({b})", i18n.t("plan.visual_prompt")),
+        None => i18n.t("plan.visual_prompt").to_string(),
+    };
     controls.text_styled(
         fs,
         swash,
@@ -212,10 +240,10 @@ pub(crate) fn paint_chapter_shot_inspector(
         rx,
         ry,
         (rx + rw) as i32,
-        i18n.t("plan.visual_prompt"),
+        &prompt_hdr,
         true,
         82,
-        color_from_argb(TEXT_MUTED),
+        color_from_argb(if prompt_badge.is_some() { ACCENT_AMBER } else { TEXT_MUTED }),
     );
     ry += 18.0;
     let editing_prompt = state.focused_text_input == Some(TextInputTarget::ShotPrompt);

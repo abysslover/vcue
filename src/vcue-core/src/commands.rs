@@ -19,6 +19,7 @@ use crate::v4_cli_pipeline::{
     cmd_run_stage, cmd_tier_plan, cmd_tier_set,
 };
 use crate::v4_remarks_cli::cmd_remarks;
+use crate::v4_select_take::cmd_select_take;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -128,6 +129,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "import-v4" => cmd_import_v4(&root, args, opts),
         "import-plan" => cmd_import_plan(&root, args, opts),
         "import-take" => cmd_import_take(&root, args, opts),
+        "select-take" => cmd_select_take(&root, args, opts),
         "import-voice" => cmd_import_voice(&root, args, opts),
         "import-bgm-plan" => cmd_import_bgm_plan(&root, args, opts),
         "bgm-label" => cmd_bgm_label(&root, args, opts),

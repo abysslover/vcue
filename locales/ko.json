@@ -51,6 +51,7 @@
   "plan.dur_minus_5s": "-5초",
   "plan.dur_plus_5s": "+5초",
   "plan.shot_title": "샷 제목",
+  "plan.editing_shot_badge_fmt": "#{n} 편집 중",
   "plan.shot_title_placeholder": "클릭하여 샷 제목을 입력하세요...",
   "plan.visual_prompt": "영상 연출 프롬프트",
   "plan.visual_prompt_placeholder": "클릭하여 영상 연출 프롬프트를 입력하세요...",

@@ -135,7 +135,7 @@ fn make_take(
             prompt: "test prompt".to_string(),
             seed: s,
             inputs: Vec::new(),
-            role_inputs: Vec::new(),
+            steps: None, role_inputs: Vec::new(),
         }),
         quality_tier: tier,
         first_frame_sha256: None,

@@ -24,7 +24,7 @@ use crate::v4_live_gpu_film::{
     resolve_request_prompt,
 };
 use crate::v4_live_gpu_lock::{
-    build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
+    check_server_still_knows_job, clear_active_live_gpu_job, create_unique_temp_download_file,
     clear_active_live_gpu_job_and_preserve_orphan, mint_fresh_prompt_id, read_active_live_gpu_job,
     validate_resume_request_matches, write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec,
     ServerJobPresence, TempFileGuard, WorkspaceLiveLock, SUBMISSION_STATE_CONFIRMED,
@@ -39,7 +39,7 @@ use crate::v4_pipeline_backends::{
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
 use crate::v4_workspace_merge::WorkspaceLockGuard;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,6 +102,8 @@ pub struct SingleLiveGpuJobRequest {
     pub negative_prompt_extra: Vec<String>,
     pub seed: Option<u64>,
     pub steps_override: Option<u32>,
+    pub width_override: Option<u32>,
+    pub height_override: Option<u32>,
     pub workflow_template_path: Option<PathBuf>,
     pub require_external_workflow_template: bool,
     pub target_endpoint: String,
@@ -128,6 +130,8 @@ impl SingleLiveGpuJobRequest {
             negative_prompt_extra: Vec::new(),
             seed: None,
             steps_override: None,
+            width_override: None,
+            height_override: None,
             workflow_template_path: None,
             require_external_workflow_template: cfg!(not(feature = "test-loopback")),
             target_endpoint: String::new(),
@@ -275,10 +279,8 @@ pub fn submit_single_live_gpu_job(
     let template_abs_opt =
         resolve_workflow_template_path(workspace_dir, req.workflow_template_path.as_deref());
     let is_film_mode = matches!(req.mode, LiveGpuRenderMode::FilmGraph(_));
-    if req.steps_override.is_some() && !is_film_mode {
-        return Err(
-            "--steps cannot be used with external --workflow-template or non-film mode".to_string(),
-        );
+    if (req.steps_override.is_some() || req.width_override.is_some() || req.height_override.is_some()) && !is_film_mode {
+        return Err("--steps/--width/--height cannot be used with external --workflow-template or non-film mode".to_string());
     }
     let require_external_template =
         !is_film_mode && (cfg!(not(feature = "test-loopback")) || req.require_external_workflow_template);
@@ -437,6 +439,8 @@ pub fn submit_single_live_gpu_job(
                 prompt_file_ref.clone(),
                 req.seed,
                 req.steps_override,
+                req.width_override,
+                req.height_override,
                 film,
                 Some((
                     &effective_endpoint,
@@ -613,11 +617,9 @@ pub fn submit_single_live_gpu_job(
     };
 
     // 9. Stage to RAII-cleaned temp file + verify with ffprobe BEFORE touching project state
-    let tmp_path = build_temp_download_path(workspace_dir);
+    let (tmp_path, mut f) = create_unique_temp_download_file(workspace_dir, "mp4")?;
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     {
-        let mut f = File::create(&tmp_path)
-            .map_err(|e| format!("create temp download {}: {e}", tmp_path.display()))?;
         f.write_all(&output.bytes)
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("write temp download {}: {e}", tmp_path.display()))?;
@@ -733,6 +735,7 @@ pub fn submit_single_live_gpu_job(
             workflow_sha: payload_sha256,
             prompt: prompt_text,
             seed: seed_used,
+            steps: is_film_mode.then_some(incoming_fp.steps),
             inputs: inputs_used,
             role_inputs: role_inputs_used,
         }),

@@ -397,7 +397,7 @@ fn p1_1_and_p1_3_flags_steps_unknown_guidance_and_duplicate_refusals() {
         &dry,
     );
     assert!(!std_24.ok, "24-step profile must be refused on film builder");
-    assert!(std_24.human_text.contains("4 or 8"));
+    assert!(std_24.human_text.contains("4, 8, or 20"));
 
     // With explicit --steps 8, --tier standard succeeds with 8-step LoRA
     let std_8 = dispatch(

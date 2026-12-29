@@ -488,7 +488,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
                 .to_string(),
             seed: 90207,
             inputs: shot1_recipe_inputs,
-            role_inputs: Vec::new(),
+            steps: None, role_inputs: Vec::new(),
         }),
         quality_tier: Some(QualityTier::Standard),
         first_frame_sha256: None,

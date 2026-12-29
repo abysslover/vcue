@@ -97,6 +97,11 @@ pub fn is_valid_h3_frame_count(frames: u32) -> bool {
     frames >= 5 && (frames - 5) % 17 == 0
 }
 
+/// Valid MiniMax H3 film step counts: 4-step turbo, 8-step turbo, or 20-step final (no LoRA).
+pub fn is_valid_film_steps(steps: u32) -> bool {
+    matches!(steps, 4 | 8 | 20)
+}
+
 fn validate_non_empty_filename(label: &str, name: &str) -> JobResult<()> {
     if name.trim().is_empty() {
         return Err(JobError::Task(format!(
@@ -135,11 +140,33 @@ pub fn validate_film_graph_spec(spec: &FilmGraphSpec) -> JobResult<()> {
             spec.frames
         )));
     }
-    if spec.steps != 4 && spec.steps != 8 {
+    if !is_valid_film_steps(spec.steps) {
         return Err(JobError::Task(format!(
-            "film graph refused: steps must be 4 or 8 (got {})",
+            "film graph refused: steps must be 4, 8, or 20 (got {})",
             spec.steps
         )));
+    }
+    if spec.steps == 20 {
+        if !spec.ref_images.is_empty() {
+            return Err(JobError::Task(
+                "film graph refused: 20-step final mode does not support ref_images (FL2VA first[+last]+voice only)".to_string(),
+            ));
+        }
+        if spec.guide_video.is_some() {
+            return Err(JobError::Task(
+                "film graph refused: 20-step final mode does not support guide_video (FL2VA first[+last]+voice only)".to_string(),
+            ));
+        }
+        if spec.first_image.is_none() {
+            return Err(JobError::Task(
+                "film graph refused: 20-step final mode requires first_image".to_string(),
+            ));
+        }
+        if spec.voice_audio.is_none() {
+            return Err(JobError::Task(
+                "film graph refused: 20-step final mode requires voice_audio".to_string(),
+            ));
+        }
     }
     if spec.ref_images.len() > MAX_FILM_REF_IMAGES {
         return Err(JobError::Task(format!(
@@ -170,22 +197,9 @@ pub fn validate_film_graph_spec(spec: &FilmGraphSpec) -> JobResult<()> {
 pub fn build_film_graph(spec: &FilmGraphSpec) -> JobResult<Value> {
     validate_film_graph_spec(spec)?;
 
-    let use_ref2va = spec.uses_ref2va();
-    let (unet, lora) = if use_ref2va {
-        let lora = if spec.steps == 8 {
-            REF2VA_LORA_8STEP
-        } else {
-            REF2VA_LORA_4STEP
-        };
-        (REF2VA_UNET, lora)
-    } else {
-        let lora = if spec.steps == 8 {
-            FL2VA_LORA_8STEP
-        } else {
-            FL2VA_LORA_4STEP
-        };
-        (FL2VA_UNET, lora)
-    };
+    let is_final_20 = spec.steps == 20;
+    let use_ref2va = !is_final_20 && spec.uses_ref2va();
+    let unet = if use_ref2va { REF2VA_UNET } else { FL2VA_UNET };
 
     let mut nodes = Map::new();
     insert_node(
@@ -194,18 +208,34 @@ pub fn build_film_graph(spec: &FilmGraphSpec) -> JobResult<Value> {
         "UNETLoader",
         json!({ "unet_name": unet, "weight_dtype": "default" }),
     );
-    insert_node(
-        &mut nodes,
-        "2",
-        "LoraLoaderModelOnly",
-        json!({ "model": ["1", 0], "lora_name": lora, "strength_model": 1.0 }),
-    );
-    insert_node(
-        &mut nodes,
-        "3",
-        "MiniMaxH3SigmaShift",
-        json!({ "model": ["2", 0], "shift_video": 6.0, "shift_audio": 3.0 }),
-    );
+    if is_final_20 {
+        insert_node(
+            &mut nodes,
+            "3",
+            "MiniMaxH3SigmaShift",
+            json!({ "model": ["1", 0], "shift_video": 12.0, "shift_audio": 3.0 }),
+        );
+    } else {
+        let lora = if use_ref2va {
+            if spec.steps == 8 { REF2VA_LORA_8STEP } else { REF2VA_LORA_4STEP }
+        } else if spec.steps == 8 {
+            FL2VA_LORA_8STEP
+        } else {
+            FL2VA_LORA_4STEP
+        };
+        insert_node(
+            &mut nodes,
+            "2",
+            "LoraLoaderModelOnly",
+            json!({ "model": ["1", 0], "lora_name": lora, "strength_model": 1.0 }),
+        );
+        insert_node(
+            &mut nodes,
+            "3",
+            "MiniMaxH3SigmaShift",
+            json!({ "model": ["2", 0], "shift_video": 6.0, "shift_audio": 3.0 }),
+        );
+    }
     insert_node(
         &mut nodes,
         "4",
@@ -347,7 +377,7 @@ pub fn build_film_graph(spec: &FilmGraphSpec) -> JobResult<Value> {
         &mut nodes,
         "9",
         "KSamplerSelect",
-        json!({ "sampler_name": "res_multistep" }),
+        json!({ "sampler_name": if is_final_20 { "euler" } else { "res_multistep" } }),
     );
     insert_node(
         &mut nodes,
@@ -397,17 +427,22 @@ pub fn build_film_graph(spec: &FilmGraphSpec) -> JobResult<Value> {
         "CreateVideo",
         json!({ "images": ["14", 0], "fps": 24.0 }),
     );
-    insert_node(
-        &mut nodes,
-        "19",
-        "SaveVideo",
+    let save_video_inputs = if is_final_20 {
+        json!({
+            "video": ["18", 0],
+            "filename_prefix": spec.filename_prefix,
+            "format": "auto",
+            "format.codec": "auto"
+        })
+    } else {
         json!({
             "video": ["18", 0],
             "filename_prefix": spec.filename_prefix,
             "format": "auto",
             "codec": "auto"
-        }),
-    );
+        })
+    };
+    insert_node(&mut nodes, "19", "SaveVideo", save_video_inputs);
 
     let graph = Value::Object(nodes);
     validate_compiled_comfy_graph(&graph)?;

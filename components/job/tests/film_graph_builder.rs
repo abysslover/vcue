@@ -171,6 +171,179 @@ fn refuses_invalid_specs_and_broken_compiled_graphs() {
         "2": { "class_type": "CLIPTextEncode", "inputs": { "text": "prefix {{unreplaced}}" } }
     });
     assert!(validate_compiled_comfy_graph(&bad_placeholder).is_err());
+
+    // 20-step final mode refusals: refs, guide, missing first, missing voice, invalid steps
+    let mut s20 = FilmGraphSpec::new("Calm dawn.", 100, 1344, 768, 56, 20);
+    s20.first_image = Some("a.png".into());
+    s20.voice_audio = Some("v.wav".into());
+    assert!(build_film_graph(&s20).is_ok());
+
+    let mut with_ref = s20.clone();
+    with_ref.ref_images = vec!["r0.png".into()];
+    assert!(build_film_graph(&with_ref).is_err(), "20-step must refuse ref_images");
+
+    let mut with_guide = s20.clone();
+    with_guide.guide_video = Some("g.mp4".into());
+    assert!(build_film_graph(&with_guide).is_err(), "20-step must refuse guide_video");
+
+    let mut no_first = s20.clone();
+    no_first.first_image = None;
+    assert!(build_film_graph(&no_first).is_err(), "20-step must refuse missing first_image");
+
+    let mut no_voice = s20.clone();
+    no_voice.voice_audio = None;
+    assert!(build_film_graph(&no_voice).is_err(), "20-step must refuse missing voice_audio");
+
+    for bad_steps in [0, 1, 12, 16, 24] {
+        let mut sb = s20.clone();
+        sb.steps = bad_steps;
+        assert!(build_film_graph(&sb).is_err(), "steps={bad_steps} must be refused");
+    }
+}
+
+/// Canonicalize a ComfyUI graph by recursively inlining every `[node_id, output_idx]` edge
+/// from the root `SaveVideo` node so two graphs with different arbitrary node IDs are compared
+/// strictly on `class_type`, links, and literal values (ignoring prompt/media/seed/dims/prefix).
+fn canonical_from_save_video(graph: &Value) -> Value {
+    let nodes = graph.as_object().expect("graph object");
+    let (save_id, _) = nodes
+        .iter()
+        .find(|(_, v)| v.get("class_type").and_then(Value::as_str) == Some("SaveVideo"))
+        .expect("SaveVideo node");
+    fn expand(nodes: &serde_json::Map<String, Value>, id: &str) -> Value {
+        let node = nodes.get(id).expect("linked node exists");
+        let ct = node["class_type"].as_str().unwrap();
+        let mut inputs = serde_json::Map::new();
+        for (k, v) in node["inputs"].as_object().unwrap() {
+            let norm = if let Some(arr) = v.as_array() {
+                if arr.len() == 2 && arr[0].is_string() && arr[1].is_u64() {
+                    json!({ "link_from": expand(nodes, arr[0].as_str().unwrap()), "out": arr[1] })
+                } else {
+                    v.clone()
+                }
+            } else {
+                match (ct, k.as_str()) {
+                    ("LoadImage", "image") | ("LoadAudio", "audio") | ("LoadVideo", "file") => json!("<MEDIA>"),
+                    ("SaveVideo", "filename_prefix") => json!("<PREFIX>"),
+                    ("RandomNoise", "noise_seed") => json!("<SEED>"),
+                    ("MiniMaxH3ImageToVideo" | "MiniMaxH3ReferenceToVideo", "prompt") => json!("<PROMPT>"),
+                    ("MiniMaxH3ImageToVideo" | "MiniMaxH3ReferenceToVideo", "width") => json!("<W>"),
+                    ("MiniMaxH3ImageToVideo" | "MiniMaxH3ReferenceToVideo", "height") => json!("<H>"),
+                    ("MiniMaxH3ImageToVideo" | "MiniMaxH3ReferenceToVideo", "length") => json!("<LEN>"),
+                    _ => v.clone(),
+                }
+            };
+            inputs.insert(k.clone(), norm);
+        }
+        json!({ "class_type": ct, "inputs": inputs })
+    }
+    expand(nodes, save_id)
+}
+
+#[test]
+fn steps_20_final_matches_reference_topology_and_last_frame_delta() {
+    // Reference structure mirroring video_final_first_frame_audio.json (node IDs 1,4,5,150,3,7,400,405,406,8,9,10,11,12,14,18,19)
+    let reference = json!({
+        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "weight_dtype": "default" } },
+        "4": { "class_type": "CLIPLoader", "inputs": { "clip_name": "H3/qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors", "type": "minimax", "device": "default" } },
+        "5": { "class_type": "VAELoader", "inputs": { "vae_name": "minimax_h3_video_vae_fp16.safetensors" } },
+        "150": { "class_type": "LoadImage", "inputs": { "image": "ref_first.png" } },
+        "3": { "class_type": "MiniMaxH3SigmaShift", "inputs": { "model": ["1", 0], "shift_video": 12.0, "shift_audio": 3.0 } },
+        "7": { "class_type": "MiniMaxH3ImageToVideo", "inputs": { "clip": ["4", 0], "vae": ["5", 0], "prompt": "p", "width": 1344, "height": 768, "length": 56, "first_frame": ["150", 0] } },
+        "400": { "class_type": "LoadAudio", "inputs": { "audio": "ref_voice.wav" } },
+        "405": { "class_type": "VAELoader", "inputs": { "vae_name": "minimax_h3_audio_vae_fp32.safetensors" } },
+        "406": { "class_type": "MiniMaxH3AddGuide", "inputs": { "positive": ["7", 0], "latent": ["7", 1], "audio_vae": ["405", 0], "audio": ["400", 0], "frame_idx": 0 } },
+        "8": { "class_type": "BasicGuider", "inputs": { "model": ["3", 0], "conditioning": ["406", 0] } },
+        "9": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "euler" } },
+        "10": { "class_type": "BasicScheduler", "inputs": { "model": ["3", 0], "scheduler": "simple", "steps": 20, "denoise": 1.0 } },
+        "11": { "class_type": "RandomNoise", "inputs": { "noise_seed": 12345 } },
+        "12": { "class_type": "SamplerCustomAdvanced", "inputs": { "noise": ["11", 0], "guider": ["8", 0], "sampler": ["9", 0], "sigmas": ["10", 0], "latent_image": ["7", 1] } },
+        "14": { "class_type": "VAEDecodeTiled", "inputs": { "samples": ["12", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 64, "temporal_size": 32, "temporal_overlap": 8 } },
+        "18": { "class_type": "CreateVideo", "inputs": { "images": ["14", 0], "fps": 24.0 } },
+        "19": { "class_type": "SaveVideo", "inputs": { "video": ["18", 0], "filename_prefix": "out", "format": "auto", "format.codec": "auto" } }
+    });
+
+    let mut spec = FilmGraphSpec::new("Warm morning hilltop breeze.", 2026122988, 1344, 768, 56, 20);
+    spec.first_image = Some("mg_aaaaaaaaaaaaaaaaaaaa.png".into());
+    spec.voice_audio = Some("mg_bbbbbbbbbbbbbbbbbbbb.wav".into());
+    let built = build_film_graph(&spec).expect("20-step first+voice graph");
+
+    assert_eq!(built.as_object().unwrap().len(), 17);
+    assert!(built.get("2").is_none(), "20-step final graph must have NO LoraLoaderModelOnly");
+    assert_eq!(canonical_from_save_video(&built), canonical_from_save_video(&reference));
+
+    // Adding last_image adds ONLY LoadImage ("51") + MiniMaxH3ImageToVideo.last_frame
+    let mut spec_last = spec.clone();
+    spec_last.last_image = Some("mg_cccccccccccccccccccc.png".into());
+    let built_last = build_film_graph(&spec_last).expect("20-step first+last+voice graph");
+    assert_eq!(built_last.as_object().unwrap().len(), 18);
+    assert_eq!(built_last["51"], json!({ "class_type": "LoadImage", "inputs": { "image": "mg_cccccccccccccccccccc.png" } }));
+    assert_eq!(built_last["7"]["inputs"]["last_frame"], json!(["51", 0]));
+
+    let mut stripped = built_last.clone();
+    stripped.as_object_mut().unwrap().remove("51");
+    stripped["7"]["inputs"].as_object_mut().unwrap().remove("last_frame");
+    assert_eq!(stripped, built, "only LoadImage(51) and last_frame input may differ");
+}
+
+#[test]
+fn steps_4_and_8_graphs_match_frozen_pre_0036_baseline_exactly() {
+    // Frozen pre-0.0.36 baseline for 4-step FL2VA (first + voice)
+    let mut s4 = FilmGraphSpec::new("Quiet dusk light.", 11, 672, 384, 56, 4);
+    s4.first_image = Some("first.png".into());
+    s4.voice_audio = Some("voice.wav".into());
+    let g4 = build_film_graph(&s4).expect("4-step fl2va");
+    let expected_4 = json!({
+        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": FL2VA_UNET, "weight_dtype": "default" } },
+        "2": { "class_type": "LoraLoaderModelOnly", "inputs": { "model": ["1", 0], "lora_name": FL2VA_LORA_4STEP, "strength_model": 1.0 } },
+        "3": { "class_type": "MiniMaxH3SigmaShift", "inputs": { "model": ["2", 0], "shift_video": 6.0, "shift_audio": 3.0 } },
+        "4": { "class_type": "CLIPLoader", "inputs": { "clip_name": H3_CLIP_NAME, "type": "minimax", "device": "default" } },
+        "5": { "class_type": "VAELoader", "inputs": { "vae_name": H3_VIDEO_VAE } },
+        "50": { "class_type": "LoadImage", "inputs": { "image": "first.png" } },
+        "7": { "class_type": "MiniMaxH3ImageToVideo", "inputs": { "clip": ["4", 0], "vae": ["5", 0], "prompt": "Quiet dusk light.", "width": 672, "height": 384, "length": 56, "first_frame": ["50", 0] } },
+        "95": { "class_type": "LoadAudio", "inputs": { "audio": "voice.wav" } },
+        "96": { "class_type": "VAELoader", "inputs": { "vae_name": H3_AUDIO_VAE } },
+        "97": { "class_type": "MiniMaxH3AddGuide", "inputs": { "positive": ["7", 0], "latent": ["7", 1], "audio_vae": ["96", 0], "audio": ["95", 0], "frame_idx": 0 } },
+        "8": { "class_type": "BasicGuider", "inputs": { "model": ["3", 0], "conditioning": ["97", 0] } },
+        "9": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "res_multistep" } },
+        "10": { "class_type": "BasicScheduler", "inputs": { "model": ["3", 0], "scheduler": "simple", "steps": 4, "denoise": 1.0 } },
+        "11": { "class_type": "RandomNoise", "inputs": { "noise_seed": 11 } },
+        "12": { "class_type": "SamplerCustomAdvanced", "inputs": { "noise": ["11", 0], "guider": ["8", 0], "sampler": ["9", 0], "sigmas": ["10", 0], "latent_image": ["7", 1] } },
+        "14": { "class_type": "VAEDecodeTiled", "inputs": { "samples": ["12", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 64, "temporal_size": 32, "temporal_overlap": 8 } },
+        "18": { "class_type": "CreateVideo", "inputs": { "images": ["14", 0], "fps": 24.0 } },
+        "19": { "class_type": "SaveVideo", "inputs": { "video": ["18", 0], "filename_prefix": "mg_film", "format": "auto", "codec": "auto" } }
+    });
+    assert_eq!(g4, expected_4, "4-step FL2VA graph JSON must remain byte-identical to pre-0.0.36");
+
+    // Frozen pre-0.0.36 baseline for 8-step Ref2VA (first + ref0 + voice)
+    let mut s8 = FilmGraphSpec::new("Quiet dusk light.", 22, 672, 384, 73, 8);
+    s8.first_image = Some("first.png".into());
+    s8.ref_images = vec!["ref0.png".into()];
+    s8.voice_audio = Some("voice.wav".into());
+    let g8 = build_film_graph(&s8).expect("8-step ref2va");
+    let expected_8 = json!({
+        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": REF2VA_UNET, "weight_dtype": "default" } },
+        "2": { "class_type": "LoraLoaderModelOnly", "inputs": { "model": ["1", 0], "lora_name": REF2VA_LORA_8STEP, "strength_model": 1.0 } },
+        "3": { "class_type": "MiniMaxH3SigmaShift", "inputs": { "model": ["2", 0], "shift_video": 6.0, "shift_audio": 3.0 } },
+        "4": { "class_type": "CLIPLoader", "inputs": { "clip_name": H3_CLIP_NAME, "type": "minimax", "device": "default" } },
+        "5": { "class_type": "VAELoader", "inputs": { "vae_name": H3_VIDEO_VAE } },
+        "50": { "class_type": "LoadImage", "inputs": { "image": "first.png" } },
+        "70": { "class_type": "LoadImage", "inputs": { "image": "ref0.png" } },
+        "7": { "class_type": "MiniMaxH3ReferenceToVideo", "inputs": { "clip": ["4", 0], "vae": ["5", 0], "ref_image_size": "match", "ref_images.ref_image_0": ["70", 0], "prompt": "Quiet dusk light.", "width": 672, "height": 384, "length": 73 } },
+        "80": { "class_type": "MiniMaxH3AddGuide", "inputs": { "positive": ["7", 0], "latent": ["7", 1], "vae": ["5", 0], "image": ["50", 0], "frame_idx": 0 } },
+        "95": { "class_type": "LoadAudio", "inputs": { "audio": "voice.wav" } },
+        "96": { "class_type": "VAELoader", "inputs": { "vae_name": H3_AUDIO_VAE } },
+        "97": { "class_type": "MiniMaxH3AddGuide", "inputs": { "positive": ["80", 0], "latent": ["7", 1], "audio_vae": ["96", 0], "audio": ["95", 0], "frame_idx": 0 } },
+        "8": { "class_type": "BasicGuider", "inputs": { "model": ["3", 0], "conditioning": ["97", 0] } },
+        "9": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "res_multistep" } },
+        "10": { "class_type": "BasicScheduler", "inputs": { "model": ["3", 0], "scheduler": "simple", "steps": 8, "denoise": 1.0 } },
+        "11": { "class_type": "RandomNoise", "inputs": { "noise_seed": 22 } },
+        "12": { "class_type": "SamplerCustomAdvanced", "inputs": { "noise": ["11", 0], "guider": ["8", 0], "sampler": ["9", 0], "sigmas": ["10", 0], "latent_image": ["7", 1] } },
+        "14": { "class_type": "VAEDecodeTiled", "inputs": { "samples": ["12", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 64, "temporal_size": 32, "temporal_overlap": 8 } },
+        "18": { "class_type": "CreateVideo", "inputs": { "images": ["14", 0], "fps": 24.0 } },
+        "19": { "class_type": "SaveVideo", "inputs": { "video": ["18", 0], "filename_prefix": "mg_film", "format": "auto", "codec": "auto" } }
+    });
+    assert_eq!(g8, expected_8, "8-step Ref2VA graph JSON must remain byte-identical to pre-0.0.36");
 }
 
 fn ffprobe_embedded_prompt(mp4: &Path) -> Option<Value> {

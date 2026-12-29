@@ -445,10 +445,13 @@ pub(crate) fn cmd_render_batch_queue(
                 let all_ok = rep.failed.is_empty()
                     && rep.remaining.is_empty()
                     && rep.machines.iter().all(|m| m.fatal_error.is_none());
-                let human = format!(
+                let mut human = format!(
                     "render-batch-queue (both): completed={} (resumed={}) skipped={} failed={} remaining={}",
                     rep.completed, rep.resumed, rep.skipped_existing, rep.failed.len(), rep.remaining.len()
                 );
+                if !rep.notes.is_empty() {
+                    human.push_str(&format!(" | {}", rep.notes.join("; ")));
+                }
                 CommandOutcome {
                     command: "render-batch-queue".to_string(),
                     ok: all_ok,
@@ -495,7 +498,7 @@ pub(crate) fn cmd_render_batch_queue(
     match run_render_batch_queue(root, &jobs, &cfg, cancel) {
         Ok(rep) => {
             let all_ok = rep.failed.is_empty() && rep.remaining.is_empty();
-            let human = format!(
+            let mut human = format!(
                 "render-batch-queue ({}): completed={} (resumed={}) skipped={} failed={} remaining={} stopped_on_4_errors={}",
                 rep.machine,
                 rep.completed,
@@ -505,6 +508,9 @@ pub(crate) fn cmd_render_batch_queue(
                 rep.remaining.len(),
                 rep.stopped_on_consecutive_errors
             );
+            if !rep.notes.is_empty() {
+                human.push_str(&format!(" | {}", rep.notes.join("; ")));
+            }
             CommandOutcome {
                 command: "render-batch-queue".to_string(),
                 ok: all_ok,

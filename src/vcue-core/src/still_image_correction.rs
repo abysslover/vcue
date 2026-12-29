@@ -13,7 +13,7 @@ pub use crate::still_image_correction_jobs::{
 use crate::v4_keyframe_ops::attach_shot_first_frame_without_undo;
 use crate::v4_live_gpu_film::{read_and_validate_prompt_file, validate_and_hash_image_file};
 use crate::v4_live_gpu_lock::{
-    build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
+    check_server_still_knows_job, clear_active_live_gpu_job, create_unique_temp_download_file,
     mint_fresh_prompt_id, read_active_live_gpu_job, validate_live_media_file,
     validate_resume_request_matches, write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec,
     ServerJobPresence, TempFileGuard, WorkspaceLiveLock, LIVE_GPU_ACTIVE_REL_PATH,
@@ -25,7 +25,7 @@ use crate::v4_workspace_merge::WorkspaceLockGuard;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -570,11 +570,9 @@ pub fn submit_single_live_still_job(
         Err(LivePollError::Uncertain(m)) => return Err(m),
     };
 
-    let tmp_path = build_temp_download_path(workspace_dir).with_extension("png");
+    let (tmp_path, mut f) = create_unique_temp_download_file(workspace_dir, "png")?;
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     {
-        let mut f = File::create(&tmp_path)
-            .map_err(|e| format!("create temp PNG {}: {e}", tmp_path.display()))?;
         f.write_all(&output.bytes)
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("write temp PNG {}: {e}", tmp_path.display()))?;
@@ -593,7 +591,7 @@ pub fn submit_single_live_still_job(
         prompt: final_prompt,
         seed: req.seed,
         inputs: final_inputs,
-        role_inputs: final_roles,
+        steps: None, role_inputs: final_roles,
     };
 
     let mut candidate_id = None;

@@ -1,10 +1,10 @@
 //! Crash-safe checkpoint persistence and fail-closed resume logic for
 //! [`crate::render_batch_queue`].
 
-use crate::render_batch_prepare::{
-    persist_validated_output_file, register_output_in_project, validate_and_prepare_job,
-    PersistBatchOutput,
+use crate::render_batch_io::{
+    persist_validated_output_file, register_output_in_project, PersistBatchOutput,
 };
+use crate::render_batch_prepare::validate_and_prepare_job;
 use crate::render_batch_queue::RenderBatchQueueConfig;
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_live_gpu_lock::{validate_live_media_file, WorkspaceLiveLock};
@@ -26,6 +26,10 @@ pub(crate) const STAGE_SUBMISSION_CONFIRMED: &str = "submission_confirmed";
 pub(crate) const STAGE_OUTPUT_WRITTEN_PENDING_REGISTER: &str = "output_written_pending_register";
 pub(crate) const BATCH_DISCARD_HINT: &str = "run with the original job list or clear the checkpoint with: vcue render-batch-queue --discard-active --confirm-single-click";
 
+fn default_select_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BatchActiveCheckpoint {
     pub out: String,
@@ -35,11 +39,15 @@ pub(crate) struct BatchActiveCheckpoint {
     pub workflow_sha: String,
     pub prompt: String,
     pub seed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
     pub inputs: Vec<FileRef>,
     #[serde(default)]
     pub role_inputs: Vec<RoleBoundInput>,
     pub shot_id: Option<String>,
     pub tier: Option<String>,
+    #[serde(default = "default_select_true")]
+    pub select: bool,
     pub started_at: String,
     #[serde(default)]
     pub stage: String,
@@ -281,6 +289,7 @@ pub(crate) fn build_recipe_for_batch(
     workflow_sha: String,
     prompt: String,
     seed: u64,
+    steps: Option<u32>,
     inputs: Vec<FileRef>,
     role_inputs: Vec<RoleBoundInput>,
 ) -> Recipe {
@@ -293,6 +302,7 @@ pub(crate) fn build_recipe_for_batch(
         workflow_sha,
         prompt,
         seed,
+        steps,
         inputs,
         role_inputs,
     }
@@ -325,6 +335,14 @@ fn verify_checkpoint_matches_job_list(
     }
     let prep = validate_and_prepare_job(workspace_dir, matched, None, None, allow_existing_out)
         .map_err(|e| format!("{e} ({BATCH_DISCARD_HINT})"))?;
+    if let (Some(as_), Some(ps)) = (active.steps, prep.steps) {
+        if as_ != ps {
+            return Err(format!(
+                "active batch checkpoint for '{}' (steps={as_}) does not match current job list (steps={ps}); refusing to save stale output ({BATCH_DISCARD_HINT})",
+                active.out
+            ));
+        }
+    }
     if prep.workflow_sha != active.workflow_sha
         || prep.seed != active.seed
         || prep.prompt != active.prompt
@@ -344,9 +362,9 @@ pub(crate) fn try_resume_active_checkpoint(
     endpoint: &str,
     ckpt_path: &Path,
     cancel: &AtomicBool,
-) -> Result<Option<String>, String> {
+) -> Result<(Option<String>, Option<String>), String> {
     let Some(mut active) = read_checkpoint(ckpt_path)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let out_abs = resolve_workspace_path(workspace_dir, &active.out);
     let expected_media = if active.make.eq_ignore_ascii_case("still") {
@@ -359,16 +377,18 @@ pub(crate) fn try_resume_active_checkpoint(
     if active.stage == STAGE_OUTPUT_WRITTEN_PENDING_REGISTER && out_abs.is_file() {
         verify_checkpoint_matches_job_list(workspace_dir, &active, jobs, true)?;
         let probed = validate_live_media_file(&out_abs, expected_media, Some(cancel))?;
+        let mut selection_note = None;
         if let Some(ref sid) = active.shot_id {
             let recipe = build_recipe_for_batch(
                 &active.make,
                 active.workflow_sha.clone(),
                 active.prompt.clone(),
                 active.seed,
+                active.steps,
                 active.inputs.clone(),
                 active.role_inputs.clone(),
             );
-            register_output_in_project(
+            selection_note = register_output_in_project(
                 workspace_dir,
                 &out_abs,
                 &active.make,
@@ -376,16 +396,17 @@ pub(crate) fn try_resume_active_checkpoint(
                 sid,
                 active.tier.as_deref(),
                 recipe,
+                active.select,
             )
             .map_err(|e| format!("{e} ({BATCH_DISCARD_HINT})"))?;
         }
         clear_checkpoint(ckpt_path);
-        return Ok(Some(active.out));
+        return Ok((Some(active.out), selection_note));
     }
 
     if out_abs.is_file() && active.shot_id.is_none() {
         clear_checkpoint(ckpt_path);
-        return Ok(None);
+        return Ok((None, None));
     }
 
     // Verify active checkpoint matches the current job list BEFORE collecting/writing!
@@ -430,7 +451,7 @@ pub(crate) fn try_resume_active_checkpoint(
             ));
         }
         clear_checkpoint(ckpt_path);
-        return Ok(None);
+        return Ok((None, None));
     }
 
     if active.stage == STAGE_SUBMISSION_UNCERTAIN {
@@ -449,7 +470,7 @@ pub(crate) fn try_resume_active_checkpoint(
         Ok(v) => v,
         Err(LivePollError::ExecutionError(_)) | Err(LivePollError::OutputInvalid(_)) => {
             clear_checkpoint(ckpt_path);
-            return Ok(None);
+            return Ok((None, None));
         }
         Err(LivePollError::Cancelled {
             message,
@@ -486,6 +507,7 @@ pub(crate) fn try_resume_active_checkpoint(
         }
     };
 
+    let mut selection_note = None;
     if let Some(ref sid) = active.shot_id {
         active.stage = STAGE_OUTPUT_WRITTEN_PENDING_REGISTER.to_string();
         write_checkpoint(ckpt_path, &active)?;
@@ -494,10 +516,11 @@ pub(crate) fn try_resume_active_checkpoint(
             active.workflow_sha.clone(),
             active.prompt.clone(),
             active.seed,
+            active.steps,
             active.inputs.clone(),
             active.role_inputs.clone(),
         );
-        register_output_in_project(
+        selection_note = register_output_in_project(
             workspace_dir,
             &written_abs,
             &active.make,
@@ -505,9 +528,10 @@ pub(crate) fn try_resume_active_checkpoint(
             sid,
             active.tier.as_deref(),
             recipe,
+            active.select,
         )
         .map_err(|e| format!("{e} ({BATCH_DISCARD_HINT})"))?;
     }
     clear_checkpoint(ckpt_path);
-    Ok(Some(active.out))
+    Ok((Some(active.out), selection_note))
 }

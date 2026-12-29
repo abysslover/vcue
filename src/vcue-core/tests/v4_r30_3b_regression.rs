@@ -313,7 +313,7 @@ fn still_job(out: &str, src: &Path, seed: u64) -> RenderBatchJob {
     RenderBatchJob {
         out: out.to_string(), make: "still".to_string(),
         args: json!({"prompt": "a quiet field", "images": [src.display().to_string()], "seed": seed}),
-        shot_id: None, tier: None,
+        shot_id: None, tier: None, select: true,
     }
 }
 
@@ -497,7 +497,7 @@ fn p1_4_chained_still_to_film_waits_across_machines_and_propagates_failure() {
             RenderBatchJob {
                 out: "o/f1.mp4".to_string(), make: "film".to_string(),
                 args: json!({"prompt": "a quiet field", "first": still_abs, "refs": [still_abs], "seed": 42, "w": 672, "h": 384, "n": 90, "steps": 4}),
-                shot_id: None, tier: None,
+                shot_id: None, tier: None, select: true,
             },
         ];
         let rep = run_render_batch_queue_multi(&ws, &jobs, &[
@@ -518,7 +518,7 @@ fn p1_4_chained_still_to_film_waits_across_machines_and_propagates_failure() {
             RenderBatchJob {
                 out: "o/f_dep.mp4".to_string(), make: "film".to_string(),
                 args: json!({"prompt": "dep", "first": bad_abs, "refs": [bad_abs], "seed": 52, "w": 672, "h": 384, "n": 90, "steps": 4}),
-                shot_id: None, tier: None,
+                shot_id: None, tier: None, select: true,
             },
         ];
         let rep = run_render_batch_queue_multi(&ws, &jobs, &[

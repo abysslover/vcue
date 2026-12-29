@@ -452,6 +452,7 @@ fn batch_queue_records_real_elapsed_seconds_null_when_missing_and_exact_h3_engin
             args: json!({"prompt": "still 1", "images": ["pose/src.png"], "seed": 1}),
             shot_id: None,
             tier: None,
+            select: true,
         },
         RenderBatchJob {
             out: "o/s2.png".into(),
@@ -459,6 +460,7 @@ fn batch_queue_records_real_elapsed_seconds_null_when_missing_and_exact_h3_engin
             args: json!({"prompt": "still 2", "images": ["pose/src.png"], "seed": 2}),
             shot_id: None,
             tier: None,
+            select: true,
         },
         RenderBatchJob {
             out: "o/f_fl2va.mp4".into(),
@@ -469,6 +471,7 @@ fn batch_queue_records_real_elapsed_seconds_null_when_missing_and_exact_h3_engin
             }),
             shot_id: Some(SAMPLE_SHOT1_ID.into()),
             tier: Some("draft".into()),
+            select: true,
         },
         RenderBatchJob {
             out: "o/f_ref2va.mp4".into(),
@@ -479,6 +482,7 @@ fn batch_queue_records_real_elapsed_seconds_null_when_missing_and_exact_h3_engin
             }),
             shot_id: Some(SAMPLE_SHOT1_ID.into()),
             tier: Some("draft".into()),
+            select: true,
         },
         RenderBatchJob {
             out: "o/s3.png".into(),
@@ -486,6 +490,7 @@ fn batch_queue_records_real_elapsed_seconds_null_when_missing_and_exact_h3_engin
             args: json!({"prompt": "still 3", "images": ["pose/src.png"], "seed": 3}),
             shot_id: None,
             tier: None,
+            select: true,
         },
     ];
 

@@ -10,12 +10,15 @@
 //!   machines' active checkpoints (including sibling machines in `--machine both`) so a fast peer
 //!   can never duplicate a job whose checkpoint belongs to a slower or lock-waiting peer.
 
+use crate::render_batch_io::{
+    append_timing_row, format_seconds_json, run_one_batch_job_with_persist_retry,
+    try_acquire_batch_lock, BatchJobError,
+};
 pub use crate::render_batch_multi_state::{MachineBatchSummary, MultiMachineBatchReport};
 use crate::render_batch_multi_state::{log_multi_err, MultiJobEntry, SharedMultiState, SharedSync};
 use crate::render_batch_prepare::{validate_per_job_gpu_gates, validate_policy_batch_limit};
 use crate::render_batch_queue::{
-    append_timing_row, format_seconds_json, run_one_batch_job, try_acquire_batch_lock,
-    BatchJobError, RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
+    RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
 };
 use crate::render_batch_resume::{
     active_checkpoint_path, read_checkpoint, scan_other_machine_active_outputs,
@@ -142,6 +145,7 @@ pub fn run_render_batch_queue_multi(
             resuming_workers,
             skipped_existing,
             failed: Vec::new(),
+            notes: Vec::new(),
         }),
         cvar: Condvar::new(),
     });
@@ -194,6 +198,7 @@ pub fn run_render_batch_queue_multi(
         skipped_existing: guard.skipped_existing,
         failed: guard.failed.clone(),
         remaining,
+        notes: guard.notes.clone(),
         machines: summaries,
     })
 }
@@ -269,15 +274,18 @@ fn resume_rechecked_checkpoint_locked(
             g.in_flight_outs.remove(norm);
         }
         match resume_res {
-            Ok(Some(resumed_out)) => {
+            Ok((Some(resumed_out), note)) => {
                 summary.resumed += 1;
                 summary.completed += 1;
+                if let Some(n) = note {
+                    g.notes.push(format!("{resumed_out}: {n}"));
+                }
                 let norm =
                     normalize_lexical_path(&resolve_workspace_path(workspace_dir, &resumed_out));
                 g.pending.retain(|e| e.out_norm != norm);
                 g.in_flight_outs.remove(&norm);
             }
-            Ok(None) => {
+            Ok((None, _)) => {
                 if let Some(mut entry) = removed_entry {
                     if entry.out_norm.is_file() {
                         g.skipped_existing += 1;
@@ -344,9 +352,12 @@ fn run_machine_worker(
             if let Ok(mut g) = sync.state.lock() {
                 g.resuming_workers = g.resuming_workers.saturating_sub(1);
                 match resume_res {
-                    Ok(Some(resumed_out)) => {
+                    Ok((Some(resumed_out), note)) => {
                         summary.resumed += 1;
                         summary.completed += 1;
+                        if let Some(n) = note {
+                            g.notes.push(format!("{resumed_out}: {n}"));
+                        }
                         let norm = normalize_lexical_path(&resolve_workspace_path(
                             workspace_dir,
                             &resumed_out,
@@ -356,7 +367,7 @@ fn run_machine_worker(
                             g.in_flight_outs.remove(pre_norm);
                         }
                     }
-                    Ok(None) => {
+                    Ok((None, _)) => {
                         if let Some((ref out_rel, ref pre_norm)) = own_ckpt_info {
                             g.in_flight_outs.remove(pre_norm);
                             if !pre_norm.is_file() {
@@ -618,7 +629,16 @@ fn run_machine_worker(
             }
 
             let t0 = Instant::now();
-            let res = run_one_batch_job(workspace_dir, &entry.job, &cfg, &ckpt_path, &cancel);
+            let res = run_one_batch_job_with_persist_retry(
+                workspace_dir,
+                &entry.job,
+                all_jobs,
+                &cfg,
+                &endpoint,
+                &ckpt_path,
+                &entry.out_norm,
+                &cancel,
+            );
             drop(claim);
             let all_secs = t0.elapsed().as_secs_f64().round() as u64;
 
@@ -629,9 +649,12 @@ fn run_machine_worker(
                 let left_cnt = g.pending.len();
 
                 match res {
-                    Ok(gen_secs) => {
+                    Ok((gen_secs, note)) => {
                         consecutive_errors = 0;
                         summary.completed += 1;
+                        if let Some(n) = note {
+                            g.notes.push(format!("{}: {n}", entry.job.out));
+                        }
                         append_timing_row(
                             workspace_dir,
                             &json!({
@@ -641,7 +664,8 @@ fn run_machine_worker(
                             }),
                         );
                     }
-                    Err(BatchJobError::Uncertain(err_msg)) => {
+                    Err(BatchJobError::PersistRetryable(err_msg))
+                    | Err(BatchJobError::Uncertain(err_msg)) => {
                         log_multi_err(
                             workspace_dir,
                             &entry.job.out,

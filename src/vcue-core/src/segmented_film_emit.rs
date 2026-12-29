@@ -516,6 +516,7 @@ pub fn plan_and_emit_segmented_film_jobs(
             args: Value::Object(args),
             shot_id: None,
             tier: None,
+            select: true,
         });
     }
 

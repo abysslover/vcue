@@ -16,8 +16,16 @@ pub const DEFAULT_PORTION_BUDGET_SECS: f64 = 80.0;
 /// Default pause between releasing and re-acquiring the GPU lock (matches `go.py` `time.sleep(1.5)`).
 pub const DEFAULT_PORTION_RELEASE_PAUSE_MS: u64 = 1500;
 
+fn default_select_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 /// Single render job item compatible with `jobs/*.json` (`{out, make, args}`) plus optional
-/// `ProjectV4` registration targets (`shot_id`, `tier`).
+/// `ProjectV4` registration targets (`shot_id`, `tier`, `select`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RenderBatchJob {
     pub out: String,
@@ -27,6 +35,8 @@ pub struct RenderBatchJob {
     pub shot_id: Option<String>,
     #[serde(default)]
     pub tier: Option<String>,
+    #[serde(default = "default_select_true", skip_serializing_if = "is_true")]
+    pub select: bool,
 }
 
 impl RenderBatchJob {

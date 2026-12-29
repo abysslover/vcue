@@ -124,6 +124,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-splice"],
         ),
         spec(
+            "select-take",
+            "Select an existing take for a shot with undo history while preserving approval state",
+            "vcue select-take --root <dir> --shot <id> --take <id> [--json] [--dry-run]",
+            &["vcue-model"],
+        ),
+        spec(
             "import-voice",
             "Import one voice WAV or a directory of line/shot WAVs non-destructively with undo history",
             "vcue import-voice --root <dir> (--line <id> --audio <file.wav> | --dir <folder>) [--changed-only] [--json] [--dry-run]",
@@ -186,7 +192,7 @@ pub fn all_commands() -> Vec<CommandSpec> {
         spec(
             "live-gpu-shot",
             "Submit strictly ONE explicit user-confirmed live ComfyUI GPU job for a single shot",
-            "vcue live-gpu-shot --root <dir> (--shot <id> [--tier draft|standard|highlight] [--prompt-file <path>] [--seed <n>] [--steps 4|8] [--first <img.png>] [--last <img.png>] [--ref <img.png>]... [--guide-video <mp4>] [--voice <wav>] [--node <id>] [--gpu <n>] [--guidance <path>] [--workflow-template <path>] [--max-wait-secs <n>] | --discard-active) --confirm-single-click [--json] [--dry-run]",
+            "vcue live-gpu-shot --root <dir> (--shot <id> [--tier draft|standard|highlight] [--prompt-file <path>] [--seed <n>] [--steps 4|8|20] [--width <w>] [--height <h>] [--first <img.png>] [--last <img.png>] [--ref <img.png>]... [--guide-video <mp4>] [--voice <wav>] [--node <id>] [--gpu <n>] [--guidance <path>] [--workflow-template <path>] [--max-wait-secs <n>] | --discard-active) --confirm-single-click [--json] [--dry-run]",
             &["vcue-model", "vcue-job", "vcue-splice"],
         ),
         spec(

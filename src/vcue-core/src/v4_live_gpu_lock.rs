@@ -382,25 +382,53 @@ impl Drop for TempFileGuard {
     }
 }
 
-pub(crate) fn build_temp_download_path(workspace_dir: &Path) -> PathBuf {
+static TEMP_DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Atomically creates a process-unique temporary download file under `workspace_dir` using
+/// `O_CREAT | O_EXCL` (`create_new(true)`), PID, caller-supplied `nanos`, an atomic sequence
+/// counter, and the caller's exact target `ext` (so concurrent threads/workers writing `.png`
+/// or `.mp4` in the same nanosecond can never collide).
+pub fn create_unique_temp_download_file_with_nanos(
+    workspace_dir: &Path,
+    ext: &str,
+    nanos: u128,
+) -> Result<(PathBuf, File), String> {
     let pid = std::process::id();
+    let clean_ext = ext.trim().trim_start_matches('.');
+    let clean_ext = if clean_ext.is_empty() { "bin" } else { clean_ext };
+    for _ in 0..10_000 {
+        let seq = TEMP_DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = workspace_dir.join(format!(".vcue_live_dl_{pid}_{nanos}_{seq}.{clean_ext}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "create temp download {}: {e}",
+                    candidate.display()
+                ))
+            }
+        }
+    }
+    Err(format!(
+        "exhausted unique temp download filename attempts under {}",
+        workspace_dir.display()
+    ))
+}
+
+pub(crate) fn create_unique_temp_download_file(
+    workspace_dir: &Path,
+    ext: &str,
+) -> Result<(PathBuf, File), String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut seq = 0u32;
-    loop {
-        let name = if seq == 0 {
-            format!(".vcue_live_dl_{pid}_{nanos}.mp4")
-        } else {
-            format!(".vcue_live_dl_{pid}_{nanos}_{seq}.mp4")
-        };
-        let candidate = workspace_dir.join(name);
-        if !candidate.exists() {
-            return candidate;
-        }
-        seq = seq.saturating_add(1);
-    }
+    create_unique_temp_download_file_with_nanos(workspace_dir, ext, nanos)
 }
 
 /// Validates a downloaded media file on disk (MP4 via pure-Rust container check + `ffprobe`,

@@ -12,14 +12,18 @@
 //! - `go.py`-compatible ~80s portioning with `$TMPDIR/g9/<machine>.lock` OS `flock` released
 //!   between portions.
 
+use crate::render_batch_io::{
+    acquire_batch_lock, append_timing_row, format_seconds_json, persist_validated_output_file,
+    register_output_in_project, run_one_batch_job_with_persist_retry, BatchJobError,
+    PersistBatchOutput,
+};
 pub use crate::render_batch_multi::{
     run_render_batch_queue_multi, MachineBatchSummary, MultiMachineBatchReport,
 };
 pub use crate::render_batch_prepare::load_render_batch_job_files;
 use crate::render_batch_prepare::{
-    job_input_paths, job_waits_for_queued_output, persist_validated_output_file,
-    register_output_in_project, validate_and_prepare_job, validate_per_job_gpu_gates,
-    validate_policy_batch_limit, PersistBatchOutput,
+    job_input_paths, job_waits_for_queued_output, validate_and_prepare_job,
+    validate_per_job_gpu_gates, validate_policy_batch_limit,
 };
 pub use crate::render_batch_resume::{
     discard_batch_active_checkpoint, discard_batch_active_checkpoints,
@@ -37,8 +41,6 @@ use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -46,16 +48,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    canonical_gpu_machine_name, partition_jobs_into_portions, GpuMachineLock, JobError,
-    LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError,
-    LivePromptSubmitError, RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS,
-    DEFAULT_PORTION_RELEASE_PAUSE_MS,
+    canonical_gpu_machine_name, partition_jobs_into_portions, LiveComfyAdapter,
+    LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError, RenderBatchJob,
+    DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
 use vcue_model::GpuRole;
 
 pub const MAX_BATCH_TRIES_PER_JOB: u32 = 3;
 pub const MAX_BATCH_CONSECUTIVE_ERRORS: u32 = 4;
-const BATCH_TIMES_LOG_REL: &str = "work/render_batch_times.jsonl";
 
 #[derive(Debug, Clone)]
 pub struct RenderBatchQueueConfig {
@@ -134,36 +134,8 @@ pub struct BatchQueueRunReport {
     pub remaining: Vec<String>,
     pub stopped_on_consecutive_errors: bool,
     pub portions_executed: usize,
-}
-
-pub(crate) enum BatchJobError {
-    /// Server outcome is uncertain (timeout / ambiguous network failure): MUST keep checkpoint
-    /// and stop queue immediately without re-submitting or overwriting checkpoint.
-    Uncertain(String),
-    /// Definite server/execution failure: checkpoint cleared; eligible for retry with a fresh `prompt_id`.
-    Retryable(String),
-    /// Non-retryable pre-flight validation failure (bad shot_id, args, or output path): 0 POSTs.
-    Permanent(String),
-    /// Output written on disk, but `ProjectV4` registration failed: checkpoint preserved as
-    /// `output_written_pending_register` so next run retries registration only (0 GPU POSTs).
-    RegisterFailed(String),
-}
-
-pub(crate) fn format_seconds_json(secs: Option<f64>) -> Value {
-    match secs {
-        Some(s) if s.is_finite() && s >= 0.0 => json!((s * 1000.0).round() / 1000.0),
-        _ => Value::Null,
-    }
-}
-
-pub(crate) fn append_timing_row(workspace_dir: &Path, row: &Value) {
-    let path = workspace_dir.join(BATCH_TIMES_LOG_REL);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "{row}");
-    }
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// Validates the entire batch list (policy `max_batch_jobs`, GPU gates, all inputs & graphs
@@ -243,6 +215,7 @@ pub fn run_render_batch_queue(
     let mut skipped_existing = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut remaining: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     let mut stopped_on_consecutive_errors = false;
     let mut consecutive_errors = 0u32;
     let mut portions_executed = 0usize;
@@ -250,16 +223,20 @@ pub fn run_render_batch_queue(
 
     {
         let _gpu_lock = acquire_batch_lock(cfg)?;
-        if let Some(resumed_out) = try_resume_active_checkpoint(
+        let (resumed_opt, note_opt) = try_resume_active_checkpoint(
             workspace_dir,
             jobs,
             cfg,
             &initial_endpoint,
             &ckpt_path,
             &cancel,
-        )? {
+        )?;
+        if let Some(resumed_out) = resumed_opt {
             resumed += 1;
             completed += 1;
+            if let Some(note) = note_opt {
+                notes.push(format!("{resumed_out}: {note}"));
+            }
             resumed_outs.insert(normalize_lexical_path(&resolve_workspace_path(
                 workspace_dir,
                 &resumed_out,
@@ -303,16 +280,20 @@ pub fn run_render_batch_queue(
         // R34 P1: always re-check active checkpoint after acquiring the machine lock.
         if ckpt_path.is_file() {
             let ep_now = validate_per_job_gpu_gates(workspace_dir, cfg)?;
-            if let Some(resumed_out) = try_resume_active_checkpoint(
+            let (resumed_opt, note_opt) = try_resume_active_checkpoint(
                 workspace_dir,
                 jobs,
                 cfg,
                 &ep_now,
                 &ckpt_path,
                 &cancel,
-            )? {
+            )?;
+            if let Some(resumed_out) = resumed_opt {
                 resumed += 1;
                 completed += 1;
+                if let Some(note) = note_opt {
+                    notes.push(format!("{resumed_out}: {note}"));
+                }
                 resumed_outs.insert(normalize_lexical_path(&resolve_workspace_path(
                     workspace_dir,
                     &resumed_out,
@@ -441,14 +422,28 @@ pub fn run_render_batch_queue(
             }
 
             let t0 = Instant::now();
-            let res = run_one_batch_job(workspace_dir, &job, cfg, &ckpt_path, &cancel);
+            let ep_now = validate_per_job_gpu_gates(workspace_dir, cfg)
+                .unwrap_or_else(|_| initial_endpoint.clone());
+            let res = run_one_batch_job_with_persist_retry(
+                workspace_dir,
+                &job,
+                jobs,
+                cfg,
+                &ep_now,
+                &ckpt_path,
+                &out_abs,
+                &cancel,
+            );
             drop(claim);
             let all_secs = t0.elapsed().as_secs_f64().round() as u64;
 
             match res {
-                Ok(gen_secs) => {
+                Ok((gen_secs, note)) => {
                     consecutive_errors = 0;
                     completed += 1;
+                    if let Some(n) = note {
+                        notes.push(format!("{}: {n}", job.out));
+                    }
                     append_timing_row(
                         workspace_dir,
                         &json!({
@@ -461,7 +456,8 @@ pub fn run_render_batch_queue(
                         }),
                     );
                 }
-                Err(BatchJobError::Uncertain(err_msg)) => {
+                Err(BatchJobError::PersistRetryable(err_msg))
+                | Err(BatchJobError::Uncertain(err_msg)) => {
                     if cancel.load(Ordering::SeqCst) {
                         remaining.push(job.out);
                         while let Some((rest, _)) = q.pop_front() {
@@ -597,30 +593,8 @@ pub fn run_render_batch_queue(
         remaining,
         stopped_on_consecutive_errors,
         portions_executed,
+        notes,
     })
-}
-
-pub(crate) fn acquire_batch_lock(cfg: &RenderBatchQueueConfig) -> Result<GpuMachineLock, String> {
-    let lock_machine = canonical_gpu_machine_name(&cfg.target_node_id);
-    match &cfg.lock_path_override {
-        Some(p) => GpuMachineLock::acquire_path(p).map_err(|e| e.to_string()),
-        None => GpuMachineLock::acquire_for_machine(&lock_machine).map_err(|e| e.to_string()),
-    }
-}
-
-pub(crate) fn try_acquire_batch_lock(
-    cfg: &RenderBatchQueueConfig,
-) -> Result<Option<GpuMachineLock>, String> {
-    let lock_machine = canonical_gpu_machine_name(&cfg.target_node_id);
-    let res = match &cfg.lock_path_override {
-        Some(p) => GpuMachineLock::try_acquire_path(p),
-        None => GpuMachineLock::try_acquire_for_machine(&lock_machine),
-    };
-    match res {
-        Ok(lock) => Ok(Some(lock)),
-        Err(JobError::Task(_)) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 pub(crate) fn run_one_batch_job(
@@ -629,7 +603,7 @@ pub(crate) fn run_one_batch_job(
     cfg: &RenderBatchQueueConfig,
     ckpt_path: &Path,
     cancel: &AtomicBool,
-) -> Result<Option<f64>, BatchJobError> {
+) -> Result<(Option<f64>, Option<String>), BatchJobError> {
     if ckpt_path.is_file() {
         return Err(BatchJobError::Uncertain(format!(
             "refusing to overwrite existing active batch checkpoint {} ({BATCH_DISCARD_HINT})",
@@ -661,10 +635,12 @@ pub(crate) fn run_one_batch_job(
         workflow_sha: prep.workflow_sha.clone(),
         prompt: prep.prompt.clone(),
         seed: prep.seed,
+        steps: prep.steps,
         inputs: prep.inputs.clone(),
         role_inputs: prep.role_inputs.clone(),
         shot_id: job.shot_id.clone(),
         tier: job.tier.clone(),
+        select: job.select,
         started_at: now_rfc3339(),
         stage: STAGE_SUBMISSION_UNCERTAIN.to_string(),
     };
@@ -745,7 +721,7 @@ pub(crate) fn run_one_batch_job(
         prep.expected_media,
         cancel,
     )
-    .map_err(BatchJobError::Retryable)?
+    .map_err(BatchJobError::PersistRetryable)?
     {
         PersistBatchOutput::WrittenOrIdentical { out_abs, probed } => (out_abs, probed),
         PersistBatchOutput::CollidedPreserved {
@@ -761,6 +737,7 @@ pub(crate) fn run_one_batch_job(
         }
     };
 
+    let mut selection_note = None;
     if let Some(ref sid) = job.shot_id {
         ckpt.stage = STAGE_OUTPUT_WRITTEN_PENDING_REGISTER.to_string();
         write_checkpoint(ckpt_path, &ckpt).map_err(BatchJobError::RegisterFailed)?;
@@ -769,10 +746,11 @@ pub(crate) fn run_one_batch_job(
             prep.workflow_sha,
             prep.prompt,
             prep.seed,
+            prep.steps,
             prep.inputs,
             prep.role_inputs,
         );
-        register_output_in_project(
+        selection_note = register_output_in_project(
             workspace_dir,
             &written_abs,
             &job.make,
@@ -780,10 +758,11 @@ pub(crate) fn run_one_batch_job(
             sid,
             job.tier.as_deref(),
             recipe,
+            job.select,
         )
         .map_err(BatchJobError::RegisterFailed)?;
     }
 
     clear_checkpoint(ckpt_path);
-    Ok(out.elapsed_seconds)
+    Ok((out.elapsed_seconds, selection_note))
 }

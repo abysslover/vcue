@@ -442,6 +442,7 @@ fn batch_queue_30_jobs_mid_run_kill_resume_zero_dups_and_concurrent_edits_preser
             }),
             shot_id: if i <= 3 { Some(SAMPLE_SHOT1_ID.to_string()) } else { None },
             tier: None,
+            select: true,
         });
     }
     for i in 1..=6 {
@@ -460,6 +461,7 @@ fn batch_queue_30_jobs_mid_run_kill_resume_zero_dups_and_concurrent_edits_preser
             }),
             shot_id: if i <= 2 { Some(SAMPLE_SHOT1_ID.to_string()) } else { None },
             tier: Some("draft".to_string()),
+            select: true,
         });
     }
     assert_eq!(jobs.len(), 30);
@@ -618,6 +620,7 @@ fn batch_queue_enforces_max_batch_jobs_policy_4_consecutive_errors_and_3_tries_c
         args: json!({ "prompt": "ok", "images": [src.display().to_string()], "seed": 1 }),
         shot_id: None,
         tier: None,
+        select: true,
     }];
     let mut cfg = RenderBatchQueueConfig::default().with_approved_endpoint(srv.url());
     cfg.portion_release_pause_ms = 0;
@@ -642,6 +645,7 @@ fn batch_queue_enforces_max_batch_jobs_policy_4_consecutive_errors_and_3_tries_c
             args: json!({ "prompt": "ok", "images": [src2.display().to_string()], "seed": i }),
             shot_id: None,
             tier: None,
+            select: true,
         })
         .collect();
     cfg.lock_path_override = Some(ws_cap.join("gpu1.lock"));
@@ -664,6 +668,7 @@ fn batch_queue_enforces_max_batch_jobs_policy_4_consecutive_errors_and_3_tries_c
             args: json!({ "prompt": "ok", "images": [src3.display().to_string()], "seed": i }),
             shot_id: None,
             tier: None,
+            select: true,
         })
         .collect();
     cfg.lock_path_override = Some(ws_err.join("gpu1.lock"));
@@ -688,6 +693,7 @@ fn batch_queue_enforces_max_batch_jobs_policy_4_consecutive_errors_and_3_tries_c
             args: json!({ "prompt": "ok", "images": [src4.display().to_string()], "seed": i }),
             shot_id: None,
             tier: None,
+            select: true,
         })
         .collect();
     cfg.lock_path_override = Some(ws_retry.join("gpu1.lock"));

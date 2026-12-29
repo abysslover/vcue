@@ -130,6 +130,8 @@ const ALLOWED_LIVE_GPU_SHOT_KEYS: &[&str] = &[
     "prompt_file",
     "seed",
     "steps",
+    "width",
+    "height",
     "first",
     "last",
     "ref",
@@ -263,14 +265,31 @@ pub(crate) fn cmd_live_gpu_shot(
     let steps_override = match parse_optional_u64_arg(args, "steps", "--steps") {
         Ok(Some(4)) => Some(4u32),
         Ok(Some(8)) => Some(8u32),
+        Ok(Some(20)) => Some(20u32),
         Ok(Some(other)) => {
             return CommandOutcome::err(
                 "live-gpu-shot",
                 2,
                 opts.dry_run,
-                format!("invalid --steps '{other}': expected 4 or 8"),
+                format!("invalid --steps '{other}': expected 4, 8, or 20"),
             )
         }
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let width_override = match parse_optional_u64_arg(args, "width", "--width") {
+        Ok(Some(v)) => match u32::try_from(v).ok().filter(|&n| n > 0) {
+            Some(n) => Some(n),
+            None => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, format!("invalid --width '{v}'")),
+        },
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let height_override = match parse_optional_u64_arg(args, "height", "--height") {
+        Ok(Some(v)) => match u32::try_from(v).ok().filter(|&n| n > 0) {
+            Some(n) => Some(n),
+            None => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, format!("invalid --height '{v}'")),
+        },
         Ok(None) => None,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     };
@@ -328,13 +347,17 @@ pub(crate) fn cmd_live_gpu_shot(
         || guide_video.is_some()
         || voice_audio.is_some();
     if workflow_template.is_some()
-        && (has_film_media_flags || steps_override.is_some() || film_builder_flag)
+        && (has_film_media_flags
+            || steps_override.is_some()
+            || width_override.is_some()
+            || height_override.is_some()
+            || film_builder_flag)
     {
         return CommandOutcome::err(
             "live-gpu-shot",
             2,
             opts.dry_run,
-            "--workflow-template cannot be combined with film graph builder flags (--first/--last/--ref/--guide-video/--voice/--steps/--film-builder)",
+            "--workflow-template cannot be combined with film graph builder flags (--first/--last/--ref/--guide-video/--voice/--steps/--width/--height/--film-builder)",
         );
     }
 
@@ -343,7 +366,9 @@ pub(crate) fn cmd_live_gpu_shot(
             || film_builder_flag
             || prompt_file.is_some()
             || seed.is_some()
-            || steps_override.is_some());
+            || steps_override.is_some()
+            || width_override.is_some()
+            || height_override.is_some());
 
     if guidance.is_some() && use_film_builder {
         return CommandOutcome::err(
@@ -374,6 +399,8 @@ pub(crate) fn cmd_live_gpu_shot(
     req.tier = tier;
     req.seed = seed;
     req.steps_override = steps_override;
+    req.width_override = width_override;
+    req.height_override = height_override;
     if prompt_file.is_some() {
         req.prompt_file = prompt_file;
     }

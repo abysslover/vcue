@@ -416,6 +416,7 @@ fn two_machine_batch_queue_gpu1_and_local_locks_zero_dups_and_failover() {
             args: json!({"prompt": format!("shot {i}"), "images": [src.display().to_string()], "seed": i}),
             shot_id: None,
             tier: None,
+            select: true,
         })
         .collect();
 
@@ -464,6 +465,7 @@ fn two_machine_batch_queue_gpu1_and_local_locks_zero_dups_and_failover() {
             args: json!({"prompt": format!("shot {i}"), "images": [src.display().to_string()], "seed": i}),
             shot_id: None,
             tier: None,
+            select: true,
         })
         .collect();
     let mut cfg_local_dead = cfg_local.clone().with_approved_endpoint(srv_local_dead.url());

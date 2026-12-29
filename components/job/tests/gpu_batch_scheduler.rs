@@ -17,6 +17,7 @@ fn still_job(i: usize) -> RenderBatchJob {
         args: json!({ "prompt": "ok", "images": ["a.png"], "seed": i }),
         shot_id: None,
         tier: None,
+        select: true,
     }
 }
 
@@ -27,6 +28,7 @@ fn film_job(i: usize, frames: u32) -> RenderBatchJob {
         args: json!({ "prompt": "ok", "seed": i, "w": 672, "h": 384, "n": frames }),
         shot_id: None,
         tier: None,
+        select: true,
     }
 }
 

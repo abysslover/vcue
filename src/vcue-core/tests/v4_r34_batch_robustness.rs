@@ -322,6 +322,7 @@ fn still_job(out: &str, seed: u64, img: &Path) -> RenderBatchJob {
         args: json!({ "prompt": "quiet valley", "images": [img.display().to_string()], "seed": seed }),
         shot_id: None,
         tier: None,
+        select: true,
     }
 }
 

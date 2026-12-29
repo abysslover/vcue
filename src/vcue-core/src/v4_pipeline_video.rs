@@ -123,7 +123,7 @@ pub(crate) fn run_stage_video_shots(
                             prompt: prompt.clone(),
                             seed,
                             inputs: recipe_inputs.clone(),
-                            role_inputs: Vec::new(),
+                            steps: None, role_inputs: Vec::new(),
                         }),
                         quality_tier: Some(tier),
                         first_frame_sha256: shot.current_first_frame_sha256(),

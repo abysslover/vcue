@@ -1,7 +1,8 @@
 //! Shared scheduler state and eligibility logic for multi-machine GPU batch queues (`gpu1` + `local`).
 
+use crate::render_batch_io::append_timing_row;
 use crate::render_batch_prepare::job_input_paths;
-use crate::render_batch_queue::{append_timing_row, MAX_BATCH_TRIES_PER_JOB};
+use crate::render_batch_queue::MAX_BATCH_TRIES_PER_JOB;
 use crate::render_batch_resume::{
     active_checkpoint_path, scan_other_machine_active_outputs, OutputClaimGuard,
 };
@@ -34,6 +35,8 @@ pub struct MultiMachineBatchReport {
     pub skipped_existing: usize,
     pub failed: Vec<String>,
     pub remaining: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub machines: Vec<MachineBatchSummary>,
 }
 
@@ -62,6 +65,7 @@ pub(crate) struct SharedMultiState {
     pub resuming_workers: usize,
     pub skipped_existing: usize,
     pub failed: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 pub(crate) struct SharedSync {

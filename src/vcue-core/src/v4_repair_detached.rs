@@ -233,7 +233,7 @@ pub fn run_repair_splice_detached(
             prompt: instruction.to_string(),
             seed: (project_snapshot.takes.len() as u64).saturating_add(1),
             inputs: recipe_inputs,
-            role_inputs: Vec::new(),
+            steps: None, role_inputs: Vec::new(),
         }),
         quality_tier: Some(shot.quality_tier),
         first_frame_sha256: shot

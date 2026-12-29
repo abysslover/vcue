@@ -21,7 +21,8 @@ use vcue_audio::read_wav_header;
 use vcue_job::crypto::canonical_json;
 use vcue_job::media::probe_media_bytes;
 use vcue_job::{
-    build_film_graph, is_valid_h3_frame_count, resolve_live_gpu_endpoint_for_node,
+    build_film_graph, is_valid_film_steps, is_valid_h3_frame_count,
+    resolve_live_gpu_endpoint_for_node,
     validate_compiled_comfy_graph, validate_downloaded_media, validate_no_forbidden_episode,
     validate_no_reserved_gpu, validate_payload_no_forbidden_episode, ExpectedMediaKind,
     FilmGraphSpec, LiveComfyAdapter, LiveGpuTimeouts, ModelProfile, ModelStage,
@@ -167,8 +168,8 @@ pub(crate) fn compute_incoming_resume_fingerprint(
     Ok(IncomingResumeFingerprint {
         seed,
         steps,
-        width: profile.width,
-        height: profile.height,
+        width: req.width_override.unwrap_or(profile.width),
+        height: req.height_override.unwrap_or(profile.height),
         frames: shot.duration_frames,
         input_sha256s: inputs,
         role_inputs,
@@ -384,14 +385,37 @@ pub(crate) fn prepare_film_workflow(
     prompt_file_ref: Option<FileRef>,
     seed_opt: Option<u64>,
     steps_override: Option<u32>,
+    width_override: Option<u32>,
+    height_override: Option<u32>,
     film: &LiveGpuFilmInputs,
     upload: Option<(&str, &str, LiveGpuTimeouts, &AtomicBool)>,
 ) -> Result<PreparedLiveWorkflow, String> {
     let effective_steps = steps_override.unwrap_or(profile.steps);
-    if effective_steps != 4 && effective_steps != 8 {
+    if !is_valid_film_steps(effective_steps) {
         return Err(format!(
-            "film graph refused: steps must be 4 or 8 (got {effective_steps}; pass --steps 4 or --steps 8)"
+            "film graph refused: steps must be 4, 8, or 20 (got {effective_steps}; pass --steps 4, 8, or 20)"
         ));
+    }
+    let effective_width = width_override.unwrap_or(profile.width);
+    let effective_height = height_override.unwrap_or(profile.height);
+    if effective_width == 0 || effective_height == 0 {
+        return Err(format!(
+            "film graph refused: invalid dimensions {effective_width}x{effective_height}"
+        ));
+    }
+    if effective_steps == 20 {
+        if !film.ref_images.is_empty() {
+            return Err("film graph refused: 20-step final mode does not support --ref images (FL2VA first[+last]+voice only)".to_string());
+        }
+        if film.guide_video.is_some() {
+            return Err("film graph refused: 20-step final mode does not support --guide-video (FL2VA first[+last]+voice only)".to_string());
+        }
+        if film.first_frame.is_none() {
+            return Err("film graph refused: 20-step final mode requires --first image".to_string());
+        }
+        if film.voice_audio.is_none() {
+            return Err("film graph refused: 20-step final mode requires --voice audio WAV".to_string());
+        }
     }
     if prompt.trim().is_empty() {
         return Err("film graph refused: prompt must not be empty".to_string());
@@ -526,14 +550,14 @@ pub(crate) fn prepare_film_workflow(
         None => None,
     };
 
-    // 3. Build exact MiniMax H3 graph from ModelProfile dims + validated 4|8 steps
+    // 3. Build exact MiniMax H3 graph from dims + validated 4|8|20 steps
     let seed = seed_opt.unwrap_or_else(|| deterministic_seed(&shot.id, tier, 1));
     let filename_prefix = format!("vcue_{}_{}", slugify_id(&shot.id), tier.as_str());
     let spec = FilmGraphSpec {
         prompt: prompt.clone(),
         seed,
-        width: profile.width,
-        height: profile.height,
+        width: effective_width,
+        height: effective_height,
         frames,
         steps: effective_steps,
         first_image: first_remote,
@@ -659,9 +683,11 @@ pub fn dry_run_single_live_gpu_job(
     };
     let template_abs_opt =
         resolve_workflow_template_path(workspace_dir, req.workflow_template_path.as_deref());
-    if req.steps_override.is_some() && !matches!(req.mode, LiveGpuRenderMode::FilmGraph(_)) {
+    if (req.steps_override.is_some() || req.width_override.is_some() || req.height_override.is_some())
+        && !matches!(req.mode, LiveGpuRenderMode::FilmGraph(_))
+    {
         return Err(
-            "--steps cannot be used with external --workflow-template or non-film mode".to_string(),
+            "--steps/--width/--height cannot be used with external --workflow-template or non-film mode".to_string(),
         );
     }
 
@@ -717,6 +743,8 @@ pub fn dry_run_single_live_gpu_job(
             prompt_file_ref,
             req.seed,
             req.steps_override,
+            req.width_override,
+            req.height_override,
             film,
             None,
         )?,
@@ -748,8 +776,8 @@ pub fn dry_run_single_live_gpu_job(
         endpoint: effective_endpoint,
         prompt: prepared.prompt,
         seed: prepared.seed,
-        width: profile.width,
-        height: profile.height,
+        width: req.width_override.unwrap_or(profile.width),
+        height: req.height_override.unwrap_or(profile.height),
         steps: req.steps_override.unwrap_or(profile.steps),
         frames: shot_ro.duration_frames,
         allow_live_gpu: catalog.allow_live_gpu,

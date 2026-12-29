@@ -6,6 +6,7 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+mod render_batch_io;
 mod render_batch_multi;
 mod render_batch_multi_state;
 mod render_batch_prepare;
@@ -58,6 +59,7 @@ mod v4_repair_detached;
 pub mod v4_review_timeline;
 pub mod v4_sample;
 pub mod v4_script;
+pub mod v4_select_take;
 pub mod v4_subtitles;
 pub mod v4_take_import;
 pub mod v4_voice_import;
@@ -69,6 +71,9 @@ mod v4_workspace_merge_ops;
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use render_batch_io::{
+    APPROVED_FIRST_FRAME_SELECTION_KEPT_NOTE, APPROVED_TAKE_SELECTION_KEPT_NOTE,
+};
 pub use render_batch_queue::{
     dry_run_render_batch_queue, load_render_batch_job_files, run_render_batch_queue,
     run_render_batch_queue_multi, BatchDryRunItem, BatchDryRunReport, BatchQueueRunReport,
@@ -117,6 +122,7 @@ pub use v4_blocking_ops::{
     BlenderDiscoveryInfo, DetachedAnimatic2DPlan, DetachedBlenderReimportPlan,
     DetachedBlenderRenderPlan, DetachedBlenderRenderResult, DetachedClip2DPlan, PosePresetInfo,
 };
+pub use v4_live_gpu_lock::create_unique_temp_download_file_with_nanos;
 pub use v4_import::{import_director_to_v4, ImportV4Report};
 pub use v4_keyframe_ops::{
     approve_shot_first_frame, attach_shot_first_frame, select_shot_first_frame,
@@ -156,6 +162,7 @@ pub use v4_remarks_ops::{
     reply_remark_with_about, resolve_remark, set_remarks_lico_session,
     update_remark_lico_delivery, update_remark_lico_state, utc_now_rfc3339,
 };
+pub use v4_select_take::{select_shot_take, SelectTakeReport};
 pub use v4_take_import::{
     import_take_for_shot, import_take_for_shot_with_options, import_takes_from_dir,
     import_takes_from_dir_with_options, TakeImportItem, TakeImportSummary,
