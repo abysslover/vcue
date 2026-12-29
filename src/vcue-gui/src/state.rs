@@ -766,6 +766,7 @@ impl WorkbenchState {
             self.refresh_shot_audio_player();
         } else {
             self.audio_player.clear_source();
+            self.v0.chapter_audio_loaded = false;
             self.async_ui.audio_player_dirty = true;
         }
         self.refresh_blocking_eval();

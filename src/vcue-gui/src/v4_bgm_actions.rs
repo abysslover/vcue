@@ -4,7 +4,11 @@
 
 use crate::async_media::{write_chapter_mix_atomic, ChapterMixRequest};
 use crate::state::WorkbenchState;
-use crate::workspace::{prepare_shot_audio_preview_wav_with_gains, resolve_workspace_path};
+use crate::v4_chapter_audio::{
+    cleanup_dead_pid_chapter_mix_temps, compute_audio_mix_input_key,
+    prepare_shot_audio_preview_wav_cached,
+};
+use crate::workspace::resolve_workspace_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -65,6 +69,7 @@ impl WorkbenchState {
     pub(crate) fn refresh_shot_audio_player(&mut self) {
         self.audio_player.clear_source();
         self.bgm_preview_playing = false;
+        self.v0.chapter_audio_loaded = false;
         self.async_ui.audio_player_dirty = false;
         if self.is_demo || !self.project_loaded {
             return;
@@ -73,12 +78,13 @@ impl WorkbenchState {
             return;
         };
         let (vg, bg) = self.v0_track_linear_gains();
-        if let Some(wav_path) = prepare_shot_audio_preview_wav_with_gains(
+        if let Some(wav_path) = prepare_shot_audio_preview_wav_cached(
             &self.workspace_dir,
             &self.project,
             &shot_id,
             vg,
             bg,
+            &mut self.review.audio_wav_cache_key,
         ) {
             let _ = self.audio_player.load_wav(&wav_path);
             self.audio_player.set_muted(self.audio_muted);
@@ -325,7 +331,7 @@ impl WorkbenchState {
         self.status_line = format!("Seek BGM {}: {pos} / {dur}", cand.label);
     }
 
-    fn chapter_mix_wav_path_for_key(&self, input_key: &str) -> PathBuf {
+    pub(crate) fn chapter_mix_wav_path_for_key(&self, input_key: &str) -> PathBuf {
         let prefix = &input_key[..input_key.len().min(12)];
         self.workspace_dir
             .join("work")
@@ -333,7 +339,7 @@ impl WorkbenchState {
             .join(format!("chapter_bgm_preview_mix_{prefix}.wav"))
     }
 
-    fn cleanup_stale_chapter_mix_files(keep_path: &Path) {
+    pub(crate) fn cleanup_stale_chapter_mix_files(keep_path: &Path) {
         let Some(parent) = keep_path.parent() else {
             return;
         };
@@ -348,14 +354,14 @@ impl WorkbenchState {
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            // Leave hidden in-flight `.chapter_bgm_preview_mix_*.tmp.*` files untouched.
             if name.starts_with("chapter_bgm_preview_mix") && name.ends_with(".wav") {
                 let _ = fs::remove_file(&path);
             }
         }
+        cleanup_dead_pid_chapter_mix_temps(parent);
     }
 
-    fn collect_chapter_audio_mix_inputs(
+    pub(crate) fn collect_chapter_audio_mix_inputs(
         &self,
     ) -> Option<(f64, Vec<VoiceMixSpan>, Vec<BgmMixSpan>, f32, f32)> {
         if self.is_demo || !self.project_loaded {
@@ -422,6 +428,13 @@ impl WorkbenchState {
             if let Some(cand) = self.project.chapter.selected_bgm_candidate() {
                 let abs = resolve_workspace_path(&self.workspace_dir, &cand.audio.path);
                 if abs.is_file() {
+                    let selected_duck_db = self
+                        .project
+                        .chapter
+                        .bgm_mix
+                        .as_ref()
+                        .map(|c| c.under_talk_db)
+                        .unwrap_or(DEFAULT_CHAPTER_BGM_DUCK_DB);
                     bgm_spans.push(BgmMixSpan {
                         audio_path: abs,
                         start_sec: 0.0,
@@ -429,7 +442,7 @@ impl WorkbenchState {
                         source_in_ms: 0,
                         source_out_ms: None,
                         gain_db: DEFAULT_CHAPTER_BGM_GAIN_DB,
-                        duck_db: DEFAULT_CHAPTER_BGM_DUCK_DB,
+                        duck_db: selected_duck_db,
                         fade_in_ms: 250,
                         fade_out_ms: 500,
                         loop_audio: true,
@@ -446,56 +459,14 @@ impl WorkbenchState {
         Some((total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain))
     }
 
-    fn compute_chapter_mix_input_key(
+    pub(crate) fn compute_chapter_mix_input_key(
         total_sec: f64,
         voice_spans: &[VoiceMixSpan],
         bgm_spans: &[BgmMixSpan],
         voice_gain: f32,
         bgm_gain: f32,
     ) -> String {
-        use std::fmt::Write as _;
-        let mut s = String::with_capacity(512);
-        let _ = write!(
-            s,
-            "t={};vg={};bg={};",
-            total_sec.to_bits(),
-            voice_gain.to_bits(),
-            bgm_gain.to_bits()
-        );
-        for v in voice_spans {
-            let sig = crate::async_media_ops::file_mtime_and_len(&v.audio_path).unwrap_or((0, 0));
-            let _ = write!(
-                s,
-                "V:{}:{}:{}:{};",
-                v.audio_path.display(),
-                v.start_sec.to_bits(),
-                sig.0,
-                sig.1
-            );
-        }
-        for b in bgm_spans {
-            let sig = crate::async_media_ops::file_mtime_and_len(&b.audio_path).unwrap_or((0, 0));
-            let _ = write!(
-                s,
-                "B:{}:{}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{};",
-                b.audio_path.display(),
-                b.start_sec.to_bits(),
-                b.end_sec.to_bits(),
-                b.source_in_ms,
-                b.source_out_ms,
-                b.gain_db.to_bits(),
-                b.duck_db.to_bits(),
-                b.fade_in_ms,
-                b.fade_out_ms,
-                b.loop_audio as u8,
-                sig.0,
-                sig.1
-            );
-            for m in &b.mute_windows {
-                let _ = write!(s, "M:{m:?};");
-            }
-        }
-        vcue_model::sha256_bytes(s.as_bytes())
+        compute_audio_mix_input_key(total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain)
     }
 
     pub(crate) fn current_chapter_mix_input_key(&self) -> Option<String> {
@@ -533,6 +504,19 @@ impl WorkbenchState {
                 }
                 return true;
             }
+            if self.playing
+                && self.wants_continuous_chapter_audio()
+                && self.review.review_speed.is_realtime()
+                && !self.audio_muted
+            {
+                if self.audio_player.load_wav(&mix_path).is_ok() {
+                    self.v0.chapter_audio_loaded = true;
+                    self.async_ui.audio_player_dirty = false;
+                    self.audio_player.set_muted(self.audio_muted);
+                    let _ = self.audio_player.play_from_frame(self.current_global_frame());
+                }
+                return true;
+            }
             return false;
         }
         if self.bgm_ui.chapter_mix_path.as_deref() != Some(mix_path.as_path()) {
@@ -547,6 +531,14 @@ impl WorkbenchState {
             self.action_play_chapter_audio_at(ratio);
             return true;
         }
+        if self.playing
+            && self.wants_continuous_chapter_audio()
+            && self.review.review_speed.is_realtime()
+            && !self.audio_muted
+        {
+            self.start_watch_chapter_audio(self.current_global_frame());
+            return true;
+        }
         false
     }
 
@@ -554,6 +546,7 @@ impl WorkbenchState {
         self.bgm_ui.chapter_mix_input_key = None;
         self.bgm_ui.chapter_mix_track_key = None;
         self.v0.chapter_audio_loaded = false;
+        self.review.audio_wav_cache_key.clear();
         if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
             let ratio = if self.bgm_preview_dur_sec > 0.0 {
                 (self.bgm_preview_pos_sec / self.bgm_preview_dur_sec).clamp(0.0, 1.0) as f32
@@ -562,11 +555,7 @@ impl WorkbenchState {
             };
             self.action_play_chapter_audio_at(ratio);
         } else if self.playing && !self.is_demo {
-            let cur_f = self.playhead_frame;
-            self.refresh_shot_audio_player();
-            if self.review.review_speed.is_realtime() && !self.audio_muted {
-                let _ = self.audio_player.play_from_frame(cur_f);
-            }
+            self.ensure_and_play_active_review_audio();
         }
     }
 

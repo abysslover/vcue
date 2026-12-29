@@ -493,7 +493,7 @@ impl WorkbenchState {
                     self.seek_review_global(target_g, true);
                     self.v0.last_auto_shot_id = Some(shot_id.clone());
                     if was_playing && self.review.review_speed.is_realtime() && !self.audio_muted {
-                        let _ = self.audio_player.play_from_frame(self.playhead_frame);
+                        self.ensure_and_play_active_review_audio();
                     }
                     let loc = format!("{shot_id} (g{target_g})");
                     self.status_line = self.i18n.tf("video.review.jumped", &[("ref", &loc)]);

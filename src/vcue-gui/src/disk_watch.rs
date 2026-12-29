@@ -519,7 +519,7 @@ impl WorkbenchState {
             self.retain_valid_take_hash_cache();
             self.retain_valid_proxy_caches();
             self.proxy_prefetcher.reset();
-            self.review.audio_wav_cache_gen.clear();
+            self.review.audio_wav_cache_key.clear();
             self.v0.waveform_cache_gen = None;
             self.bgm_ui.chapter_mix_input_key = None;
             self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
@@ -695,7 +695,7 @@ impl WorkbenchState {
         let audio_changed =
             base_audio_changed || prev_mix_key != self.current_chapter_mix_input_key();
         if audio_changed {
-            self.review.audio_wav_cache_gen.clear();
+            self.review.audio_wav_cache_key.clear();
             self.v0.waveform_cache_gen = None;
             self.bgm_ui.chapter_mix_input_key = None;
         }
@@ -757,13 +757,7 @@ impl WorkbenchState {
         };
         self.playing = saved_playing;
         if saved_playing && !keep_live_audio && !self.bgm_preview_playing && !self.is_demo {
-            self.refresh_shot_audio_player();
-            if self.review.review_speed.is_realtime()
-                && !self.audio_muted
-                && self.audio_player.has_loaded_audio()
-            {
-                let _ = self.audio_player.play_from_frame(preserved_frame);
-            }
+            self.ensure_and_play_active_review_audio();
         }
         self.dirty = had_pending_save;
 

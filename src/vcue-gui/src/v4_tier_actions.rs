@@ -473,6 +473,25 @@ impl WorkbenchState {
     pub(crate) fn action_toggle_audio_output(&mut self) {
         self.audio_muted = !self.audio_muted;
         self.audio_player.set_muted(self.audio_muted);
+        if !self.audio_muted && self.playing && !self.is_demo && self.project_loaded {
+            match self.seam_loop {
+                crate::state::SeamLoopMode::Before { start, end }
+                | crate::state::SeamLoopMode::After { start, end } => {
+                    if self.async_ui.audio_player_dirty
+                        || !self.audio_player.has_loaded_audio()
+                        || self.v0.chapter_audio_loaded
+                    {
+                        self.refresh_shot_audio_player();
+                    }
+                    let _ = self
+                        .audio_player
+                        .play_loop_frames(start, end.saturating_add(1));
+                }
+                crate::state::SeamLoopMode::None => {
+                    self.ensure_and_play_active_review_audio();
+                }
+            }
+        }
         let st = self.audio_output_status().to_string();
         self.status_line = self.i18n.tf("audio.speaker_btn", &[("state", &st)]);
     }

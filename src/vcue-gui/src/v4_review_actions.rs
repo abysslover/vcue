@@ -4,9 +4,7 @@
 
 use crate::bg_worker::PREFETCH_CHUNK_FRAMES;
 use crate::state::{SeamLoopMode, WorkbenchState};
-use crate::workspace::{
-    load_bounded_png_thumbnail, prepare_shot_audio_preview_wav, resolve_workspace_path,
-};
+use crate::workspace::{load_bounded_png_thumbnail, resolve_workspace_path};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -33,7 +31,7 @@ pub struct ReviewPlayerState {
     pub version_scroll: usize,
     pub(crate) fallback_first_frame_shot_id: Option<String>,
     pub(crate) fallback_first_frame: Option<RgbFrame>,
-    pub(crate) audio_wav_cache_gen: BTreeMap<String, u64>,
+    pub(crate) audio_wav_cache_key: BTreeMap<String, String>,
 }
 
 impl ReviewPlayerState {
@@ -54,7 +52,7 @@ impl ReviewPlayerState {
         self.version_scroll = 0;
         self.fallback_first_frame_shot_id = None;
         self.fallback_first_frame = None;
-        self.audio_wav_cache_gen.clear();
+        self.audio_wav_cache_key.clear();
     }
 }
 
@@ -325,12 +323,18 @@ impl WorkbenchState {
             return;
         };
         if shot_idx != self.selected_shot {
-            self.switch_review_shot_inner(shot_idx, local_frame, sync_decode, true);
+            self.switch_review_shot_inner(shot_idx, local_frame, sync_decode, true, false);
         } else {
+            let clamped_g = tl.clamp_global(global_frame);
             self.playhead_frame = local_frame;
             self.history.playhead_frame = local_frame;
-            self.sync_clock.seek_frame(tl.clamp_global(global_frame) as u64);
-            self.audio_player.seek_frame(local_frame);
+            self.sync_clock.seek_frame(clamped_g as u64);
+            let audio_target = if self.v0.chapter_audio_loaded {
+                clamped_g
+            } else {
+                local_frame
+            };
+            self.audio_player.seek_frame(audio_target);
             if sync_decode {
                 self.ensure_proxy_frame_sync(local_frame);
             } else {
@@ -348,6 +352,7 @@ impl WorkbenchState {
         local_frame: u32,
         sync_decode: bool,
         refresh_audio_and_ui: bool,
+        wrapped_backward: bool,
     ) {
         self.proxy_cache.clear();
         self.save_current_proxy_to_cache();
@@ -394,9 +399,23 @@ impl WorkbenchState {
         if refresh_audio_and_ui {
             self.sync_repair_bounds_for_current_shot();
             self.refresh_selected_shot_first_frames();
-            self.refresh_shot_audio_player();
+            if self.wants_continuous_chapter_audio() {
+                if self.v0.chapter_audio_loaded && self.audio_player.has_loaded_audio() {
+                    self.audio_player.seek_frame(g);
+                } else {
+                    self.audio_player.clear_source();
+                    self.v0.chapter_audio_loaded = false;
+                    self.async_ui.audio_player_dirty = true;
+                }
+            } else {
+                self.refresh_shot_audio_player();
+            }
         } else {
-            self.sync_review_audio_for_shot_transition(&shot.id, clamped_local);
+            self.sync_review_audio_for_shot_transition_v33(
+                &shot.id,
+                clamped_local,
+                wrapped_backward,
+            );
         }
     }
 
@@ -435,49 +454,6 @@ impl WorkbenchState {
             self.before_anchor_picked = false;
             self.after_anchor_picked = false;
             self.keep_after = true;
-        }
-    }
-
-    /// Lightweight non-stalling audio handoff on shot boundary during continuous playback.
-    /// Mutes/pauses cleanly at slow speeds (`1/2x`, `1/4x`, `1/8x`) and skips disk synthesis
-    /// in headless/muted sessions to guarantee `< 1ms` tick latency.
-    fn sync_review_audio_for_shot_transition(&mut self, shot_id: &str, start_local: u32) {
-        if !self.review.review_speed.is_realtime()
-            || self.audio_muted
-            || self.is_demo
-            || !self.project_loaded
-            || self.audio_player.state().backend == AudioSinkBackend::NullHeadless
-        {
-            self.audio_player.clear_source();
-            self.async_ui.audio_player_dirty = true;
-            return;
-        }
-        let cached_path = self
-            .workspace_dir
-            .join("work")
-            .join("preview_audio")
-            .join(format!("shot_{shot_id}_mix.wav"));
-        let wav_path = if self.review.audio_wav_cache_gen.get(shot_id)
-            == Some(&self.project_mutation_gen)
-            && cached_path.is_file()
-        {
-            Some(cached_path)
-        } else {
-            let built = prepare_shot_audio_preview_wav(&self.workspace_dir, &self.project, shot_id);
-            if built.is_some() {
-                self.review
-                    .audio_wav_cache_gen
-                    .insert(shot_id.to_string(), self.project_mutation_gen);
-            }
-            built
-        };
-        self.audio_player.clear_source();
-        self.async_ui.audio_player_dirty = false;
-        if let Some(p) = wav_path {
-            if self.audio_player.load_wav(&p).is_ok() {
-                self.audio_player.set_muted(self.audio_muted);
-                let _ = self.audio_player.play_from_frame(start_local);
-            }
         }
     }
 
@@ -548,10 +524,17 @@ impl WorkbenchState {
 
         let frame_changed = next_global != cur_global;
         if frame_changed {
+            let wrapped_backward = next_global < cur_global;
             if let Some((next_shot_idx, next_local, _)) = tl.locate_global_clamped(next_global) {
                 if next_shot_idx != self.selected_shot {
                     let saved_sync = self.sync_clock;
-                    self.switch_review_shot_inner(next_shot_idx, next_local, false, false);
+                    self.switch_review_shot_inner(
+                        next_shot_idx,
+                        next_local,
+                        false,
+                        false,
+                        wrapped_backward,
+                    );
                     if self.review.review_speed.is_realtime() && !audio_master {
                         self.sync_clock = saved_sync;
                     }
@@ -564,7 +547,12 @@ impl WorkbenchState {
                         && !self.audio_muted
                         && self.audio_player.has_loaded_audio()
                     {
-                        self.audio_player.seek_frame(next_local);
+                        let target = if self.v0.chapter_audio_loaded {
+                            next_global
+                        } else {
+                            next_local
+                        };
+                        self.audio_player.seek_frame(target);
                     }
                 }
                 self.record_review_position();
@@ -678,6 +666,13 @@ impl WorkbenchState {
         self.clear_seam_loop();
         self.review.review_loop_mode = mode;
         self.review.review_frame_accum = 0.0;
+        if self.playing {
+            self.ensure_and_play_active_review_audio();
+        } else if !self.wants_continuous_chapter_audio() && self.v0.chapter_audio_loaded {
+            self.audio_player.clear_source();
+            self.v0.chapter_audio_loaded = false;
+            self.async_ui.audio_player_dirty = true;
+        }
         let mode_lbl = match mode {
             ReviewLoopMode::Chapter => self.i18n.t("video.review.full_chapter").to_string(),
             ReviewLoopMode::CurrentShot => self.i18n.t("video.review.loop_shot").to_string(),
@@ -698,8 +693,8 @@ impl WorkbenchState {
         self.review.review_frame_accum = 0.0;
         if !speed.is_realtime() {
             self.audio_player.pause();
-        } else if self.playing && !self.audio_muted && self.audio_player.has_loaded_audio() {
-            let _ = self.audio_player.play_from_frame(self.playhead_frame);
+        } else if self.playing && !self.audio_muted {
+            self.ensure_and_play_active_review_audio();
         }
         self.status_line = self
             .i18n

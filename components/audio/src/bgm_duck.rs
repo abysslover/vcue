@@ -131,10 +131,11 @@ pub fn compute_hard_mute_window_gain(
         if dst_f < start_f {
             let fo = (((w.fade_out_ms as f64) * sr) / 1000.0).round() as usize;
             if fo > 0 {
-                let fo_start = start_f.saturating_sub(fo);
-                if dst_f >= fo_start {
-                    let frac = ((dst_f - fo_start) as f64) / (fo as f64);
-                    let g = (0.5 * (1.0 + (PI * frac).cos())) as f32;
+                let fo_start_i = (start_f as i64) - (fo as i64);
+                let dst_i = dst_f as i64;
+                if dst_i >= fo_start_i {
+                    let frac = ((dst_i - fo_start_i) as f64) / (fo as f64);
+                    let g = (0.5 * (1.0 + (PI * frac.clamp(0.0, 1.0)).cos())) as f32;
                     gain = gain.min(g);
                 }
             }

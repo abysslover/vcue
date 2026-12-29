@@ -203,6 +203,7 @@ impl WorkbenchState {
         // Start playback on the previewed version. Never leak chapter/BGM audio or stale prior-shot audio.
         self.bgm_preview_playing = false;
         self.bgm_ui.is_chapter_mix = false;
+        self.v0.chapter_audio_loaded = false;
         self.async_ui.chapter_mix_worker.cancel();
         let loaded_is_non_shot_audio = self.audio_player.loaded_wav_path().is_some_and(|p| {
             p.file_name()

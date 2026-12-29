@@ -16,7 +16,6 @@ use vcue_audio::prefilter::{
     AudioPrefilterEvaluator, AudioPrefilterReport, AudioPrefilterThresholds, DspBaselineEvaluator,
     PrefilterTargetKind, PrefilterTier,
 };
-use vcue_audio::sync::{build_chapter_audio_mix_with_gains, BgmMixSpan, VoiceMixSpan};
 use vcue_audio::wav::{read_wav_frames_f32, read_wav_header, write_wav_file, WavAudio, WavFormat};
 use vcue_job::{ModelCatalog, MODELS_V1_FILENAME};
 use vcue_model::{save_json_atomic, FileRef, ProjectV4, QualityTier};
@@ -533,95 +532,6 @@ pub(crate) fn synthesize_mock_bgm_wav(out_wav: &Path, seed: u64) -> Result<(), S
         WavFormat::Pcm16,
     )
     .map_err(|e| format!("모의 배경음 WAV 저장 실패: {e}"))
-}
-
-/// Build or locate a disk-streamable WAV for the currently selected shot's real-time audio player.
-/// Returns `None` if no real voice or BGM WAV exists on disk for that shot.
-pub(crate) fn prepare_shot_audio_preview_wav(
-    workspace_dir: &Path,
-    project: &ProjectV4,
-    shot_id: &str,
-) -> Option<PathBuf> {
-    prepare_shot_audio_preview_wav_with_gains(workspace_dir, project, shot_id, 1.0, 1.0)
-}
-
-/// Build a disk-streamable WAV for a single shot applying explicit per-track linear gains.
-pub(crate) fn prepare_shot_audio_preview_wav_with_gains(
-    workspace_dir: &Path,
-    project: &ProjectV4,
-    shot_id: &str,
-    voice_gain: f32,
-    bgm_gain: f32,
-) -> Option<PathBuf> {
-    let shot = project.shot(shot_id)?;
-    let fps = project.chapter.fps.max(1) as f64;
-    let shot_dur_sec = (shot.duration_frames.max(1) as f64) / fps;
-
-    let mut voice_spans = Vec::new();
-    for lref in &shot.lines {
-        if let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) {
-            if let Some(ref audio) = line.audio {
-                let p = resolve_workspace_path(workspace_dir, &audio.path);
-                if p.is_file() {
-                    voice_spans.push(VoiceMixSpan {
-                        audio_path: p,
-                        start_sec: (lref.offset_frames as f64) / fps,
-                    });
-                }
-            }
-        }
-    }
-
-    let mut bgm_spans = Vec::new();
-    if let Some(span) = project
-        .computed_shot_spans()
-        .into_iter()
-        .find(|s| s.shot_id == shot_id)
-    {
-        for region in &project.chapter.bgm_regions {
-            if let Some((rs, re)) = project.resolve_bgm_region_frames(region) {
-                let ov_s = rs.max(span.start_frame);
-                let ov_e = re.min(span.end_frame);
-                if ov_e > ov_s {
-                    let p = resolve_workspace_path(workspace_dir, &region.audio.path);
-                    if p.is_file() {
-                        bgm_spans.push(BgmMixSpan {
-                            audio_path: p,
-                            start_sec: ((ov_s - span.start_frame) as f64) / fps,
-                            end_sec: ((ov_e - span.start_frame) as f64) / fps,
-                            source_in_ms: region.source_in_ms,
-                            source_out_ms: region.source_out_ms,
-                            gain_db: region.gain_db,
-                            duck_db: region.duck_db,
-                            fade_in_ms: region.fade_in_ms,
-                            fade_out_ms: region.fade_out_ms,
-                            loop_audio: false,
-                            mute_windows: Vec::new(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    if voice_spans.is_empty() && bgm_spans.is_empty() {
-        return None;
-    }
-
-    let out_dir = workspace_dir.join("work").join("preview_audio");
-    let _ = fs::create_dir_all(&out_dir);
-    let mix_path = out_dir.join(format!("shot_{shot_id}_mix.wav"));
-    build_chapter_audio_mix_with_gains(
-        shot_dur_sec.max(0.2),
-        48_000,
-        &voice_spans,
-        &bgm_spans,
-        voice_gain,
-        bgm_gain,
-        &mix_path,
-    )
-    .ok()?;
-    Some(mix_path)
 }
 
 /// Load a PNG image from disk and downscale to `max_dim` to stay strictly RSS-friendly.

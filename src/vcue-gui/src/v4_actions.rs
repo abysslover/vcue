@@ -270,8 +270,19 @@ impl WorkbenchState {
                     self.record_review_position();
                 }
                 self.active_tab = WorkbenchTab::from_index(idx);
+                if self.active_tab != WorkbenchTab::Main && self.v0.chapter_audio_loaded {
+                    self.audio_player.clear_source();
+                    self.v0.chapter_audio_loaded = false;
+                    self.async_ui.audio_player_dirty = true;
+                    if self.playing {
+                        self.ensure_and_play_active_review_audio();
+                    }
+                }
                 if self.active_tab == WorkbenchTab::Main {
                     self.on_select_main_tab();
+                    if self.playing && self.wants_continuous_chapter_audio() && !self.v0.chapter_audio_loaded {
+                        self.ensure_and_play_active_review_audio();
+                    }
                 } else if self.active_tab == WorkbenchTab::Characters {
                     self.refresh_selected_sheet_views();
                 } else if self.active_tab == WorkbenchTab::Blocking {
@@ -365,7 +376,12 @@ impl WorkbenchState {
                 self.playhead_frame = clamped;
                 self.history.playhead_frame = clamped;
                 self.seek_sync_clock_for_local_frame(clamped);
-                self.audio_player.seek_frame(clamped);
+                let audio_target = if self.v0.chapter_audio_loaded {
+                    self.current_global_frame()
+                } else {
+                    clamped
+                };
+                self.audio_player.seek_frame(audio_target);
                 self.request_proxy_frame_async(clamped);
                 self.record_review_position();
                 self.status_line = format!("Scrub frame: #{clamped}");
@@ -510,7 +526,7 @@ impl WorkbenchState {
                 SeamLoopMode::Before { start, end } | SeamLoopMode::After { start, end } => {
                     if (self.async_ui.audio_player_dirty
                         || !self.audio_player.has_loaded_audio()
-                        || !self.v0.chapter_audio_loaded)
+                        || self.v0.chapter_audio_loaded)
                         && !self.is_demo
                     {
                         self.refresh_shot_audio_player();
@@ -530,20 +546,9 @@ impl WorkbenchState {
                     if cur_g < lo || cur_g > hi || at_chapter_end {
                         self.seek_review_global(lo, false);
                     }
-                    if (self.async_ui.audio_player_dirty
-                        || !self.audio_player.has_loaded_audio()
-                        || !self.v0.chapter_audio_loaded)
-                        && !self.is_demo
-                    {
-                        self.refresh_shot_audio_player();
-                    }
                     let start_g = self.current_global_frame();
                     self.sync_clock.seek_frame(start_g as u64);
-                    if self.review.review_speed.is_realtime() && !self.audio_muted {
-                        let _ = self.audio_player.play_from_frame(self.playhead_frame);
-                    } else {
-                        self.audio_player.pause();
-                    }
+                    self.ensure_and_play_active_review_audio();
                     self.maybe_request_review_prefetch(&tl, start_g);
                 }
             }

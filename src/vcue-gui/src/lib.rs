@@ -42,6 +42,7 @@ mod v0_main_actions;
 mod v4_actions;
 mod v4_bgm_actions;
 mod v4_blocking_actions;
+mod v4_chapter_audio;
 mod v4_demo;
 mod v4_first_frame_actions;
 mod v4_import_ui;
