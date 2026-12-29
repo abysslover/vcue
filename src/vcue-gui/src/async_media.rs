@@ -552,7 +552,7 @@ impl Drop for HistorySaveWorker {
 
 pub(crate) struct ChapterMixRequest {
     pub req_id: u64,
-    pub audio_gen: u64,
+    pub input_key: String,
     pub track_key: (bool, i32, bool, i32),
     pub target_frame: u32,
     pub total_sec: f64,
@@ -570,7 +570,7 @@ enum ChapterMixCmd {
 
 pub(crate) struct ChapterMixDone {
     pub req_id: u64,
-    pub audio_gen: u64,
+    pub input_key: String,
     pub track_key: (bool, i32, bool, i32),
     pub target_frame: u32,
     pub mix_path: Option<PathBuf>,
@@ -625,7 +625,7 @@ impl ChapterMixWorker {
                     .is_ok();
                     let _ = tx_done.send(ChapterMixDone {
                         req_id: req.req_id,
-                        audio_gen: req.audio_gen,
+                        input_key: req.input_key,
                         track_key: req.track_key,
                         target_frame: req.target_frame,
                         mix_path: ok.then_some(req.mix_path),

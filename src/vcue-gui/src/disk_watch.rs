@@ -521,7 +521,7 @@ impl WorkbenchState {
             self.proxy_prefetcher.reset();
             self.review.audio_wav_cache_gen.clear();
             self.v0.waveform_cache_gen = None;
-            self.bgm_ui.chapter_mix_cache_gen = None;
+            self.bgm_ui.chapter_mix_input_key = None;
             self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
             self.candidate_files = scan_candidate_videos(&self.workspace_dir);
         }
@@ -649,7 +649,8 @@ impl WorkbenchState {
         let saved_range_start = self.review.review_range_start;
         let saved_range_end = self.review.review_range_end;
         let saved_playing = self.playing;
-        let audio_changed = self.project.lines != new_project.lines
+        let prev_mix_key = self.current_chapter_mix_input_key();
+        let base_audio_changed = self.project.lines != new_project.lines
             || self.project.chapter.bgm_regions != new_project.chapter.bgm_regions;
 
         let prev_base = self.v0.last_saved_project_snapshot.clone();
@@ -691,11 +692,12 @@ impl WorkbenchState {
         self.retain_valid_take_hash_cache();
         self.retain_valid_proxy_caches();
         self.proxy_prefetcher.reset();
+        let audio_changed =
+            base_audio_changed || prev_mix_key != self.current_chapter_mix_input_key();
         if audio_changed {
             self.review.audio_wav_cache_gen.clear();
             self.v0.waveform_cache_gen = None;
-            self.bgm_ui.audio_content_gen = self.bgm_ui.audio_content_gen.wrapping_add(1);
-            self.bgm_ui.chapter_mix_cache_gen = None;
+            self.bgm_ui.chapter_mix_input_key = None;
         }
         self.v0.fallback_blocking_shot_id = None;
         self.v0.fallback_blocking_frame = None;
