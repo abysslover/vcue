@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
 use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
+use vcue_gui_primitives::controls::TextInputTarget;
 use vcue_model::{ProjectV4, RemarkAbout, RemarkEntry};
 use vcue_splice::RgbFrame;
 
@@ -217,6 +218,30 @@ impl RemarksUiState {
 
 /// Disk file fingerprint `(mtime, byte_len, inode_or_zero)` for external hot-reload detection.
 pub(crate) type DiskFileStamp = (SystemTime, u64, u64);
+
+/// Shared UTF-8 byte-offset cursor, selection anchor, preferred column, and fallback clipboard
+/// for all 10 editable `TextInputTarget` fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextCursorState {
+    pub target: Option<TextInputTarget>,
+    pub byte_pos: usize,
+    pub anchor: Option<usize>,
+    pub preferred_col: Option<usize>,
+    pub internal_clipboard: String,
+}
+
+impl TextCursorState {
+    pub fn clear_selection(&mut self) {
+        self.anchor = None;
+    }
+
+    pub fn reset_active(&mut self) {
+        self.target = None;
+        self.byte_pos = 0;
+        self.anchor = None;
+        self.preferred_col = None;
+    }
+}
 
 /// UI state and bounded caches for V0 Unified Main Screen (`0. Watch / 보기`).
 #[derive(Clone, Debug, Default)]

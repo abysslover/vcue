@@ -14,12 +14,12 @@ use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use vcue_gui_primitives::controls::{Action, Controls, TextInputTarget};
+use vcue_gui_primitives::controls::{Action, Controls, TextInputTarget, TextMoveKind};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +37,7 @@ enum TimelineDrag {
     StageChar(usize),
     StageCamera,
     StageTarget,
+    TextSelect(TextInputTarget),
 }
 
 struct VcueApp {
@@ -304,6 +305,19 @@ impl ApplicationHandler for VcueApp {
                             }
                         }
                     }
+                    TimelineDrag::TextSelect(target) => {
+                        if let Some(act) = self.controls.resolve_text_drag(
+                            &mut self.font_system,
+                            target,
+                            self.cursor_x,
+                            self.cursor_y,
+                        ) {
+                            self.state.apply_action(act);
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -368,7 +382,17 @@ impl ApplicationHandler for VcueApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
+                if let Some(raw_action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
+                    let action = match raw_action {
+                        Action::FocusTextInput(target) => self.controls.resolve_text_click(
+                            &mut self.font_system,
+                            target,
+                            self.cursor_x,
+                            self.cursor_y,
+                            self.modifiers.shift_key(),
+                        ),
+                        other => other,
+                    };
                     let Some(resolved) = self.state.resolve_click_with_blur(action) else {
                         self.drag_mode = TimelineDrag::None;
                         if let Some(w) = &self.window {
@@ -393,6 +417,9 @@ impl ApplicationHandler for VcueApp {
                         Action::SelectStageHandle(0, idx) => TimelineDrag::StageChar(idx),
                         Action::SelectStageHandle(1, _) => TimelineDrag::StageCamera,
                         Action::SelectStageHandle(2, _) => TimelineDrag::StageTarget,
+                        Action::FocusTextInput(target) | Action::FocusTextInputAt(target, _, _) => {
+                            TimelineDrag::TextSelect(target)
+                        }
                         _ => TimelineDrag::None,
                     };
                     let was_playing = self.state.playing || self.state.bgm_preview_playing;
@@ -436,7 +463,10 @@ impl ApplicationHandler for VcueApp {
 
                 // Suppress single-key shortcuts whenever a text input or Korean IME preedit is active.
                 if self.state.is_text_input_active() {
+                    let shift = self.modifiers.shift_key();
                     if self.state.focused_text_input == Some(TextInputTarget::ReviewJumpInput)
+                        && !ctrl
+                        && !alt
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
                         self.state.apply_action(Action::ApplyReviewJump);
@@ -447,12 +477,14 @@ impl ApplicationHandler for VcueApp {
                         return;
                     }
                     if self.state.focused_text_input == Some(TextInputTarget::RemarkInput)
+                        && !ctrl
+                        && !alt
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
                         if self.state.ime_preedit.is_some() {
                             return;
                         }
-                        if self.modifiers.shift_key() {
+                        if shift {
                             self.state.apply_action(Action::CommitText("\n".to_string()));
                         } else {
                             self.state.apply_action(Action::SubmitRemark);
@@ -463,19 +495,103 @@ impl ApplicationHandler for VcueApp {
                         }
                         return;
                     }
-                    let act = match event.logical_key.as_ref() {
-                        Key::Named(NamedKey::Escape | NamedKey::Enter) => {
-                            Some(Action::BlurTextInput)
+                    if self.state.focused_text_input == Some(TextInputTarget::ShotPrompt)
+                        && shift
+                        && !ctrl
+                        && !alt
+                        && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
+                    {
+                        if self.state.ime_preedit.is_some() {
+                            return;
                         }
-                        Key::Named(NamedKey::Backspace) => Some(Action::BackspaceText),
-                        _ => event.text.as_ref().and_then(|t| {
-                            let s = t.as_str();
-                            if !s.is_empty() && !s.chars().all(|c| c.is_control()) {
-                                Some(Action::CommitText(s.to_string()))
-                            } else {
-                                None
+                        self.state.apply_action(Action::CommitText("\n".to_string()));
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
+                    let act = if ctrl && !alt {
+                        match (event.logical_key.as_ref(), event.physical_key) {
+                            (
+                                Key::Character("a") | Key::Character("A") | Key::Character("\u{01}"),
+                                _,
+                            )
+                            | (_, PhysicalKey::Code(KeyCode::KeyA)) => Some(Action::SelectAllText),
+                            (
+                                Key::Character("c") | Key::Character("C") | Key::Character("\u{03}"),
+                                _,
+                            )
+                            | (_, PhysicalKey::Code(KeyCode::KeyC)) => Some(Action::CopyText),
+                            (
+                                Key::Character("x") | Key::Character("X") | Key::Character("\u{18}"),
+                                _,
+                            )
+                            | (_, PhysicalKey::Code(KeyCode::KeyX)) => Some(Action::CutText),
+                            (
+                                Key::Character("v") | Key::Character("V") | Key::Character("\u{16}"),
+                                _,
+                            )
+                            | (_, PhysicalKey::Code(KeyCode::KeyV)) => Some(Action::PasteText),
+                            (Key::Named(NamedKey::ArrowLeft), _) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::WordLeft,
+                                extend: shift,
+                            }),
+                            (Key::Named(NamedKey::ArrowRight), _) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::WordRight,
+                                extend: shift,
+                            }),
+                            (Key::Named(NamedKey::Home), _) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::DocHome,
+                                extend: shift,
+                            }),
+                            (Key::Named(NamedKey::End), _) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::DocEnd,
+                                extend: shift,
+                            }),
+                            _ => None,
+                        }
+                    } else if !alt {
+                        match event.logical_key.as_ref() {
+                            Key::Named(NamedKey::Escape | NamedKey::Enter) => {
+                                Some(Action::BlurTextInput)
                             }
-                        }),
+                            Key::Named(NamedKey::Backspace) => Some(Action::BackspaceText),
+                            Key::Named(NamedKey::Delete) => Some(Action::DeleteTextForward),
+                            Key::Named(NamedKey::ArrowLeft) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::Left,
+                                extend: shift,
+                            }),
+                            Key::Named(NamedKey::ArrowRight) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::Right,
+                                extend: shift,
+                            }),
+                            Key::Named(NamedKey::ArrowUp) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::Up,
+                                extend: shift,
+                            }),
+                            Key::Named(NamedKey::ArrowDown) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::Down,
+                                extend: shift,
+                            }),
+                            Key::Named(NamedKey::Home) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::Home,
+                                extend: shift,
+                            }),
+                            Key::Named(NamedKey::End) => Some(Action::MoveTextCursor {
+                                kind: TextMoveKind::End,
+                                extend: shift,
+                            }),
+                            _ => event.text.as_ref().and_then(|t| {
+                                let s = t.as_str();
+                                if !s.is_empty() && !s.chars().all(|c| c.is_control()) {
+                                    Some(Action::CommitText(s.to_string()))
+                                } else {
+                                    None
+                                }
+                            }),
+                        }
+                    } else {
+                        None
                     };
                     if let Some(a) = act {
                         self.state.apply_action(a);

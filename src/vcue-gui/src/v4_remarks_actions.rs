@@ -557,6 +557,7 @@ impl WorkbenchState {
                 self.ime_preedit = None;
                 if self.focused_text_input == Some(TextInputTarget::RemarkInput) {
                     self.focused_text_input = None;
+                    self.text_cursor.reset_active();
                 }
                 self.remarks.lico_session_notice = None;
                 self.remarks.items = store.remarks;

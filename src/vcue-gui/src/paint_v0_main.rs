@@ -17,7 +17,7 @@ use cosmic_text::{FontSystem, SwashCache};
 use vcue_core::{clean_user_facing_direction, ChapterTimeline, PlaybackSpeed};
 use vcue_model::effective_shot_part_label;
 use vcue_gui_primitives::{
-    controls::{Action, Controls, Rect, TextInputTarget},
+    controls::{Action, Controls, Rect, TextFieldPaint, TextInputTarget},
     pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED,
     TEXT_PRIMARY,
@@ -707,33 +707,20 @@ fn paint_v0_controls_rows(
         if focused { 2 } else { 1 },
         if focused { ACCENT_BLUE } else { BORDER },
     );
-    let disp_jump = if state.review.review_jump_input.is_empty() && !focused {
-        i18n.t("video.review.jump_placeholder").to_string()
-    } else if focused {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        format!("{}{pre}|", state.review.review_jump_input)
-    } else {
-        state.review.review_jump_input.clone()
-    };
-    controls.text_styled(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        jump_rect[0] + 6.0,
-        jump_rect[1] + 5.0,
-        (jump_rect[2] - 4.0) as i32,
-        &disp_jump,
-        false,
-        78,
-        color_from_argb(if state.review.review_jump_input.is_empty() && !focused {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
+    let (jump_cur, jump_sel) =
+        state.text_cursor_for_paint(TextInputTarget::ReviewJumpInput, &state.review.review_jump_input);
+    controls.paint_editable_text(
+        fs, swash, buf, width, height,
+        TextFieldPaint {
+            target: TextInputTarget::ReviewJumpInput, box_rect: jump_rect, pad_x: 6.0, pad_y: 5.0,
+            raw_text: &state.review.review_jump_input, unfocused_override: None,
+            placeholder: i18n.t("video.review.jump_placeholder"), focused_prefix: None, focused,
+            cursor_byte: jump_cur, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
+            bold: false, size_pct: 78, multiline: false, text_ink: color_from_argb(TEXT_PRIMARY),
+            placeholder_ink: color_from_argb(TEXT_MUTED), caret_color: ACCENT_BLUE,
+            selection_bg: 0xFF26_4F78, register_hit: true,
+        },
     );
-    controls.target(jump_rect, Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
     bx += jump_w + 3.0;
 
     let go_lbl = i18n.t("video.review.jump_btn");

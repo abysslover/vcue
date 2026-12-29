@@ -7,7 +7,7 @@
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
-    controls::{Action, Controls, Rect, TextInputTarget},
+    controls::{Action, Controls, Rect, TextFieldPaint, TextInputTarget},
     pixels::{color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_FAIL, STATUS_LOOK, STATUS_PASS,
     SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
@@ -348,41 +348,42 @@ fn paint_blender_bridge_panel(
         1,
         if editing { ACCENT_AMBER } else { BORDER },
     );
-    let bin_disp = if editing {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        if pre.is_empty() {
-            format!("{}|", state.blocking_ui.blender_bin_input)
-        } else {
-            format!("{}[{}]|", state.blocking_ui.blender_bin_input, pre)
-        }
-    } else if !state.blocking_ui.blender_bin_input.is_empty() {
-        state.blocking_ui.blender_bin_input.clone()
-    } else if let Some(ref found_p) = binfo.path {
-        found_p.clone()
-    } else {
-        i18n.t("blocking.blender.path_placeholder").to_string()
-    };
-    controls.text_styled(
+    let found_override = (!editing && state.blocking_ui.blender_bin_input.is_empty())
+        .then(|| binfo.path.as_deref())
+        .flatten();
+    let (bin_cur, bin_sel) = state.text_cursor_for_paint(
+        TextInputTarget::BlenderBinPath,
+        &state.blocking_ui.blender_bin_input,
+    );
+    controls.paint_editable_text(
         fs,
         swash,
         buf,
         width,
         height,
-        ix + 6.0,
-        y + 4.0,
-        (ix + input_w - 6.0) as i32,
-        &bin_disp,
-        false,
-        76,
-        color_from_argb(if editing {
-            ACCENT_AMBER
-        } else if state.blocking_ui.blender_bin_input.is_empty() && binfo.path.is_none() {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
+        TextFieldPaint {
+            target: TextInputTarget::BlenderBinPath,
+            box_rect: input_box,
+            pad_x: 6.0,
+            pad_y: 4.0,
+            raw_text: &state.blocking_ui.blender_bin_input,
+            unfocused_override: found_override,
+            placeholder: i18n.t("blocking.blender.path_placeholder"),
+            focused_prefix: None,
+            focused: editing,
+            cursor_byte: bin_cur,
+            selection: bin_sel,
+            ime_preedit: state.ime_preedit.as_deref(),
+            bold: false,
+            size_pct: 76,
+            multiline: false,
+            text_ink: color_from_argb(if editing { ACCENT_AMBER } else { TEXT_PRIMARY }),
+            placeholder_ink: color_from_argb(TEXT_MUTED),
+            caret_color: ACCENT_AMBER,
+            selection_bg: 0xFF26_4F78,
+            register_hit: true,
+        },
     );
-    controls.target(input_box, Action::FocusTextInput(TextInputTarget::BlenderBinPath));
     controls.button(
         fs,
         swash,

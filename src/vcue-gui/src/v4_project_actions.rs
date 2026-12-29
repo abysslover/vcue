@@ -158,6 +158,7 @@ impl WorkbenchState {
         self.file_picker = None;
         self.focused_text_input = None;
         self.ime_preedit = None;
+        self.text_cursor.reset_active();
         self.show_anchor_picker = false;
         self.export_summary = None;
         self.last_dry_run_tickets = 0;
@@ -300,6 +301,8 @@ impl WorkbenchState {
         self.proxy_take_id = None;
         self.file_picker = None;
         self.focused_text_input = None;
+        self.ime_preedit = None;
+        self.text_cursor.reset_active();
 
         let was_null = self.audio_player.state().backend == AudioSinkBackend::NullHeadless;
         self.is_demo = true;

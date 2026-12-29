@@ -6,7 +6,7 @@ pub(crate) use crate::paint_remarks_board::paint_remarks_drawer_overlay;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
-    controls::{Action, Controls, Rect, TextInputTarget},
+    controls::{Action, Controls, Rect, TextFieldPaint, TextInputTarget},
     pixels::{color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_PASS, SURFACE, SURFACE_ALT,
     TEXT_MUTED, TEXT_PRIMARY,
@@ -197,39 +197,39 @@ pub(crate) fn paint_remarks_bar(
             BORDER
         },
     );
-    let lico_disp = if lico_focused {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        if pre.is_empty() {
-            format!("{}|", state.remarks.lico_session_input)
-        } else {
-            format!("{}[{}]|", state.remarks.lico_session_input, pre)
-        }
-    } else if state.remarks.lico_session_input.is_empty() {
-        i18n.t("remarks.lico_session_placeholder").to_string()
-    } else {
-        state.remarks.lico_session_input.clone()
-    };
-    controls.text_styled(
+    let (lico_cur, lico_sel) = state.text_cursor_for_paint(
+        TextInputTarget::LicoSessionInput,
+        &state.remarks.lico_session_input,
+    );
+    controls.paint_editable_text(
         fs,
         swash,
         buf,
         width,
         height,
-        lico_rect[0] + 6.0,
-        lico_rect[1] + 5.0,
-        (lico_rect[2] - 4.0) as i32,
-        &lico_disp,
-        lico_focused,
-        76,
-        color_from_argb(if lico_focused {
-            ACCENT_AMBER
-        } else if state.remarks.lico_session_input.is_empty() {
-            TEXT_MUTED
-        } else {
-            STATUS_PASS
-        }),
+        TextFieldPaint {
+            target: TextInputTarget::LicoSessionInput,
+            box_rect: lico_rect,
+            pad_x: 6.0,
+            pad_y: 5.0,
+            raw_text: &state.remarks.lico_session_input,
+            unfocused_override: None,
+            placeholder: i18n.t("remarks.lico_session_placeholder"),
+            focused_prefix: None,
+            focused: lico_focused,
+            cursor_byte: lico_cur,
+            selection: lico_sel,
+            ime_preedit: state.ime_preedit.as_deref(),
+            bold: lico_focused,
+            size_pct: 76,
+            multiline: false,
+            text_ink: color_from_argb(if lico_focused { ACCENT_AMBER } else { STATUS_PASS }),
+            placeholder_ink: color_from_argb(TEXT_MUTED),
+            caret_color: ACCENT_AMBER,
+            selection_bg: 0xFF26_4F78,
+            register_hit: true,
+        },
     );
-    controls.target(lico_rect, Action::FocusTextInput(TextInputTarget::LicoSessionInput));
 
     let input_x0 = about_rect[2] + 6.0;
     let input_x1 = (lico_lbl_x - 8.0).max(input_x0 + 80.0);
@@ -256,63 +256,61 @@ pub(crate) fn paint_remarks_bar(
         1,
         if focused { ACCENT_AMBER } else { BORDER },
     );
-    let full_input_disp = if focused {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        if pre.is_empty() {
-            format!("{}|", state.remarks.input_text)
-        } else {
-            format!("{}[{}]|", state.remarks.input_text, pre)
-        }
-    } else if state.remarks.input_text.is_empty() {
-        i18n.t("remarks.placeholder").to_string()
+    let (rem_cur, rem_sel) =
+        state.text_cursor_for_paint(TextInputTarget::RemarkInput, &state.remarks.input_text);
+    let has_newline = state.remarks.input_text.contains('\n');
+    let avail_text_w = (input_rect[2] - input_rect[0] - 16.0).max(40.0);
+    let flat_preview = has_newline.then(|| state.remarks.input_text.replace('\n', " / "));
+    if has_newline && focused {
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            input_rect[0] + 8.0,
+            input_rect[1] + 5.0,
+            (input_rect[2] - 6.0) as i32,
+            flat_preview.as_deref().unwrap_or(""),
+            true,
+            82,
+            color_from_argb(ACCENT_AMBER),
+        );
+        controls.target(input_rect, Action::FocusTextInput(TextInputTarget::RemarkInput));
     } else {
-        state.remarks.input_text.clone()
-    };
-    let single_line_disp = full_input_disp.replace('\n', " / ");
-    let avail_text_w = (input_rect[2] - input_rect[0] - 14.0).max(40.0);
-    let shown_inline = if focused && controls.width(fs, &single_line_disp) > avail_text_w {
-        let chars: Vec<char> = single_line_disp.chars().collect();
-        let mut lo = 0usize;
-        while lo + 1 < chars.len() {
-            let cand: String = std::iter::once('…')
-                .chain(chars[lo..].iter().copied())
-                .collect();
-            if controls.width(fs, &cand) <= avail_text_w {
-                break;
-            }
-            lo += 1;
-        }
-        std::iter::once('…')
-            .chain(chars[lo..].iter().copied())
-            .collect::<String>()
-    } else {
-        single_line_disp
-    };
-    controls.text_styled(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        input_rect[0] + 8.0,
-        input_rect[1] + 5.0,
-        (input_rect[2] - 6.0) as i32,
-        &shown_inline,
-        focused,
-        82,
-        color_from_argb(if focused {
-            ACCENT_AMBER
-        } else if state.remarks.input_text.is_empty() {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
-    );
-    controls.target(input_rect, Action::FocusTextInput(TextInputTarget::RemarkInput));
+        controls.paint_editable_text(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            TextFieldPaint {
+                target: TextInputTarget::RemarkInput,
+                box_rect: input_rect,
+                pad_x: 8.0,
+                pad_y: 5.0,
+                raw_text: &state.remarks.input_text,
+                unfocused_override: flat_preview.as_deref(),
+                placeholder: i18n.t("remarks.placeholder"),
+                focused_prefix: None,
+                focused,
+                cursor_byte: rem_cur,
+                selection: rem_sel,
+                ime_preedit: state.ime_preedit.as_deref(),
+                bold: focused,
+                size_pct: 82,
+                multiline: false,
+                text_ink: color_from_argb(if focused { ACCENT_AMBER } else { TEXT_PRIMARY }),
+                placeholder_ink: color_from_argb(TEXT_MUTED),
+                caret_color: ACCENT_AMBER,
+                selection_bg: 0xFF26_4F78,
+                register_hit: true,
+            },
+        );
+    }
     if focused
         && !state.remarks.show_drawer
-        && (state.remarks.input_text.contains('\n')
-            || controls.width(fs, &full_input_disp) > avail_text_w)
+        && (has_newline || controls.width(fs, &state.remarks.input_text) > avail_text_w)
     {
         let pop_h = 84.0_f32.min((bounds[1] - 64.0).max(48.0));
         let pop_rect: Rect = [
@@ -342,20 +340,34 @@ pub(crate) fn paint_remarks_bar(
             1,
             ACCENT_AMBER,
         );
-        controls.text_wrapped(
+        controls.paint_editable_text(
             fs,
             swash,
             buf,
             width,
             height,
-            pop_rect[0] + 8.0,
-            pop_rect[1] + 6.0,
-            (pop_rect[2] - pop_rect[0] - 16.0).max(60.0),
-            pop_rect[3] - 4.0,
-            &full_input_disp,
-            false,
-            82,
-            color_from_argb(ACCENT_AMBER),
+            TextFieldPaint {
+                target: TextInputTarget::RemarkInput,
+                box_rect: pop_rect,
+                pad_x: 8.0,
+                pad_y: 6.0,
+                raw_text: &state.remarks.input_text,
+                unfocused_override: None,
+                placeholder: i18n.t("remarks.placeholder"),
+                focused_prefix: None,
+                focused: true,
+                cursor_byte: rem_cur,
+                selection: rem_sel,
+                ime_preedit: state.ime_preedit.as_deref(),
+                bold: false,
+                size_pct: 82,
+                multiline: true,
+                text_ink: color_from_argb(ACCENT_AMBER),
+                placeholder_ink: color_from_argb(TEXT_MUTED),
+                caret_color: ACCENT_AMBER,
+                selection_bg: 0xFF26_4F78,
+                register_hit: true,
+            },
         );
     }
 

@@ -1,7 +1,8 @@
 //! Cached `cosmic-text` labels, buttons, tabs, pills, hit-testing, and display-column text wrap.
 
 use crate::pixels::{blit, blit_clipped, rect, rect_border};
-use crate::{wide, BORDER, FONT_PX};
+pub use crate::text_edit_paint::{wrap_cols, TextFieldPaint, TextMoveKind, TextZone};
+use crate::{BORDER, FONT_PX};
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
 };
@@ -144,10 +145,17 @@ pub enum Action {
     PickBrowserFile(usize),
     LaunchExternalFilePicker,
     FocusTextInput(TextInputTarget),
+    FocusTextInputAt(TextInputTarget, usize, bool),
     BlurTextInput,
     CommitText(String),
     SetImePreedit(Option<String>),
     BackspaceText,
+    DeleteTextForward,
+    MoveTextCursor { kind: TextMoveKind, extend: bool },
+    SelectAllText,
+    CopyText,
+    CutText,
+    PasteText,
     QueueRepair(usize),
     CancelRepair(usize, usize),
     Undo,
@@ -259,6 +267,7 @@ pub struct Controls {
     pub scrub_zones: Vec<ScrubZone>,
     pub ratio_zones: Vec<RatioZone>,
     pub stage_zones: Vec<StageZone>,
+    pub text_zones: Vec<TextZone>,
     labels: HashMap<(String, bool, u16), (Buffer, f32)>,
     wrapped: HashMap<(String, bool, u16, u16), (Buffer, usize, f32)>,
     pub scale: f32,
@@ -273,6 +282,7 @@ impl Controls {
         self.scrub_zones.clear();
         self.ratio_zones.clear();
         self.stage_zones.clear();
+        self.text_zones.clear();
         let fp = if font_px <= 0.0 { FONT_PX } else { font_px };
         let sc = if scale <= 0.0 { 1.0 } else { scale };
         let metrics_changed =
@@ -743,45 +753,4 @@ pub fn fill(buf: &mut [u32], width: usize, height: usize, r: Rect, color: u32) {
         (r[3] - r[1]) as i32,
         color,
     );
-}
-
-/// Wrap `text` into display lines of at most `max_cols` columns (2 for wide CJK/Hangul, 1 for ASCII).
-pub fn wrap_cols(text: &str, max_cols: usize) -> Vec<String> {
-    let cap = max_cols.max(8);
-    let col_w = |c: char| if wide(c) { 2 } else { 1 };
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut cur_cols = 0usize;
-    let mut last_space: Option<usize> = None;
-
-    for ch in text.chars() {
-        let w = col_w(ch);
-        if cur_cols + w > cap && !cur.is_empty() {
-            if ch == ' ' {
-                out.push(std::mem::take(&mut cur));
-                cur_cols = 0;
-                last_space = None;
-                continue;
-            }
-            if let Some(sp) = last_space.take() {
-                let tail = cur[sp + 1..].to_string();
-                cur.truncate(sp);
-                out.push(std::mem::take(&mut cur));
-                cur_cols = tail.chars().map(col_w).sum();
-                cur = tail;
-            } else {
-                out.push(std::mem::take(&mut cur));
-                cur_cols = 0;
-            }
-        }
-        if ch == ' ' && !cur.is_empty() {
-            last_space = Some(cur.len());
-        }
-        cur.push(ch);
-        cur_cols += w;
-    }
-    if !cur.is_empty() || out.is_empty() {
-        out.push(cur);
-    }
-    out
 }

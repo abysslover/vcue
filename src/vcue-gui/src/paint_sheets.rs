@@ -7,7 +7,7 @@ pub(crate) use crate::paint_v0_chars::paint_sheet_lightbox_overlay;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
-    controls::{Action, Controls, Rect, TextInputTarget},
+    controls::{Action, Controls, Rect, TextFieldPaint, TextInputTarget},
     pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_FAIL, STATUS_LOCKED, STATUS_PASS, SURFACE_ALT,
     TEXT_MUTED, TEXT_PRIMARY,
@@ -291,38 +291,45 @@ pub(crate) fn paint_sheets_tab(
         1,
         if editing_name { ACCENT_AMBER } else { BORDER },
     );
-    let name_disp = if editing_name {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        if pre.is_empty() {
-            format!("{}|", sheet.character_id)
-        } else {
-            format!("{}[{}]|", sheet.character_id, pre)
-        }
-    } else if sheet.character_id.is_empty() {
-        i18n.t("characters.name_placeholder").to_string()
-    } else {
+    let unfocused_turnaround = (!editing_name && !sheet.character_id.is_empty()).then(|| {
         let disp_name = sheet_display_name(&state.project, sheet, lang);
         let disp_age = sheet_age_display(sheet, lang);
         i18n.tf(
             "characters.turnaround_title",
             &[("name", &disp_name), ("age", &disp_age)],
         )
-    };
-    controls.text_styled(
+    });
+    let (name_cur, name_sel) =
+        state.text_cursor_for_paint(TextInputTarget::CharacterName, &sheet.character_id);
+    controls.paint_editable_text(
         fs,
         swash,
         buf,
         width,
         height,
-        cx0 + 8.0,
-        cy + 5.0,
-        (cx0 + cw - 8.0) as i32,
-        &name_disp,
-        true,
-        94,
-        color_from_argb(if editing_name { ACCENT_AMBER } else { TEXT_PRIMARY }),
+        TextFieldPaint {
+            target: TextInputTarget::CharacterName,
+            box_rect: name_box,
+            pad_x: 8.0,
+            pad_y: 5.0,
+            raw_text: &sheet.character_id,
+            unfocused_override: unfocused_turnaround.as_deref(),
+            placeholder: i18n.t("characters.name_placeholder"),
+            focused_prefix: None,
+            focused: editing_name,
+            cursor_byte: name_cur,
+            selection: name_sel,
+            ime_preedit: state.ime_preedit.as_deref(),
+            bold: true,
+            size_pct: 94,
+            multiline: false,
+            text_ink: color_from_argb(if editing_name { ACCENT_AMBER } else { TEXT_PRIMARY }),
+            placeholder_ink: color_from_argb(TEXT_MUTED),
+            caret_color: ACCENT_AMBER,
+            selection_bg: 0xFF26_4F78,
+            register_hit: true,
+        },
     );
-    controls.target(name_box, Action::FocusTextInput(TextInputTarget::CharacterName));
     cy += 34.0;
 
     let mut bx = cx0;

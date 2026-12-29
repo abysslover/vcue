@@ -4,7 +4,7 @@
 use crate::state::{SeamLoopMode, WorkbenchState};
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
-    controls::{Action, Controls, FilePickerKind, Rect, TextInputTarget},
+    controls::{Action, Controls, FilePickerKind, Rect, TextFieldPaint, TextInputTarget},
     pixels::{color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_FAIL, STATUS_LOCKED, STATUS_LOOK,
     STATUS_PASS, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
@@ -134,31 +134,40 @@ pub(crate) fn paint_repair_drawer(
         buf, width, height, instr_box[0] as i32, instr_box[1] as i32, rw as i32, 24, 1,
         if editing_instr { ACCENT_AMBER } else { BORDER },
     );
-    let instr_display = if editing_instr {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        let with_cur = if pre.is_empty() {
-            format!("{}|", state.repair_instruction)
-        } else {
-            format!("{}[{}]|", state.repair_instruction, pre)
-        };
-        i18n.tf("video.repair.instr_prefix", &[("text", &with_cur)])
-    } else if state.repair_instruction.is_empty() {
-        i18n.t("video.repair.instruction_placeholder").to_string()
-    } else {
-        i18n.tf("video.repair.instr_prefix", &[("text", &state.repair_instruction)])
-    };
-    controls.text_styled(
-        fs, swash, buf, width, height, rx + 6.0, y + 3.0, (rx + rw - 6.0) as i32,
-        &instr_display, false, 78,
-        color_from_argb(if editing_instr {
-            ACCENT_AMBER
-        } else if state.repair_instruction.is_empty() {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
+    let instr_prefix = i18n.tf("video.repair.instr_prefix", &[("text", "")]);
+    let unfocused_instr = (!editing_instr && !state.repair_instruction.is_empty())
+        .then(|| i18n.tf("video.repair.instr_prefix", &[("text", &state.repair_instruction)]));
+    let (instr_cur, instr_sel) =
+        state.text_cursor_for_paint(TextInputTarget::RepairInstruction, &state.repair_instruction);
+    controls.paint_editable_text(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        TextFieldPaint {
+            target: TextInputTarget::RepairInstruction,
+            box_rect: instr_box,
+            pad_x: 6.0,
+            pad_y: 3.0,
+            raw_text: &state.repair_instruction,
+            unfocused_override: unfocused_instr.as_deref(),
+            placeholder: i18n.t("video.repair.instruction_placeholder"),
+            focused_prefix: Some(&instr_prefix),
+            focused: editing_instr,
+            cursor_byte: instr_cur,
+            selection: instr_sel,
+            ime_preedit: state.ime_preedit.as_deref(),
+            bold: false,
+            size_pct: 78,
+            multiline: false,
+            text_ink: color_from_argb(if editing_instr { ACCENT_AMBER } else { TEXT_PRIMARY }),
+            placeholder_ink: color_from_argb(TEXT_MUTED),
+            caret_color: ACCENT_AMBER,
+            selection_bg: 0xFF26_4F78,
+            register_hit: true,
+        },
     );
-    controls.target(instr_box, Action::FocusTextInput(TextInputTarget::RepairInstruction));
     y += 30.0;
 
     // Step 3: Candidates & Seam Check

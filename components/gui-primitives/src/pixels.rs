@@ -135,13 +135,37 @@ pub fn blit_clipped(
     clip_y: i32,
     ink: Color,
 ) {
+    blit_rect_clipped(
+        buffer, fs, swash, buf, width, height, ox, oy, 0, 0, clip_x, clip_y, ink,
+    );
+}
+
+/// Blit a shaped `cosmic-text` buffer clipped strictly to `[clip_x0, clip_x1)` x `[clip_y0, clip_y1)`.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_rect_clipped(
+    buffer: &mut Buffer,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    ox: i32,
+    oy: i32,
+    clip_x0: i32,
+    clip_y0: i32,
+    clip_x1: i32,
+    clip_y1: i32,
+    ink: Color,
+) {
     if width == 0 || height == 0 {
         return;
     }
     buffer.shape_until_scroll(fs, false);
-    let clip = clip_x.min(width as i32);
-    let max_y = clip_y.min(height as i32);
-    if max_y <= 0 || clip <= 0 {
+    let min_x = clip_x0.max(0);
+    let max_x = clip_x1.min(width as i32);
+    let min_y = clip_y0.max(0);
+    let max_y = clip_y1.min(height as i32);
+    if max_y <= min_y || max_x <= min_x {
         return;
     }
     for run in buffer.layout_runs() {
@@ -161,15 +185,15 @@ pub fn blit_clipped(
                 SwashContent::Color => (4, true),
                 SwashContent::SubpixelMask => continue,
             };
-            let first = (-x0).max(0).min(gw);
-            let last = (clip - x0).clamp(0, gw);
+            let first = (min_x - x0).max(0).min(gw);
+            let last = (max_x - x0).clamp(0, gw);
             if first >= last {
                 continue;
             }
             let (r, g, b) = (ink.r() as u32, ink.g() as u32, ink.b() as u32);
             for row in 0..gh {
                 let py = y0 + row;
-                if py < 0 || py >= max_y {
+                if py < min_y || py >= max_y {
                     continue;
                 }
                 let row_offset = py as usize * width;

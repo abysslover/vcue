@@ -8,7 +8,7 @@ use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use std::collections::BTreeSet;
 use vcue_gui_primitives::{
-    controls::{Action, Controls, Rect, TextInputTarget},
+    controls::{Action, Controls, Rect, TextFieldPaint, TextInputTarget},
     pixels::{color_from_argb, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
@@ -89,39 +89,37 @@ pub(crate) fn paint_chapter_shot_inspector(
         1,
         if editing_title { ACCENT_AMBER } else { BORDER },
     );
-    let title_disp = if editing_title {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        if pre.is_empty() {
-            format!("{}|", shot.title)
-        } else {
-            format!("{}[{}]|", shot.title, pre)
-        }
-    } else if shot.title.is_empty() {
-        i18n.t("plan.shot_title_placeholder").to_string()
-    } else {
-        shot.title.clone()
-    };
-    controls.text_styled(
+    let (title_cur, title_sel) =
+        state.text_cursor_for_paint(TextInputTarget::ShotTitle, &shot.title);
+    controls.paint_editable_text(
         fs,
         swash,
         buf,
         width,
         height,
-        rx + 8.0,
-        ry + 5.0,
-        (rx + rw - 8.0) as i32,
-        &title_disp,
-        true,
-        92,
-        color_from_argb(if editing_title {
-            ACCENT_AMBER
-        } else if shot.title.is_empty() {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
+        TextFieldPaint {
+            target: TextInputTarget::ShotTitle,
+            box_rect: title_box,
+            pad_x: 8.0,
+            pad_y: 5.0,
+            raw_text: &shot.title,
+            unfocused_override: None,
+            placeholder: i18n.t("plan.shot_title_placeholder"),
+            focused_prefix: None,
+            focused: editing_title,
+            cursor_byte: title_cur,
+            selection: title_sel,
+            ime_preedit: state.ime_preedit.as_deref(),
+            bold: true,
+            size_pct: 92,
+            multiline: false,
+            text_ink: color_from_argb(if editing_title { ACCENT_AMBER } else { TEXT_PRIMARY }),
+            placeholder_ink: color_from_argb(TEXT_MUTED),
+            caret_color: ACCENT_AMBER,
+            selection_bg: 0xFF26_4F78,
+            register_hit: true,
+        },
     );
-    controls.target(title_box, Action::FocusTextInput(TextInputTarget::ShotTitle));
     ry += 34.0;
 
     // 2. Duration controls (-5s, -1s, +1s, +5s) + Quality Tier selector
@@ -239,40 +237,37 @@ pub(crate) fn paint_chapter_shot_inspector(
         1,
         if editing_prompt { ACCENT_AMBER } else { BORDER },
     );
-    let prompt_disp = if editing_prompt {
-        let pre = state.ime_preedit.as_deref().unwrap_or("");
-        if pre.is_empty() {
-            format!("{}|", shot.direction)
-        } else {
-            format!("{}[{}]|", shot.direction, pre)
-        }
-    } else if shot.direction.is_empty() {
-        i18n.t("plan.visual_prompt_placeholder").to_string()
-    } else {
-        shot.direction.clone()
-    };
-    controls.text_wrapped(
+    let (prompt_cur, prompt_sel) =
+        state.text_cursor_for_paint(TextInputTarget::ShotPrompt, &shot.direction);
+    controls.paint_editable_text(
         fs,
         swash,
         buf,
         width,
         height,
-        rx + 8.0,
-        ry + 6.0,
-        rw - 16.0,
-        ry + prompt_h - 4.0,
-        &prompt_disp,
-        false,
-        84,
-        color_from_argb(if editing_prompt {
-            ACCENT_AMBER
-        } else if shot.direction.is_empty() {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
+        TextFieldPaint {
+            target: TextInputTarget::ShotPrompt,
+            box_rect: prompt_box,
+            pad_x: 8.0,
+            pad_y: 6.0,
+            raw_text: &shot.direction,
+            unfocused_override: None,
+            placeholder: i18n.t("plan.visual_prompt_placeholder"),
+            focused_prefix: None,
+            focused: editing_prompt,
+            cursor_byte: prompt_cur,
+            selection: prompt_sel,
+            ime_preedit: state.ime_preedit.as_deref(),
+            bold: false,
+            size_pct: 84,
+            multiline: true,
+            text_ink: color_from_argb(if editing_prompt { ACCENT_AMBER } else { TEXT_PRIMARY }),
+            placeholder_ink: color_from_argb(TEXT_MUTED),
+            caret_color: ACCENT_AMBER,
+            selection_bg: 0xFF26_4F78,
+            register_hit: true,
+        },
     );
-    controls.target(prompt_box, Action::FocusTextInput(TextInputTarget::ShotPrompt));
     ry += prompt_h + 10.0;
 
     // 4. Assigned & Unassigned Dialogue Lines + `+ Add Line`

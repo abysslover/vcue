@@ -9,7 +9,7 @@ use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use std::collections::{BTreeMap, BTreeSet};
 use vcue_gui_primitives::{
-    controls::{Action, Controls, FilePickerKind, Rect, TextInputTarget},
+    controls::{Action, Controls, FilePickerKind, Rect, TextFieldPaint, TextInputTarget},
     pixels::{color_from_argb, hline, rect, rect_border},
     ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_FAIL, STATUS_LOCKED, STATUS_LOOK, STATUS_PASS,
     SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
@@ -308,22 +308,37 @@ fn paint_dialogue_lines(
             (spk_box[2] - spk_box[0]) as i32, 26,
             1, if editing_spk { ACCENT_AMBER } else { BORDER },
         );
-        let spk_disp = if editing_spk {
-            let pre = state.ime_preedit.as_deref().unwrap_or("");
-            if pre.is_empty() { format!("{}|", line.speaker) } else { format!("{}[{}]|", line.speaker, pre) }
-        } else if line.speaker.is_empty() {
-            i18n.t("audio.speaker").to_string()
-        } else {
-            line.speaker.clone()
-        };
-        controls.text_styled(
-            fs, swash, buf, width, height, spk_box[0] + 6.0, spk_box[1] + 4.0,
-            (spk_box[2] - 4.0) as i32, &spk_disp, true, 84,
-            color_from_argb(if editing_spk { ACCENT_AMBER } else { ACCENT_BLUE }),
+        let (spk_cur, spk_sel) =
+            state.text_cursor_for_paint(TextInputTarget::LineSpeaker, &line.speaker);
+        controls.paint_editable_text(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            TextFieldPaint {
+                target: TextInputTarget::LineSpeaker,
+                box_rect: spk_box,
+                pad_x: 6.0,
+                pad_y: 4.0,
+                raw_text: &line.speaker,
+                unfocused_override: None,
+                placeholder: i18n.t("audio.speaker"),
+                focused_prefix: None,
+                focused: editing_spk,
+                cursor_byte: spk_cur,
+                selection: spk_sel,
+                ime_preedit: state.ime_preedit.as_deref(),
+                bold: true,
+                size_pct: 84,
+                multiline: false,
+                text_ink: color_from_argb(if editing_spk { ACCENT_AMBER } else { ACCENT_BLUE }),
+                placeholder_ink: color_from_argb(ACCENT_BLUE),
+                caret_color: ACCENT_AMBER,
+                selection_bg: 0xFF26_4F78,
+                register_hit: selected,
+            },
         );
-        if selected {
-            controls.target(spk_box, Action::FocusTextInput(TextInputTarget::LineSpeaker));
-        }
 
         if editing_line {
             rect(
@@ -335,28 +350,37 @@ fn paint_dialogue_lines(
                 (text_box[2] - text_box[0]) as i32, 26, 1, ACCENT_AMBER,
             );
         }
-        let line_disp = if editing_line {
-            let pre = state.ime_preedit.as_deref().unwrap_or("");
-            if pre.is_empty() { format!("{}|", line.text) } else { format!("{}[{}]|", line.text, pre) }
-        } else if line.text.is_empty() {
-            i18n.t("audio.dialogue_placeholder").to_string()
-        } else {
-            line.text.clone()
-        };
-        controls.text_styled(
-            fs, swash, buf, width, height, text_box[0] + 6.0, text_box[1] + 4.0,
-            text_right as i32, &line_disp, true, 88,
-            color_from_argb(if editing_line {
-                ACCENT_AMBER
-            } else if line.text.is_empty() {
-                TEXT_MUTED
-            } else {
-                TEXT_PRIMARY
-            }),
+        let (line_cur, line_sel) =
+            state.text_cursor_for_paint(TextInputTarget::ActiveLineText, &line.text);
+        controls.paint_editable_text(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            TextFieldPaint {
+                target: TextInputTarget::ActiveLineText,
+                box_rect: text_box,
+                pad_x: 6.0,
+                pad_y: 4.0,
+                raw_text: &line.text,
+                unfocused_override: None,
+                placeholder: i18n.t("audio.dialogue_placeholder"),
+                focused_prefix: None,
+                focused: editing_line,
+                cursor_byte: line_cur,
+                selection: line_sel,
+                ime_preedit: state.ime_preedit.as_deref(),
+                bold: true,
+                size_pct: 88,
+                multiline: false,
+                text_ink: color_from_argb(if editing_line { ACCENT_AMBER } else { TEXT_PRIMARY }),
+                placeholder_ink: color_from_argb(TEXT_MUTED),
+                caret_color: ACCENT_AMBER,
+                selection_bg: 0xFF26_4F78,
+                register_hit: selected,
+            },
         );
-        if selected {
-            controls.target(text_box, Action::FocusTextInput(TextInputTarget::ActiveLineText));
-        }
 
         // Second row: Shot assignment badge + prefilter badge + WAV floor metrics
         let preview = state.line_audio_cache.get(&line.id);

@@ -3,6 +3,8 @@
 //! plus i18n/prefs initialization and localized label helpers for `WorkbenchState`.
 
 use crate::state::WorkbenchState;
+use crate::state_types::TextCursorState;
+use crate::v4_text_cursor::{backspace_at_cursor, insert_text_at_cursor};
 use std::path::Path;
 use vcue_audio::AudioSinkBackend;
 use vcue_core::update_line_text_safely;
@@ -166,12 +168,18 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_focus_text_input(&mut self, target: TextInputTarget) {
-        if self.focused_text_input.is_some_and(|cur| cur != target) {
+        let prev = self.focused_text_input;
+        if prev.is_some_and(|cur| cur != target) {
             self.action_blur_text_input();
         }
         self.focused_text_input = Some(target);
         self.ime_preedit = None;
         self.text_edit_session_gen = None;
+        if prev != Some(target) || self.text_cursor.target != Some(target) {
+            self.reset_text_cursor_to_end(target);
+        } else {
+            self.clamp_active_text_cursor();
+        }
         let label = match target {
             TextInputTarget::ActiveLineText => "Editing dialogue text (Enter/Esc to finish)",
             TextInputTarget::RepairInstruction => "Editing repair instruction (Enter/Esc to finish)",
@@ -206,6 +214,7 @@ impl WorkbenchState {
         let was = self.focused_text_input.take();
         self.ime_preedit = None;
         self.text_edit_session_gen = None;
+        self.text_cursor.reset_active();
         if was == Some(TextInputTarget::BlenderBinPath) {
             self.action_save_blender_bin_path();
             return;
@@ -256,14 +265,47 @@ impl WorkbenchState {
         }
     }
 
-    pub(crate) fn action_commit_text(&mut self, text: String) {
-        let Some(target) = self.focused_text_input else {
-            return;
-        };
-        if text.is_empty() {
-            return;
+    pub(crate) fn active_text_for_target(&self, target: TextInputTarget) -> Option<String> {
+        match target {
+            TextInputTarget::ActiveLineText => self
+                .project
+                .lines
+                .get(self.selected_line)
+                .map(|l| l.text.clone()),
+            TextInputTarget::LineSpeaker => self
+                .project
+                .lines
+                .get(self.selected_line)
+                .map(|l| l.speaker.clone()),
+            TextInputTarget::ShotTitle => self.current_shot().map(|s| s.title.clone()),
+            TextInputTarget::ShotPrompt => self.current_shot().map(|s| s.direction.clone()),
+            TextInputTarget::CharacterName => self
+                .project
+                .sheets
+                .get(self.selected_sheet)
+                .map(|sh| sh.character_id.clone()),
+            TextInputTarget::RepairInstruction => Some(self.repair_instruction.clone()),
+            TextInputTarget::BlenderBinPath => Some(self.blocking_ui.blender_bin_input.clone()),
+            TextInputTarget::ReviewJumpInput => Some(self.review.review_jump_input.clone()),
+            TextInputTarget::RemarkInput => Some(self.remarks.input_text.clone()),
+            TextInputTarget::LicoSessionInput => Some(self.remarks.lico_session_input.clone()),
         }
-        self.ime_preedit = None;
+    }
+
+    pub(crate) fn apply_text_edit_on_target(
+        &mut self,
+        target: TextInputTarget,
+        edit_fn: impl FnOnce(&mut String, &mut TextCursorState) -> bool,
+    ) -> bool {
+        let Some(mut next_text) = self.active_text_for_target(target) else {
+            return false;
+        };
+        let mut next_cursor = self.text_cursor.clone();
+        next_cursor.target = Some(target);
+        if !edit_fn(&mut next_text, &mut next_cursor) {
+            return false;
+        }
+        self.text_cursor = next_cursor;
         match target {
             TextInputTarget::ActiveLineText => {
                 if self.selected_line < self.project.lines.len() {
@@ -272,8 +314,6 @@ impl WorkbenchState {
                     let mut cleared_tts = false;
                     if let Some(line) = self.project.lines.get_mut(self.selected_line) {
                         let had_tts = line.tts_text.is_some();
-                        let mut next_text = line.text.clone();
-                        next_text.push_str(&text);
                         if update_line_text_safely(line, next_text) {
                             cleared_tts = had_tts;
                             self.mark_text_dirty();
@@ -290,7 +330,7 @@ impl WorkbenchState {
                     let lid = self.project.lines[self.selected_line].id.clone();
                     self.ensure_text_edit_undo(format!("Edit speaker: {lid}"));
                     if let Some(line) = self.project.lines.get_mut(self.selected_line) {
-                        line.speaker.push_str(&text);
+                        line.speaker = next_text;
                         self.mark_text_dirty();
                     }
                 }
@@ -299,7 +339,7 @@ impl WorkbenchState {
                 if let Some(sid) = self.project.chapter.shot_ids.get(self.selected_shot).cloned() {
                     self.ensure_text_edit_undo(format!("Edit shot title: {sid}"));
                     if let Some(shot) = self.project.shot_mut(&sid) {
-                        shot.title.push_str(&text);
+                        shot.title = next_text;
                         self.mark_text_dirty();
                     }
                 }
@@ -308,7 +348,7 @@ impl WorkbenchState {
                 if let Some(sid) = self.project.chapter.shot_ids.get(self.selected_shot).cloned() {
                     self.ensure_text_edit_undo(format!("Edit shot prompt: {sid}"));
                     if let Some(shot) = self.project.shot_mut(&sid) {
-                        shot.direction.push_str(&text);
+                        shot.direction = next_text;
                         self.mark_text_dirty();
                     }
                 }
@@ -318,28 +358,48 @@ impl WorkbenchState {
                     let sid = self.project.sheets[self.selected_sheet].id.clone();
                     self.ensure_text_edit_undo(format!("Edit character: {sid}"));
                     if let Some(sh) = self.project.sheets.get_mut(self.selected_sheet) {
-                        sh.character_id.push_str(&text);
+                        sh.character_id = next_text;
                         self.mark_text_dirty();
                     }
                 }
             }
             TextInputTarget::RepairInstruction => {
-                self.repair_instruction.push_str(&text);
+                self.repair_instruction = next_text;
                 self.mark_text_dirty();
             }
             TextInputTarget::BlenderBinPath => {
-                self.blocking_ui.blender_bin_input.push_str(&text);
+                self.blocking_ui.blender_bin_input = next_text;
             }
             TextInputTarget::ReviewJumpInput => {
-                self.review.review_jump_input.push_str(&text);
+                self.review.review_jump_input = next_text;
             }
             TextInputTarget::RemarkInput => {
-                self.remarks.input_text.push_str(&text);
+                self.remarks.input_text = next_text;
             }
             TextInputTarget::LicoSessionInput => {
-                self.remarks.lico_session_input.push_str(&text);
+                self.remarks.lico_session_input = next_text;
             }
         }
+        true
+    }
+
+    pub(crate) fn action_commit_text(&mut self, text: String) {
+        let Some(target) = self.focused_text_input else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.ime_preedit = None;
+        if self.text_cursor.target != Some(target) {
+            self.reset_text_cursor_to_end(target);
+        }
+        let inserted = if crate::v4_text_cursor::is_multiline_target(target) {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+        };
+        self.apply_text_edit_on_target(target, |s, cur| insert_text_at_cursor(s, cur, &inserted));
     }
 
     pub(crate) fn action_backspace_text(&mut self) {
@@ -350,97 +410,9 @@ impl WorkbenchState {
             self.ime_preedit = None;
             return;
         }
-        match target {
-            TextInputTarget::ActiveLineText => {
-                if self.selected_line < self.project.lines.len()
-                    && !self.project.lines[self.selected_line].text.is_empty()
-                {
-                    let lid = self.project.lines[self.selected_line].id.clone();
-                    self.ensure_text_edit_undo(format!("Edit line: {lid}"));
-                    let mut cleared_tts = false;
-                    if let Some(line) = self.project.lines.get_mut(self.selected_line) {
-                        let had_tts = line.tts_text.is_some();
-                        let mut next_text = line.text.clone();
-                        next_text.pop();
-                        if update_line_text_safely(line, next_text) {
-                            cleared_tts = had_tts;
-                            self.mark_text_dirty();
-                        }
-                    }
-                    self.refresh_change_impact_async();
-                    if cleared_tts {
-                        self.status_line = self.i18n.t("status.tts_cleared").to_string();
-                    }
-                }
-            }
-            TextInputTarget::LineSpeaker => {
-                if self.selected_line < self.project.lines.len()
-                    && !self.project.lines[self.selected_line].speaker.is_empty()
-                {
-                    let lid = self.project.lines[self.selected_line].id.clone();
-                    self.ensure_text_edit_undo(format!("Edit speaker: {lid}"));
-                    if let Some(line) = self.project.lines.get_mut(self.selected_line) {
-                        line.speaker.pop();
-                        self.mark_text_dirty();
-                    }
-                }
-            }
-            TextInputTarget::ShotTitle => {
-                if let Some(sid) = self.project.chapter.shot_ids.get(self.selected_shot).cloned() {
-                    if self.project.shot(&sid).is_some_and(|s| !s.title.is_empty()) {
-                        self.ensure_text_edit_undo(format!("Edit shot title: {sid}"));
-                        if let Some(shot) = self.project.shot_mut(&sid) {
-                            shot.title.pop();
-                            self.mark_text_dirty();
-                        }
-                    }
-                }
-            }
-            TextInputTarget::ShotPrompt => {
-                if let Some(sid) = self.project.chapter.shot_ids.get(self.selected_shot).cloned() {
-                    if self
-                        .project
-                        .shot(&sid)
-                        .is_some_and(|s| !s.direction.is_empty())
-                    {
-                        self.ensure_text_edit_undo(format!("Edit shot prompt: {sid}"));
-                        if let Some(shot) = self.project.shot_mut(&sid) {
-                            shot.direction.pop();
-                            self.mark_text_dirty();
-                        }
-                    }
-                }
-            }
-            TextInputTarget::CharacterName => {
-                if self.selected_sheet < self.project.sheets.len()
-                    && !self.project.sheets[self.selected_sheet]
-                        .character_id
-                        .is_empty()
-                {
-                    let sid = self.project.sheets[self.selected_sheet].id.clone();
-                    self.ensure_text_edit_undo(format!("Edit character: {sid}"));
-                    if let Some(sh) = self.project.sheets.get_mut(self.selected_sheet) {
-                        sh.character_id.pop();
-                        self.mark_text_dirty();
-                    }
-                }
-            }
-            TextInputTarget::RepairInstruction => {
-                self.repair_instruction.pop();
-                self.mark_text_dirty();
-            }
-            TextInputTarget::BlenderBinPath => {
-                self.blocking_ui.blender_bin_input.pop();
-            }
-            TextInputTarget::ReviewJumpInput => {
-                self.review.review_jump_input.pop();
-            }
-            TextInputTarget::RemarkInput => {
-                self.remarks.input_text.pop();
-            }
-            TextInputTarget::LicoSessionInput => {
-                self.remarks.lico_session_input.pop();
-            }
+        if self.text_cursor.target != Some(target) {
+            self.reset_text_cursor_to_end(target);
         }
+        self.apply_text_edit_on_target(target, backspace_at_cursor);
     }
 }

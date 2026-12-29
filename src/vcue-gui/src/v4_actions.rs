@@ -453,7 +453,7 @@ impl WorkbenchState {
             Action::BlurTextInput => self.action_blur_text_input(),
             Action::CommitText(txt) => self.action_commit_text(txt),
             Action::SetImePreedit(pre) => {
-                self.ime_preedit = pre;
+                self.ime_preedit = if self.focused_text_input.is_some() { pre } else { None };
             }
             Action::BackspaceText => self.action_backspace_text(),
             Action::Undo => self.action_undo(),
@@ -501,7 +501,8 @@ impl WorkbenchState {
             Action::ForceQuit => return self.action_quit(true),
             Action::QueueRepair(_) | Action::CancelRepair(_, _) | Action::AcceptCue(_) => {}
             other => {
-                if !self.apply_v0_action(other.clone())
+                if !self.apply_text_cursor_action(other.clone())
+                    && !self.apply_v0_action(other.clone())
                     && !self.apply_review_action(other.clone())
                     && !self.apply_bgm_action(other.clone())
                     && !self.apply_remarks_action(other.clone())

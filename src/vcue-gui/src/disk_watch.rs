@@ -417,7 +417,7 @@ impl WorkbenchState {
     pub fn resolve_click_with_blur(&mut self, action: Action) -> Option<Action> {
         let same_focus = matches!(
             (&action, self.focused_text_input),
-            (Action::FocusTextInput(next), Some(cur)) if *next == cur
+            (Action::FocusTextInput(next) | Action::FocusTextInputAt(next, _, _), Some(cur)) if *next == cur
         );
         if self.focused_text_input.is_some() && !same_focus {
             let snap = self.capture_pre_blur_snapshot();
@@ -535,6 +535,7 @@ impl WorkbenchState {
                 self.playing = was_playing;
             }
         }
+        self.clamp_active_text_cursor();
         Ok(())
     }
 
@@ -766,6 +767,7 @@ impl WorkbenchState {
             self.ensure_v0_waveform_cached();
         }
         self.refresh_remarks_from_disk();
+        self.clamp_active_text_cursor();
 
         let kept_shot = self
             .current_shot()

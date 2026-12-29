@@ -5,11 +5,9 @@
 use crate::bg_worker::{ActiveBgJob, ProxyPrefetcher};
 pub use crate::state_types::{
     BgmUiState, BlockingUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState,
-    SeamLoopMode, V0MainState, WorkbenchTab,
+    SeamLoopMode, TextCursorState, V0MainState, WorkbenchTab,
 };
-use crate::v4_demo::{
-    demo_cluster, demo_history, demo_jobs, demo_project, empty_cluster, empty_project,
-};
+use crate::v4_demo::{demo_cluster, demo_history, demo_jobs, demo_project, empty_cluster, empty_project};
 use crate::v4_import_ui::FilePickerState;
 use crate::v4_review_actions::ReviewPlayerState;
 use crate::v4_text_input::{init_i18n_and_prefs, should_record_recent_path};
@@ -22,13 +20,8 @@ use crate::workspace::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use vcue_audio::{AudioPrefilterReport, AudioSyncClock, ChapterAudioPlayer};
-use vcue_core::{
-    load_v4_workspace_recovering_history, validate_chapter_line_timings, LineTimingViolation,
-};
-use vcue_gui_primitives::controls::TextInputTarget;
-use vcue_gui_primitives::i18n::I18n;
-use vcue_gui_primitives::prefs::UserPrefs;
-use vcue_gui_primitives::theme::Choice;
+use vcue_core::{load_v4_workspace_recovering_history, validate_chapter_line_timings, LineTimingViolation};
+use vcue_gui_primitives::{controls::TextInputTarget, i18n::I18n, prefs::UserPrefs, theme::Choice};
 use vcue_job::ModelCatalog;
 use vcue_memguard::Limits;
 use vcue_model::{
@@ -100,6 +93,7 @@ pub struct WorkbenchState {
     pub file_picker: Option<FilePickerState>,
     pub focused_text_input: Option<TextInputTarget>,
     pub ime_preedit: Option<String>,
+    pub text_cursor: TextCursorState,
     pub(crate) project_mutation_gen: u64,
     pub(crate) text_edit_session_gen: Option<u64>,
     pub(crate) take_hash_cache: BTreeMap<String, (PathBuf, u64, u64, String, bool)>,
@@ -326,6 +320,7 @@ impl WorkbenchState {
             file_picker: None,
             focused_text_input: None,
             ime_preedit: None,
+            text_cursor: TextCursorState::default(),
             project_mutation_gen: 0,
             text_edit_session_gen: None,
             take_hash_cache: BTreeMap::new(),
@@ -465,6 +460,7 @@ impl WorkbenchState {
             file_picker: None,
             focused_text_input: None,
             ime_preedit: None,
+            text_cursor: TextCursorState::default(),
             project_mutation_gen: 0,
             text_edit_session_gen: None,
             take_hash_cache: BTreeMap::new(),

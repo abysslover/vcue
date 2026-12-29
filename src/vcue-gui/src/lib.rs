@@ -52,6 +52,7 @@ mod v4_project_actions;
 mod v4_remarks_actions;
 mod v4_repair_actions;
 pub mod v4_review_actions;
+mod v4_text_cursor;
 mod v4_text_input;
 mod v4_tier_actions;
 pub mod v4_version_actions;
@@ -65,7 +66,7 @@ pub use paint_blocking_right::lookup_blocking_sheet_name;
 pub use paint_welcome::format_recent_project_label;
 pub use state::{
     BgmUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState, SeamLoopMode,
-    V0MainState, WorkbenchState, WorkbenchTab,
+    TextCursorState, V0MainState, WorkbenchState, WorkbenchTab,
 };
 pub use v4_review_actions::ReviewPlayerState;
 pub use v4_version_actions::{classify_take_origin, ShotVersionEntry, ShotVersionOrigin};
