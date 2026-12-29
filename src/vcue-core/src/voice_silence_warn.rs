@@ -202,10 +202,63 @@ pub(crate) fn append_voice_silence_warnings_human(
 
 /// Emit each voice edge-silence warning line once to stderr before GPU job submission so the
 /// operator can abort long 20-step renders early without polluting stdout JSON.
+///
+/// Best-effort: ignores write errors (such as `/dev/full` ENOSPC or broken pipe EPIPE) and
+/// temporarily ignores `SIGPIPE` on Unix only for the duration of this stderr write (restoring
+/// the previous disposition immediately via RAII), so an unwritable stderr never aborts a render.
 pub(crate) fn emit_voice_silence_warnings_stderr(warnings: &[VoiceSilenceWarning]) {
-    for w in warnings {
-        eprintln!("{}", w.message);
+    if warnings.is_empty() {
+        return;
     }
+    write_lines_stderr_best_effort(warnings.iter().map(|w| w.message.as_str()));
+}
+
+#[cfg(unix)]
+fn write_lines_stderr_best_effort<'a>(lines: impl IntoIterator<Item = &'a str>) {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    const SIGPIPE: i32 = 13;
+    const SIG_IGN: usize = 1;
+    const SIG_ERR: usize = usize::MAX;
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    struct RestoreSigpipe(usize);
+    impl Drop for RestoreSigpipe {
+        fn drop(&mut self) {
+            if self.0 != SIG_ERR {
+                unsafe {
+                    signal(SIGPIPE, self.0);
+                }
+            }
+        }
+    }
+
+    static SIGPIPE_LOCK: Mutex<()> = Mutex::new(());
+    let _sig_guard = SIGPIPE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = unsafe { signal(SIGPIPE, SIG_IGN) };
+    let _restore = RestoreSigpipe(prev);
+
+    let mut err = std::io::stderr().lock();
+    for line in lines {
+        if writeln!(err, "{line}").is_err() {
+            break;
+        }
+    }
+    let _ = err.flush();
+}
+
+#[cfg(not(unix))]
+fn write_lines_stderr_best_effort<'a>(lines: impl IntoIterator<Item = &'a str>) {
+    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    for line in lines {
+        if writeln!(err, "{line}").is_err() {
+            break;
+        }
+    }
+    let _ = err.flush();
 }
 
 #[cfg(test)]
@@ -295,5 +348,34 @@ mod tests {
         for p in [long_wav, short_wav, silent_wav, quiet_wav, lead_wav, trail_wav, bad_wav] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emit_stderr_restores_sigpipe_disposition() {
+        const SIGPIPE: i32 = 13;
+        const SIG_DFL: usize = 0;
+        extern "C" {
+            fn signal(sig: i32, handler: usize) -> usize;
+        }
+        // Snapshot current disposition, set to SIG_DFL temporarily if needed, verify restoration
+        let orig = unsafe { signal(SIGPIPE, SIG_DFL) };
+        let w = VoiceSilenceWarning {
+            shot_id: "sh_sig".to_string(),
+            job_out: None,
+            voice_path: "voice.wav".to_string(),
+            total_duration_sec: 2.0,
+            leading_silence_sec: 0.8,
+            trailing_silence_sec: 0.1,
+            threshold_db: VOICE_EDGE_SILENCE_THRESHOLD_DB,
+            max_edge_silence_sec: VOICE_EDGE_SILENCE_WARN_SECS,
+            message: "warning: shot 'sh_sig' sigpipe restore unit check".to_string(),
+        };
+        emit_voice_silence_warnings_stderr(&[w]);
+        let after = unsafe { signal(SIGPIPE, orig) };
+        assert_eq!(
+            after, SIG_DFL,
+            "emit_voice_silence_warnings_stderr must restore prior SIGPIPE handler"
+        );
     }
 }
