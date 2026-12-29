@@ -86,9 +86,16 @@ pub fn partition_jobs_into_portions(
     portions
 }
 
-/// Resolves the shared GPU lock file path `<TMPDIR>/g9/<machine>.lock` matching `go.py`.
-/// Always resolves via `std::env::temp_dir()` (honoring `TMPDIR`), never hardcoding system temp paths.
-pub fn gpu_machine_lock_path(machine: &str) -> PathBuf {
+/// Resolves the shared GPU lock file path `$TMPDIR/g9/<machine>.lock` matching `go.py`.
+/// Refuses to fall back when `TMPDIR` is unset or empty so VCUE always shares the exact lock
+/// directory with `go.py` and other processes.
+pub fn gpu_machine_lock_path(machine: &str) -> JobResult<PathBuf> {
+    let tmpdir = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()).ok_or_else(|| {
+        JobError::Task(
+            "TMPDIR environment variable must be set for GPU machine lock (refusing fallback)"
+                .to_string(),
+        )
+    })?;
     let clean: String = machine
         .chars()
         .map(|c| {
@@ -100,12 +107,13 @@ pub fn gpu_machine_lock_path(machine: &str) -> PathBuf {
         })
         .collect();
     let stem = if clean.is_empty() { "gpu1" } else { clean.as_str() };
-    std::env::temp_dir().join("g9").join(format!("{stem}.lock"))
+    Ok(PathBuf::from(tmpdir).join("g9").join(format!("{stem}.lock")))
 }
 
 #[cfg(unix)]
 mod unix_gpu_flock {
     use std::fs::File;
+    use std::io::{Error, ErrorKind};
     use std::os::unix::io::AsRawFd;
 
     extern "C" {
@@ -113,6 +121,7 @@ mod unix_gpu_flock {
     }
 
     const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
     const LOCK_UN: i32 = 8;
 
     pub struct GpuFlockGuard(File);
@@ -121,9 +130,21 @@ mod unix_gpu_flock {
         pub fn lock_blocking(file: File) -> std::io::Result<Self> {
             let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
             if rc != 0 {
-                return Err(std::io::Error::last_os_error());
+                return Err(Error::last_os_error());
             }
             Ok(Self(file))
+        }
+
+        pub fn try_lock_nonblocking(file: File) -> std::io::Result<Option<Self>> {
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+            if rc == 0 {
+                return Ok(Some(Self(file)));
+            }
+            let err = Error::last_os_error();
+            if err.kind() == ErrorKind::WouldBlock || err.raw_os_error() == Some(11) {
+                return Ok(None);
+            }
+            Err(err)
         }
     }
 
@@ -144,39 +165,37 @@ mod unix_gpu_flock {
         pub fn lock_blocking(file: File) -> std::io::Result<Self> {
             Ok(Self(file))
         }
+
+        pub fn try_lock_nonblocking(file: File) -> std::io::Result<Option<Self>> {
+            Ok(Some(Self(file)))
+        }
     }
 }
 
-/// RAII exclusive OS `flock` guard on `<TMPDIR>/g9/<machine>.lock` (or a caller-supplied path).
+/// RAII exclusive OS `flock` guard on `$TMPDIR/g9/<machine>.lock` (or a caller-supplied path).
 pub struct GpuMachineLock {
     pub path: PathBuf,
     _guard: unix_gpu_flock::GpuFlockGuard,
 }
 
 impl GpuMachineLock {
-    /// Acquires an exclusive blocking OS `flock` on `<TMPDIR>/g9/<machine>.lock`.
+    /// Acquires an exclusive blocking OS `flock` on `$TMPDIR/g9/<machine>.lock`.
     pub fn acquire_for_machine(machine: &str) -> JobResult<Self> {
-        let path = gpu_machine_lock_path(machine);
+        let path = gpu_machine_lock_path(machine)?;
         Self::acquire_path(&path)
+    }
+
+    /// Attempts to acquire an exclusive non-blocking OS `flock` on `$TMPDIR/g9/<machine>.lock`,
+    /// returning an error immediately if another process (e.g. `render-batch-queue` or `go.py`)
+    /// currently holds the lock.
+    pub fn try_acquire_for_machine(machine: &str) -> JobResult<Self> {
+        let path = gpu_machine_lock_path(machine)?;
+        Self::try_acquire_path(&path)
     }
 
     /// Acquires an exclusive blocking OS `flock` on an explicit lock file path.
     pub fn acquire_path(path: &Path) -> JobResult<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| JobError::Io {
-                path: parent.display().to_string(),
-                source,
-            })?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(path)
-            .map_err(|source| JobError::Io {
-                path: path.display().to_string(),
-                source,
-            })?;
+        let file = open_gpu_lock_file(path)?;
         let guard = unix_gpu_flock::GpuFlockGuard::lock_blocking(file).map_err(|source| {
             JobError::Io {
                 path: path.display().to_string(),
@@ -188,4 +207,41 @@ impl GpuMachineLock {
             _guard: guard,
         })
     }
+
+    /// Attempts to acquire an exclusive non-blocking OS `flock` on an explicit lock file path.
+    pub fn try_acquire_path(path: &Path) -> JobResult<Self> {
+        let file = open_gpu_lock_file(path)?;
+        match unix_gpu_flock::GpuFlockGuard::try_lock_nonblocking(file) {
+            Ok(Some(guard)) => Ok(Self {
+                path: path.to_path_buf(),
+                _guard: guard,
+            }),
+            Ok(None) => Err(JobError::Task(format!(
+                "GPU machine lock '{}' is currently held by another process",
+                path.display()
+            ))),
+            Err(source) => Err(JobError::Io {
+                path: path.display().to_string(),
+                source,
+            }),
+        }
+    }
+}
+
+fn open_gpu_lock_file(path: &Path) -> JobResult<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| JobError::Io {
+            path: parent.display().to_string(),
+            source,
+        })?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|source| JobError::Io {
+            path: path.display().to_string(),
+            source,
+        })
 }

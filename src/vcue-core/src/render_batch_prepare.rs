@@ -2,11 +2,16 @@
 //! persistence + `ProjectV4` merge registration for [`crate::render_batch_queue`].
 
 use crate::render_batch_queue::RenderBatchQueueConfig;
+use crate::still_image_correction::{
+    normalize_lexical_path, validate_safe_user_output_path, write_bytes_create_new,
+};
 use crate::v4_keyframe_ops::attach_shot_first_frame;
 use crate::v4_live_gpu_film::{
     validate_and_hash_image_file, validate_and_hash_mp4_file, validate_and_hash_wav_file,
 };
-use crate::v4_live_gpu_lock::{build_temp_download_path, validate_live_media_file, TempFileGuard};
+use crate::v4_live_gpu_lock::{
+    build_temp_download_path, validate_live_media_file, ProbedLiveMedia, TempFileGuard,
+};
 use crate::v4_pipeline_backends::{load_or_default_catalog, resolve_workspace_path, slugify_id};
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
 use crate::v4_workspace_merge::WorkspaceLockGuard;
@@ -99,10 +104,62 @@ pub(crate) fn validate_policy_batch_limit(job_count: usize) -> Result<usize, Str
     Ok(max_batch_jobs)
 }
 
+const ALLOWED_STILL_ARGS_KEYS: &[&str] = &["prompt", "images", "seed", "w", "h"];
+const ALLOWED_FILM_ARGS_KEYS: &[&str] = &[
+    "prompt", "seed", "w", "h", "n", "steps", "first", "last", "guide", "refs", "voice",
+    "control", "strength", "until",
+];
+
+fn validate_or_planned_image(
+    workspace_dir: &Path,
+    abs: &Path,
+    label: &str,
+    planned_outs: Option<&BTreeSet<PathBuf>>,
+) -> Result<(FileRef, &'static str, &'static str), String> {
+    if abs.is_file() {
+        return validate_and_hash_image_file(workspace_dir, abs, label);
+    }
+    let norm = normalize_lexical_path(abs);
+    if planned_outs.is_some_and(|set| set.contains(&norm)) {
+        let sha = sha256_bytes(format!("planned:{}", norm.display()).as_bytes());
+        return Ok((
+            FileRef {
+                path: norm.display().to_string(),
+                sha256: sha,
+            },
+            "png",
+            "image/png",
+        ));
+    }
+    validate_and_hash_image_file(workspace_dir, abs, label)
+}
+
+fn validate_or_planned_mp4(
+    workspace_dir: &Path,
+    abs: &Path,
+    label: &str,
+    planned_outs: Option<&BTreeSet<PathBuf>>,
+) -> Result<FileRef, String> {
+    if abs.is_file() {
+        return validate_and_hash_mp4_file(workspace_dir, abs, label);
+    }
+    let norm = normalize_lexical_path(abs);
+    if planned_outs.is_some_and(|set| set.contains(&norm)) {
+        let sha = sha256_bytes(format!("planned:{}", norm.display()).as_bytes());
+        return Ok(FileRef {
+            path: norm.display().to_string(),
+            sha256: sha,
+        });
+    }
+    validate_and_hash_mp4_file(workspace_dir, abs, label)
+}
+
 pub(crate) fn validate_and_prepare_job(
     workspace_dir: &Path,
     job: &RenderBatchJob,
     upload: Option<(&str, &str, LiveGpuTimeouts, &AtomicBool)>,
+    planned_outs: Option<&BTreeSet<PathBuf>>,
+    allow_existing_out: bool,
 ) -> Result<PreparedBatchJob, String> {
     let expected_ext = if job.make.eq_ignore_ascii_case("still") {
         "png"
@@ -114,20 +171,49 @@ pub(crate) fn validate_and_prepare_job(
             job.make, job.out
         ));
     };
-    let out_abs = crate::still_image_correction::validate_safe_user_output_path(
-        workspace_dir,
-        Path::new(&job.out),
-        expected_ext,
-        "batch job out",
-        &[],
-    )?;
+    let out_abs = if allow_existing_out {
+        resolve_workspace_path(workspace_dir, &job.out)
+    } else {
+        validate_safe_user_output_path(
+            workspace_dir,
+            Path::new(&job.out),
+            expected_ext,
+            "batch job out",
+            &[],
+        )?
+    };
     validate_no_forbidden_episode("", "", &[workspace_dir, out_abs.as_path()], &[&job.out])
         .map_err(|e| e.to_string())?;
+
+    if let Some(ref sid) = job.shot_id {
+        let (proj, _) = load_v4_workspace(workspace_dir)?;
+        validate_no_forbidden_episode(&proj.chapter.id, &proj.chapter.title, &[], &[sid.as_str()])
+            .map_err(|e| e.to_string())?;
+        if proj.shot(sid).is_none() {
+            return Err(format!(
+                "batch job '{}' references unknown shot_id '{sid}'",
+                job.out
+            ));
+        }
+    }
 
     let args = job
         .args
         .as_object()
         .ok_or_else(|| format!("job '{}' args must be a JSON object", job.out))?;
+    let allowed_keys = if job.make.eq_ignore_ascii_case("still") {
+        ALLOWED_STILL_ARGS_KEYS
+    } else {
+        ALLOWED_FILM_ARGS_KEYS
+    };
+    for key in args.keys() {
+        if !allowed_keys.contains(&key.as_str()) {
+            return Err(format!(
+                "job '{}' has unknown args key '{key}' for make '{}'",
+                job.out, job.make
+            ));
+        }
+    }
     let prompt = args
         .get("prompt")
         .and_then(Value::as_str)
@@ -180,6 +266,18 @@ pub(crate) fn validate_and_prepare_job(
         });
     };
 
+    let norm_out = normalize_lexical_path(&out_abs);
+    let check_not_out = |abs: &Path, label: &str| -> Result<(), String> {
+        if normalize_lexical_path(abs) == norm_out {
+            return Err(format!(
+                "job '{}' output '{}' must not equal input {label}",
+                job.out,
+                out_abs.display()
+            ));
+        }
+        Ok(())
+    };
+
     let (expected_media, workflow) = if job.make.eq_ignore_ascii_case("still") {
         let raw_imgs = args
             .get("images")
@@ -191,10 +289,11 @@ pub(crate) fn validate_and_prepare_job(
                 format!("still job '{}' args.images[{i}] must be string", job.out)
             })?;
             let abs = resolve_workspace_path(workspace_dir, s);
+            check_not_out(&abs, &format!("images[{i}]"))?;
             validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
                 .map_err(|e| e.to_string())?;
             let (fref, ext, mime) =
-                validate_and_hash_image_file(workspace_dir, &abs, &format!("still[{i}]"))?;
+                validate_or_planned_image(workspace_dir, &abs, &format!("still[{i}]"), planned_outs)?;
             validated.push((abs, fref, ext, mime));
         }
         let mut remote_imgs = Vec::with_capacity(validated.len());
@@ -223,12 +322,24 @@ pub(crate) fn validate_and_prepare_job(
             }
             None => DEFAULT_STILL_HEIGHT,
         };
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "still job '{}' invalid dimensions {width}x{height}",
+                job.out
+            ));
+        }
         let mut spec = StillImageGraphSpec::new(prompt.clone(), remote_imgs, seed);
         spec.width = width;
         spec.height = height;
         let wf = build_still_image_graph(&spec).map_err(|e| e.to_string())?;
         (ExpectedMediaKind::Png, wf)
     } else if job.make.eq_ignore_ascii_case("film") {
+        if args.get("control").is_some_and(|v| !v.is_null()) {
+            return Err(format!(
+                "film job '{}' args.control is not yet supported in VCUE",
+                job.out
+            ));
+        }
         let raw_w = args
             .get("w")
             .and_then(Value::as_u64)
@@ -241,6 +352,12 @@ pub(crate) fn validate_and_prepare_job(
             .ok_or_else(|| format!("film job '{}' missing args.h", job.out))?;
         let height = u32::try_from(raw_h)
             .map_err(|_| format!("film job '{}' args.h out of range: {raw_h}", job.out))?;
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "film job '{}' invalid dimensions {width}x{height}",
+                job.out
+            ));
+        }
         let raw_n = args
             .get("n")
             .and_then(Value::as_u64)
@@ -264,43 +381,61 @@ pub(crate) fn validate_and_prepare_job(
             }
             None => 8,
         };
+        if steps != 4 && steps != 8 {
+            return Err(format!(
+                "film job '{}' invalid steps {steps}: expected 4 or 8",
+                job.out
+            ));
+        }
 
-        let opt_str = |k: &str| -> Option<String> {
-            args.get(k)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
+        let opt_str = |k: &str| -> Result<Option<String>, String> {
+            match args.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => {
+                    let t = s.trim();
+                    if t.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(t.to_string()))
+                    }
+                }
+                Some(_) => Err(format!("film job '{}' args.{k} must be a string", job.out)),
+            }
         };
 
-        let first_val = if let Some(s) = opt_str("first") {
+        let first_val = if let Some(s) = opt_str("first")? {
             let abs = resolve_workspace_path(workspace_dir, &s);
+            check_not_out(&abs, "first")?;
             validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
                 .map_err(|e| e.to_string())?;
-            let (fref, ext, mime) = validate_and_hash_image_file(workspace_dir, &abs, "first")?;
+            let (fref, ext, mime) =
+                validate_or_planned_image(workspace_dir, &abs, "first", planned_outs)?;
             Some((abs, fref, ext, mime))
         } else {
             None
         };
-        let last_val = if let Some(s) = opt_str("last") {
+        let last_val = if let Some(s) = opt_str("last")? {
             let abs = resolve_workspace_path(workspace_dir, &s);
+            check_not_out(&abs, "last")?;
             validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
                 .map_err(|e| e.to_string())?;
-            let (fref, ext, mime) = validate_and_hash_image_file(workspace_dir, &abs, "last")?;
+            let (fref, ext, mime) =
+                validate_or_planned_image(workspace_dir, &abs, "last", planned_outs)?;
             Some((abs, fref, ext, mime))
         } else {
             None
         };
-        let guide_val = if let Some(s) = opt_str("guide") {
+        let guide_val = if let Some(s) = opt_str("guide")? {
             let abs = resolve_workspace_path(workspace_dir, &s);
+            check_not_out(&abs, "guide")?;
             validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
                 .map_err(|e| e.to_string())?;
-            let fref = validate_and_hash_mp4_file(workspace_dir, &abs, "guide")?;
+            let fref = validate_or_planned_mp4(workspace_dir, &abs, "guide", planned_outs)?;
             Some((abs, fref))
         } else {
             None
         };
-        let voice_val = if let Some(s) = opt_str("voice") {
+        let voice_val = if let Some(s) = opt_str("voice")? {
             let abs = resolve_workspace_path(workspace_dir, &s);
             validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
                 .map_err(|e| e.to_string())?;
@@ -310,24 +445,34 @@ pub(crate) fn validate_and_prepare_job(
             None
         };
         let mut refs_val = Vec::new();
-        if let Some(arr) = args.get("refs").and_then(Value::as_array) {
-            if arr.len() > MAX_FILM_REF_IMAGES {
-                return Err(format!(
-                    "film job '{}' has {} refs (max {MAX_FILM_REF_IMAGES})",
-                    job.out,
-                    arr.len()
-                ));
-            }
-            for (i, item) in arr.iter().enumerate() {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| format!("film job '{}' refs[{i}] must be string", job.out))?;
-                let abs = resolve_workspace_path(workspace_dir, s);
-                validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
-                    .map_err(|e| e.to_string())?;
-                let (fref, ext, mime) =
-                    validate_and_hash_image_file(workspace_dir, &abs, &format!("ref[{i}]"))?;
-                refs_val.push((abs, fref, ext, mime));
+        if let Some(val) = args.get("refs") {
+            if !val.is_null() {
+                let arr = val
+                    .as_array()
+                    .ok_or_else(|| format!("film job '{}' args.refs must be an array", job.out))?;
+                if arr.len() > MAX_FILM_REF_IMAGES {
+                    return Err(format!(
+                        "film job '{}' has {} refs (max {MAX_FILM_REF_IMAGES})",
+                        job.out,
+                        arr.len()
+                    ));
+                }
+                for (i, item) in arr.iter().enumerate() {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| format!("film job '{}' refs[{i}] must be string", job.out))?;
+                    let abs = resolve_workspace_path(workspace_dir, s);
+                    check_not_out(&abs, &format!("refs[{i}]"))?;
+                    validate_no_forbidden_episode("", "", &[abs.as_path()], &[])
+                        .map_err(|e| e.to_string())?;
+                    let (fref, ext, mime) = validate_or_planned_image(
+                        workspace_dir,
+                        &abs,
+                        &format!("ref[{i}]"),
+                        planned_outs,
+                    )?;
+                    refs_val.push((abs, fref, ext, mime));
+                }
             }
         }
 
@@ -410,17 +555,15 @@ fn parse_tier_opt(raw: Option<&str>) -> QualityTier {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn persist_output_and_register(
+/// Validates downloaded media bytes and writes them atomically to `out_rel` without
+/// overwriting an already-existing file.
+pub(crate) fn persist_validated_output_file(
     workspace_dir: &Path,
     out_rel: &str,
-    make: &str,
     bytes: &[u8],
     expected_media: ExpectedMediaKind,
-    shot_id: Option<&str>,
-    tier: Option<&str>,
-    recipe: Recipe,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(PathBuf, ProbedLiveMedia), String> {
     let out_abs = resolve_workspace_path(workspace_dir, out_rel);
     if let Some(parent) = out_abs.parent() {
         fs::create_dir_all(parent)
@@ -438,30 +581,29 @@ pub(crate) fn persist_output_and_register(
     }
     let probed = validate_live_media_file(&tmp_path, expected_media, Some(cancel))?;
 
-    if fs::rename(&tmp_path, &out_abs).is_err() {
-        let sib_tmp = out_abs.with_extension(format!("vcue_tmp_{}.{ext}", std::process::id()));
-        fs::copy(&tmp_path, &sib_tmp)
-            .map_err(|e| format!("copy temp -> {}: {e}", sib_tmp.display()))?;
-        fs::rename(&sib_tmp, &out_abs).map_err(|e| {
-            format!(
-                "rename {} -> {}: {e}",
-                sib_tmp.display(),
-                out_abs.display()
-            )
-        })?;
-        let _ = fs::remove_file(&tmp_path);
-    }
+    write_bytes_create_new(&out_abs, bytes)
+        .map_err(|e| format!("write output {}: {e}", out_abs.display()))?;
+    let _ = fs::remove_file(&tmp_path);
     tmp_guard.disarm();
+    Ok((out_abs, probed))
+}
 
-    let Some(sid) = shot_id else {
-        return Ok(());
-    };
-
+/// Registers an already-persisted, validated output file onto `shot_id` in `ProjectV4` under
+/// `WorkspaceLockGuard`, preserving concurrent GUI/Web/`import-take` edits and never auto-approving.
+pub(crate) fn register_output_in_project(
+    workspace_dir: &Path,
+    out_abs: &Path,
+    make: &str,
+    probed: &ProbedLiveMedia,
+    shot_id: &str,
+    tier: Option<&str>,
+    recipe: Recipe,
+) -> Result<(), String> {
     let _ws_lock = WorkspaceLockGuard::acquire(workspace_dir)?;
     let (mut project, mut history) = load_v4_workspace(workspace_dir)?;
-    let Some(shot_latest) = project.shot(sid).cloned() else {
+    let Some(shot_latest) = project.shot(shot_id).cloned() else {
         return Err(format!(
-            "shot '{sid}' not found in workspace during batch register"
+            "shot '{shot_id}' not found in workspace during batch register"
         ));
     };
 
@@ -470,8 +612,8 @@ pub(crate) fn persist_output_and_register(
             workspace_dir,
             &mut project,
             &mut history,
-            sid,
-            &out_abs,
+            shot_id,
+            out_abs,
             Some(recipe),
         )?;
         save_v4_workspace_pair_unlocked(workspace_dir, &project, &history)?;
@@ -501,7 +643,7 @@ pub(crate) fn persist_output_and_register(
             fs::create_dir_all(parent)
                 .map_err(|e| format!("create takes dir {}: {e}", parent.display()))?;
         }
-        fs::copy(&out_abs, &video_abs)
+        fs::copy(out_abs, &video_abs)
             .map_err(|e| format!("copy batch take to {}: {e}", video_abs.display()))?;
         let final_sha = sha256_file(&video_abs)
             .map_err(|e| format!("sha256 {}: {e}", video_abs.display()))?;

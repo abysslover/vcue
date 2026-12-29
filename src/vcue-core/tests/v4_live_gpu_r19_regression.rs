@@ -32,6 +32,7 @@ struct EnvGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
     prev_res: Option<String>,
     prev_pol: Option<String>,
+    prev_tmp: Option<String>,
     prev_cwd: Option<PathBuf>,
 }
 
@@ -40,6 +41,10 @@ impl EnvGuard {
         let lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
         let prev_res = std::env::var(ENV_VCUE_RESERVED_GPUS).ok();
         let prev_pol = std::env::var(ENV_VCUE_GPU_POLICY_PATH).ok();
+        let prev_tmp = std::env::var("TMPDIR").ok();
+        let td = std::env::temp_dir().join(format!("vcue_t_r19_{}", std::process::id()));
+        let _ = fs::create_dir_all(&td);
+        std::env::set_var("TMPDIR", &td);
         match reserved {
             Some(v) => std::env::set_var(ENV_VCUE_RESERVED_GPUS, v),
             None => std::env::remove_var(ENV_VCUE_RESERVED_GPUS),
@@ -48,12 +53,7 @@ impl EnvGuard {
             Some(p) => std::env::set_var(ENV_VCUE_GPU_POLICY_PATH, p),
             None => std::env::remove_var(ENV_VCUE_GPU_POLICY_PATH),
         }
-        Self {
-            _lock: lock,
-            prev_res,
-            prev_pol,
-            prev_cwd: None,
-        }
+        Self { _lock: lock, prev_res, prev_pol, prev_tmp, prev_cwd: None }
     }
 
     fn set_cwd(&mut self, dir: &Path) {
@@ -76,6 +76,10 @@ impl Drop for EnvGuard {
         match &self.prev_pol {
             Some(v) => std::env::set_var(ENV_VCUE_GPU_POLICY_PATH, v),
             None => std::env::remove_var(ENV_VCUE_GPU_POLICY_PATH),
+        }
+        match &self.prev_tmp {
+            Some(v) => std::env::set_var("TMPDIR", v),
+            None => std::env::remove_var("TMPDIR"),
         }
     }
 }

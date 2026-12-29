@@ -4,20 +4,20 @@
 
 pub use crate::still_image_correction_jobs::{
     absolutize_lexical_path, build_still_correction_jobs, format_correction_prompt,
-    parse_correction_prompt_style, parse_ed_shorthand_spec, parse_ed_shorthand_spec_with_options,
-    preserve_bytes_unique, validate_safe_user_output_path, write_bytes_create_new,
-    write_still_no_overwrite_or_preserve, CorrectionPromptStyle, StillCorrectionEntry,
-    StillCorrectionJobItem, CORRECTION_CAMERA_SUFFIX, CORRECTION_KEEP_PREFIX,
-    CORRECTION_NATURAL_SUFFIX,
+    normalize_lexical_path, parse_correction_prompt_style, parse_ed_shorthand_spec,
+    parse_ed_shorthand_spec_with_options, preserve_bytes_unique, validate_safe_user_output_path,
+    write_bytes_create_new, write_still_no_overwrite_or_preserve, CorrectionPromptStyle,
+    StillCorrectionEntry, StillCorrectionJobItem, CORRECTION_CAMERA_SUFFIX,
+    CORRECTION_KEEP_PREFIX, CORRECTION_NATURAL_SUFFIX,
 };
 use crate::v4_keyframe_ops::attach_shot_first_frame;
 use crate::v4_live_gpu_film::{read_and_validate_prompt_file, validate_and_hash_image_file};
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
-    read_active_live_gpu_job, validate_live_media_file, validate_resume_request_matches,
-    write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec, ServerJobPresence, TempFileGuard,
-    WorkspaceLiveLock, LIVE_GPU_ACTIVE_REL_PATH, SUBMISSION_STATE_CONFIRMED,
-    SUBMISSION_STATE_UNCERTAIN,
+    mint_fresh_prompt_id, read_active_live_gpu_job, validate_live_media_file,
+    validate_resume_request_matches, write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec,
+    ServerJobPresence, TempFileGuard, WorkspaceLiveLock, LIVE_GPU_ACTIVE_REL_PATH,
+    SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
 };
 use crate::v4_pipeline_backends::{load_or_default_catalog, resolve_workspace_path, slugify_id};
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
@@ -30,12 +30,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use vcue_job::crypto::{canonical_json, uuid_v5, VCUE_JOB_NAMESPACE};
+use vcue_job::crypto::canonical_json;
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
     build_still_image_graph, resolve_live_gpu_endpoint, validate_compiled_comfy_graph,
     validate_no_forbidden_episode, validate_no_reserved_gpu,
-    validate_payload_no_forbidden_episode, ExpectedMediaKind, LiveComfyAdapter,
+    validate_payload_no_forbidden_episode, ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter,
     LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError,
     StillImageGraphSpec, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH,
 };
@@ -360,6 +360,8 @@ pub fn submit_single_live_still_job(
     let (endpoint, prompt, prompt_file_ref, resolved_out_abs) =
         validate_still_preflight(workspace_dir, req)?;
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let _gpu_machine_lock = GpuMachineLock::try_acquire_for_machine(&req.target_node_id)
+        .map_err(|e| e.to_string())?;
     let shot_label = req.shot_id.as_deref().unwrap_or("standalone_still");
     let out_path_key = resolved_out_abs
         .as_ref()
@@ -448,10 +450,9 @@ pub fn submit_single_live_still_job(
                 prompt_file_ref,
                 Some((&endpoint, &endpoint, req.timeouts, &cancel)),
             )?;
-            let client_pid = uuid_v5(
-                &VCUE_JOB_NAMESPACE,
-                format!("vcue_live_still:{shot_label}:{}:{}", prepared.workflow_sha, req.seed)
-                    .as_bytes(),
+            let client_pid = mint_fresh_prompt_id(
+                "vcue_live_still",
+                &format!("{shot_label}:{}:{}", prepared.workflow_sha, req.seed),
             );
             let mut active_rec = LiveGpuActiveJob {
                 prompt_id: client_pid.clone(),

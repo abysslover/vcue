@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_audio::read_wav_header;
+use vcue_job::crypto::{uuid_v5, VCUE_JOB_NAMESPACE};
 use vcue_job::{
     canonicalize_path_best_effort, resolve_live_gpu_endpoint, validate_approved_live_endpoint,
     validate_downloaded_media, ExpectedMediaKind, LiveCancelOutcome, LiveComfyAdapter,
@@ -22,6 +23,23 @@ pub const LIVE_GPU_ACTIVE_REL_PATH: &str = "work/live_gpu_active.json";
 pub const SUBMISSION_STATE_UNCERTAIN: &str = "submission_uncertain";
 pub const SUBMISSION_STATE_CONFIRMED: &str = "submission_confirmed";
 const LIVE_GPU_LOCK_REL_PATH: &str = "work/.vcue_live_gpu.lock";
+
+/// Mints a fresh unique ComfyUI `prompt_id` for every new submission or retry (mixing wall-clock
+/// nanoseconds, process ID, and an atomic counter) so retries never read stale `/history/{id}`
+/// failure records from a previous failed attempt. Resumes MUST keep the checkpoint's stored ID.
+pub(crate) fn mint_fresh_prompt_id(scope: &str, fingerprint: &str) -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    uuid_v5(
+        &VCUE_JOB_NAMESPACE,
+        format!("{scope}:{fingerprint}:pid={pid}:t={nanos}:seq={seq}").as_bytes(),
+    )
+}
 
 fn default_submission_uncertain() -> String {
     SUBMISSION_STATE_UNCERTAIN.to_string()

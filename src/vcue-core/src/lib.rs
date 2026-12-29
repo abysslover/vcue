@@ -7,6 +7,7 @@ pub mod import_director;
 pub mod registry;
 mod render_batch_prepare;
 pub mod render_batch_queue;
+mod render_batch_resume;
 pub mod still_image_correction;
 mod still_image_correction_jobs;
 pub mod v4_bgm_duck;

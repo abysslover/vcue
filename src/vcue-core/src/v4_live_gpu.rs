@@ -23,9 +23,9 @@ use crate::v4_live_gpu_film::{
 };
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
-    read_active_live_gpu_job, validate_resume_request_matches, write_active_live_gpu_job,
-    LiveGpuActiveJob, ResumeMatchSpec, ServerJobPresence, TempFileGuard, WorkspaceLiveLock,
-    SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
+    mint_fresh_prompt_id, read_active_live_gpu_job, validate_resume_request_matches,
+    write_active_live_gpu_job, LiveGpuActiveJob, ResumeMatchSpec, ServerJobPresence, TempFileGuard,
+    WorkspaceLiveLock, SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
 };
 use crate::v4_live_gpu_workflow::{
     collect_all_shot_guard_paths, prepare_and_upload_live_workflow, resolve_workflow_template_path,
@@ -41,12 +41,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use vcue_job::crypto::{uuid_v5, VCUE_JOB_NAMESPACE};
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
     resolve_live_gpu_endpoint, validate_no_forbidden_episode, validate_no_reserved_gpu,
-    ExpectedMediaKind, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError,
-    LivePromptSubmitError, ModelStage,
+    ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts,
+    LivePollError, LivePromptSubmitError, ModelStage,
 };
 use vcue_model::{
     load_json, sha256_file, ComputeClusterConfig, FileRef, GpuRole, QualityTier, Recipe, Take,
@@ -130,7 +129,7 @@ impl SingleLiveGpuJobRequest {
             require_external_workflow_template: cfg!(not(feature = "test-loopback")),
             target_endpoint: String::new(),
             approved_endpoint: String::new(),
-            target_node_id: "local_a6000".to_string(),
+            target_node_id: "gpu1".to_string(),
             target_gpu_index: 0,
             target_gpu_role: GpuRole::General,
             episode_id: None,
@@ -254,7 +253,7 @@ pub fn submit_single_live_gpu_job(
             .map_err(|e| e.to_string())?;
 
     // 4. Read-only snapshot for pre-flight validation & workflow assembly (NEVER saved back!)
-    let (project_ro, history_ro) = load_v4_workspace(workspace_dir)?;
+    let (project_ro, _history_ro) = load_v4_workspace(workspace_dir)?;
     let shot_ro = project_ro
         .shot(&req.shot_id)
         .ok_or_else(|| format!("unknown shot_id '{}'", req.shot_id))?
@@ -317,6 +316,8 @@ pub fn submit_single_live_gpu_job(
         .ok_or_else(|| format!("missing VideoShot model profile for tier '{}'", req.tier.as_str()))?;
 
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let _gpu_machine_lock = GpuMachineLock::try_acquire_for_machine(&req.target_node_id)
+        .map_err(|e| e.to_string())?;
 
     let incoming_tier = req.tier.as_str();
     let incoming_mode_kind = req.mode.kind_str();
@@ -452,17 +453,12 @@ pub fn submit_single_live_gpu_job(
             )?,
         };
 
-        let client_prompt_id = uuid_v5(
-            &VCUE_JOB_NAMESPACE,
-            format!(
-                "vcue_live_single:{}:{}:{}:{}:{}",
-                project_ro.chapter.id,
-                shot_ro.id,
-                prepared.payload_sha256,
-                history_ro.next_asset_seq,
-                history_ro.next_take_seq
-            )
-            .as_bytes(),
+        let client_prompt_id = mint_fresh_prompt_id(
+            "vcue_live_single",
+            &format!(
+                "{}:{}:{}",
+                project_ro.chapter.id, shot_ro.id, prepared.payload_sha256
+            ),
         );
 
         // P0-A + P1-3 + R9 (`h1`): Persist full active job record BEFORE sending POST /prompt

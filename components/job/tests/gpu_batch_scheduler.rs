@@ -59,14 +59,28 @@ fn partitions_match_go_py_80s_budget_and_homogeneous_still_first_order() {
 }
 
 #[test]
-fn gpu_machine_lock_resolves_under_tmpdir_g9_and_serializes_holders() {
-    let p = gpu_machine_lock_path("gpu1");
+fn gpu_machine_lock_resolves_under_tmpdir_g9_requires_tmpdir_and_serializes_holders() {
+    let prev_tmp = std::env::var_os("TMPDIR");
+    std::env::remove_var("TMPDIR");
+    assert!(
+        gpu_machine_lock_path("gpu1").is_err(),
+        "gpu_machine_lock_path must refuse unset TMPDIR"
+    );
+
+    let test_tmp = std::env::temp_dir().join(format!("vcue_sched_lock_{}", std::process::id()));
+    std::fs::create_dir_all(&test_tmp).unwrap();
+    std::env::set_var("TMPDIR", &test_tmp);
+    let p = gpu_machine_lock_path("gpu1").expect("resolve with TMPDIR");
     assert!(p.ends_with("g9/gpu1.lock"), "path={}", p.display());
 
-    let custom_lock = std::env::temp_dir()
+    let custom_lock = test_tmp
         .join("g9")
         .join(format!("test_flock_{}.lock", std::process::id()));
     let guard = GpuMachineLock::acquire_path(&custom_lock).expect("first lock");
+    assert!(
+        GpuMachineLock::try_acquire_path(&custom_lock).is_err(),
+        "non-blocking try_acquire must fail while lock is held"
+    );
     let acquired = Arc::new(AtomicBool::new(false));
     let acq2 = Arc::clone(&acquired);
     let lock_path2 = custom_lock.clone();
@@ -88,5 +102,9 @@ fn gpu_machine_lock_resolves_under_tmpdir_g9_and_serializes_holders() {
     let t_done = handle.join().unwrap();
     assert!(acquired.load(Ordering::SeqCst));
     assert!(t_done.duration_since(t0) >= Duration::from_millis(70));
-    let _ = std::fs::remove_file(&custom_lock);
+    let _ = std::fs::remove_dir_all(&test_tmp);
+    match prev_tmp {
+        Some(v) => std::env::set_var("TMPDIR", v),
+        None => std::env::remove_var("TMPDIR"),
+    }
 }

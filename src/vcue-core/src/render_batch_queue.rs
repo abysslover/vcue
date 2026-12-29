@@ -14,13 +14,20 @@
 
 pub use crate::render_batch_prepare::load_render_batch_job_files;
 use crate::render_batch_prepare::{
-    persist_output_and_register, validate_and_prepare_job, validate_per_job_gpu_gates,
-    validate_policy_batch_limit,
+    persist_validated_output_file, register_output_in_project, validate_and_prepare_job,
+    validate_per_job_gpu_gates, validate_policy_batch_limit,
 };
-use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
+use crate::render_batch_resume::{
+    active_checkpoint_path, build_recipe_for_batch, clear_checkpoint, try_resume_active_checkpoint,
+    write_checkpoint, BatchActiveCheckpoint, STAGE_OUTPUT_WRITTEN_PENDING_REGISTER,
+    STAGE_SUBMISSION_CONFIRMED, STAGE_SUBMISSION_UNCERTAIN,
+};
+use crate::still_image_correction::normalize_lexical_path;
+use crate::v4_live_gpu_lock::mint_fresh_prompt_id;
+use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -28,14 +35,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use vcue_job::crypto::{uuid_v5, VCUE_JOB_NAMESPACE};
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    partition_jobs_into_portions, ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter,
-    LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError, RenderBatchJob,
+    partition_jobs_into_portions, GpuMachineLock, LiveComfyAdapter, LiveComfySubmitRequest,
+    LiveGpuTimeouts, LivePollError, LivePromptSubmitError, RenderBatchJob,
     DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
-use vcue_model::{load_json, save_json_atomic, FileRef, GpuRole, Recipe, RoleBoundInput};
+use vcue_model::GpuRole;
 
 pub const MAX_BATCH_TRIES_PER_JOB: u32 = 3;
 pub const MAX_BATCH_CONSECUTIVE_ERRORS: u32 = 4;
@@ -120,51 +126,17 @@ pub struct BatchQueueRunReport {
     pub portions_executed: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct BatchActiveCheckpoint {
-    out: String,
-    make: String,
-    prompt_id: String,
-    endpoint: String,
-    workflow_sha: String,
-    prompt: String,
-    seed: u64,
-    inputs: Vec<FileRef>,
-    #[serde(default)]
-    role_inputs: Vec<RoleBoundInput>,
-    shot_id: Option<String>,
-    tier: Option<String>,
-    started_at: String,
-}
-
-fn active_checkpoint_path(workspace_dir: &Path, machine: &str) -> PathBuf {
-    let clean = slugify_id(machine);
-    workspace_dir
-        .join("work")
-        .join(format!("render_batch_active_{clean}.json"))
-}
-
-fn read_checkpoint(path: &Path) -> Result<Option<BatchActiveCheckpoint>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    load_json::<BatchActiveCheckpoint>(path)
-        .map(Some)
-        .map_err(|e| format!("read {}: {e}", path.display()))
-}
-
-fn write_checkpoint(path: &Path, rec: &BatchActiveCheckpoint) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-    }
-    save_json_atomic(path, rec)
-        .map(|_| ())
-        .map_err(|e| format!("save {}: {e}", path.display()))
-}
-
-fn clear_checkpoint(path: &Path) {
-    let _ = fs::remove_file(path);
+enum BatchJobError {
+    /// Server outcome is uncertain (timeout / ambiguous network failure): MUST keep checkpoint
+    /// and stop queue immediately without re-submitting or overwriting checkpoint.
+    Uncertain(String),
+    /// Definite server/execution failure: checkpoint cleared; eligible for retry with a fresh `prompt_id`.
+    Retryable(String),
+    /// Non-retryable pre-flight validation failure (bad shot_id, args, or output path): 0 POSTs.
+    Permanent(String),
+    /// Output written on disk, but `ProjectV4` registration failed: checkpoint preserved as
+    /// `output_written_pending_register` so next run retries registration only (0 GPU POSTs).
+    RegisterFailed(String),
 }
 
 fn append_timing_row(workspace_dir: &Path, row: &Value) {
@@ -177,8 +149,9 @@ fn append_timing_row(workspace_dir: &Path, row: &Value) {
     }
 }
 
-/// Validates the entire batch list (policy `max_batch_jobs`, GPU gates, all inputs & graphs,
-/// and `go.py`-style ~80s portioning) with ZERO uploads and ZERO HTTP requests.
+/// Validates the entire batch list (policy `max_batch_jobs`, GPU gates, all inputs & graphs
+/// including chained outputs produced by earlier jobs, `shot_id` existence, and `go.py`-style
+/// ~80s portioning) with ZERO uploads and ZERO HTTP requests.
 pub fn dry_run_render_batch_queue(
     workspace_dir: &Path,
     jobs: &[RenderBatchJob],
@@ -190,11 +163,13 @@ pub fn dry_run_render_batch_queue(
     let mut items = Vec::with_capacity(jobs.len());
     let mut pending = Vec::new();
     let mut skipped_existing = 0usize;
+    let mut planned_outs: BTreeSet<PathBuf> = BTreeSet::new();
 
     for job in jobs {
-        let out_abs = resolve_workspace_path(workspace_dir, &job.out);
+        let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
         if out_abs.is_file() {
             skipped_existing += 1;
+            planned_outs.insert(out_abs);
             items.push(BatchDryRunItem {
                 out: job.out.clone(),
                 make: job.make.clone(),
@@ -204,7 +179,8 @@ pub fn dry_run_render_batch_queue(
             });
             continue;
         }
-        let prep = validate_and_prepare_job(workspace_dir, job, None)?;
+        let prep = validate_and_prepare_job(workspace_dir, job, None, Some(&planned_outs), false)?;
+        planned_outs.insert(out_abs);
         items.push(BatchDryRunItem {
             out: job.out.clone(),
             make: job.make.clone(),
@@ -230,101 +206,11 @@ pub fn dry_run_render_batch_queue(
     })
 }
 
-fn try_resume_active_checkpoint(
-    workspace_dir: &Path,
-    cfg: &RenderBatchQueueConfig,
-    endpoint: &str,
-    ckpt_path: &Path,
-    cancel: &AtomicBool,
-) -> Result<Option<String>, String> {
-    let Some(active) = read_checkpoint(ckpt_path)? else {
-        return Ok(None);
-    };
-    let out_abs = resolve_workspace_path(workspace_dir, &active.out);
-    if out_abs.is_file() {
-        clear_checkpoint(ckpt_path);
-        return Ok(None);
-    }
-    let queue = LiveComfyAdapter::get_queue(endpoint, endpoint, cfg.timeouts, cancel)
-        .map_err(|e| format!("resume check GET /queue failed: {e}"))?;
-    let mut known = queue.contains(&active.prompt_id);
-    if !known {
-        if let Ok(Some(_)) = LiveComfyAdapter::get_history_once(
-            endpoint,
-            endpoint,
-            &active.prompt_id,
-            cfg.timeouts,
-            cancel,
-        ) {
-            known = true;
-        }
-    }
-    if !known {
-        clear_checkpoint(ckpt_path);
-        return Ok(None);
-    }
-
-    let expected_media = if active.make.eq_ignore_ascii_case("still") {
-        ExpectedMediaKind::Png
-    } else {
-        ExpectedMediaKind::Mp4
-    };
-    let out = match LiveComfyAdapter::poll_and_download_classified(
-        endpoint,
-        endpoint,
-        &active.prompt_id,
-        expected_media,
-        cfg.timeouts,
-        cancel,
-    ) {
-        Ok(v) => v,
-        Err(LivePollError::ExecutionError(m)) | Err(LivePollError::OutputInvalid(m)) => {
-            clear_checkpoint(ckpt_path);
-            return Err(m);
-        }
-        Err(LivePollError::Cancelled {
-            message,
-            confirmed_cleared,
-        }) => {
-            if confirmed_cleared {
-                clear_checkpoint(ckpt_path);
-            }
-            return Err(message);
-        }
-        Err(LivePollError::Uncertain(m)) => return Err(m),
-    };
-
-    let recipe = Recipe {
-        engine: if active.make.eq_ignore_ascii_case("still") {
-            "comfyui:qwen_image_edit_2511".to_string()
-        } else {
-            "comfyui:minimax_h3".to_string()
-        },
-        workflow_sha: active.workflow_sha,
-        prompt: active.prompt,
-        seed: active.seed,
-        inputs: active.inputs,
-        role_inputs: active.role_inputs,
-    };
-    persist_output_and_register(
-        workspace_dir,
-        &active.out,
-        &active.make,
-        &out.bytes,
-        expected_media,
-        active.shot_id.as_deref(),
-        active.tier.as_deref(),
-        recipe,
-        cancel,
-    )?;
-    clear_checkpoint(ckpt_path);
-    Ok(Some(active.out))
-}
-
 /// Runs a multi-job render batch sequentially on a single GPU machine (`gpu1`), splitting work
 /// into `go.py`-style ~80s portions guarded by `$TMPDIR/g9/<machine>.lock` (`flock`), skipping
 /// existing outputs, resuming any crashed in-flight prompt without duplication, retrying each
-/// job up to 3 times, and stopping after 4 consecutive errors.
+/// job up to 3 times (with a fresh `prompt_id` each retry), stopping immediately on uncertain
+/// server state, and stopping after 4 consecutive definite errors.
 pub fn run_render_batch_queue(
     workspace_dir: &Path,
     jobs: &[RenderBatchJob],
@@ -343,20 +229,33 @@ pub fn run_render_batch_queue(
     let mut stopped_on_consecutive_errors = false;
     let mut consecutive_errors = 0u32;
     let mut portions_executed = 0usize;
+    let mut resumed_out_norm: Option<PathBuf> = None;
 
     {
         let _gpu_lock = acquire_batch_lock(cfg)?;
-        if let Some(_resumed_out) =
-            try_resume_active_checkpoint(workspace_dir, cfg, &initial_endpoint, &ckpt_path, &cancel)?
-        {
+        if let Some(resumed_out) = try_resume_active_checkpoint(
+            workspace_dir,
+            jobs,
+            cfg,
+            &initial_endpoint,
+            &ckpt_path,
+            &cancel,
+        )? {
             resumed += 1;
             completed += 1;
+            resumed_out_norm = Some(normalize_lexical_path(&resolve_workspace_path(
+                workspace_dir,
+                &resumed_out,
+            )));
         }
     }
 
     let mut pending = Vec::new();
     for job in jobs {
-        let out_abs = resolve_workspace_path(workspace_dir, &job.out);
+        let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
+        if resumed_out_norm.as_ref() == Some(&out_abs) {
+            continue;
+        }
         if out_abs.is_file() {
             skipped_existing += 1;
         } else {
@@ -415,7 +314,70 @@ pub fn run_render_batch_queue(
                         }),
                     );
                 }
-                Err(err_msg) => {
+                Err(BatchJobError::Uncertain(err_msg)) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        remaining.push(job.out);
+                        while let Some((rest, _)) = q.pop_front() {
+                            remaining.push(rest.out);
+                        }
+                        break;
+                    }
+                    append_timing_row(
+                        workspace_dir,
+                        &json!({
+                            "out": job.out,
+                            "on": cfg.machine_name,
+                            "seconds": 0,
+                            "all": all_secs,
+                            "left": q.len(),
+                            "error": err_msg,
+                        }),
+                    );
+                    return Err(format!(
+                        "batch queue stopped fail-closed on uncertain state for '{}' (checkpoint preserved; rerun to resume): {err_msg}",
+                        job.out
+                    ));
+                }
+                Err(BatchJobError::RegisterFailed(err_msg)) => {
+                    append_timing_row(
+                        workspace_dir,
+                        &json!({
+                            "out": job.out,
+                            "on": cfg.machine_name,
+                            "seconds": 0,
+                            "all": all_secs,
+                            "left": q.len(),
+                            "error": err_msg,
+                        }),
+                    );
+                    failed.push(job.out);
+                    return Err(format!(
+                        "batch job output saved but shot registration failed (checkpoint preserved for register-only retry): {err_msg}"
+                    ));
+                }
+                Err(BatchJobError::Permanent(err_msg)) => {
+                    consecutive_errors += 1;
+                    append_timing_row(
+                        workspace_dir,
+                        &json!({
+                            "out": job.out,
+                            "on": cfg.machine_name,
+                            "seconds": 0,
+                            "all": all_secs,
+                            "left": q.len(),
+                            "error": err_msg,
+                        }),
+                    );
+                    failed.push(job.out);
+                    if consecutive_errors >= MAX_BATCH_CONSECUTIVE_ERRORS {
+                        stopped_on_consecutive_errors = true;
+                        while let Some((rest, _)) = q.pop_front() {
+                            remaining.push(rest.out);
+                        }
+                        break;
+                    }
+                }
+                Err(BatchJobError::Retryable(err_msg)) => {
                     if cancel.load(Ordering::SeqCst) {
                         remaining.push(job.out);
                         while let Some((rest, _)) = q.pop_front() {
@@ -492,17 +454,23 @@ fn run_one_batch_job(
     cfg: &RenderBatchQueueConfig,
     ckpt_path: &Path,
     cancel: &AtomicBool,
-) -> Result<f64, String> {
-    let endpoint = validate_per_job_gpu_gates(workspace_dir, cfg)?;
+) -> Result<f64, BatchJobError> {
+    let endpoint = validate_per_job_gpu_gates(workspace_dir, cfg).map_err(BatchJobError::Permanent)?;
+    // Validate job locally BEFORE any upload so bad shot_id/args/out fail permanently with 0 HTTP calls
+    validate_and_prepare_job(workspace_dir, job, None, None, false)
+        .map_err(BatchJobError::Permanent)?;
     let prep = validate_and_prepare_job(
         workspace_dir,
         job,
         Some((&endpoint, &endpoint, cfg.timeouts, cancel)),
-    )?;
+        None,
+        false,
+    )
+    .map_err(BatchJobError::Retryable)?;
 
-    let client_pid = uuid_v5(
-        &VCUE_JOB_NAMESPACE,
-        format!("vcue_batch:{}:{}:{}", cfg.machine_name, job.out, prep.workflow_sha).as_bytes(),
+    let client_pid = mint_fresh_prompt_id(
+        "vcue_batch",
+        &format!("{}:{}:{}", cfg.machine_name, job.out, prep.workflow_sha),
     );
     let mut ckpt = BatchActiveCheckpoint {
         out: job.out.clone(),
@@ -517,8 +485,9 @@ fn run_one_batch_job(
         shot_id: job.shot_id.clone(),
         tier: job.tier.clone(),
         started_at: now_rfc3339(),
+        stage: STAGE_SUBMISSION_UNCERTAIN.to_string(),
     };
-    write_checkpoint(ckpt_path, &ckpt)?;
+    write_checkpoint(ckpt_path, &ckpt).map_err(BatchJobError::Permanent)?;
 
     let adapter_req = LiveComfySubmitRequest {
         endpoint_url: endpoint.clone(),
@@ -544,18 +513,23 @@ fn run_one_batch_job(
         Ok(id) => id,
         Err(LivePromptSubmitError::RefusedBeforeSend(e)) => {
             clear_checkpoint(ckpt_path);
-            return Err(e.to_string());
+            return Err(BatchJobError::Permanent(e.to_string()));
         }
         Err(LivePromptSubmitError::ConnectFailed(m))
         | Err(LivePromptSubmitError::ClientRejected { message: m, .. }) => {
             clear_checkpoint(ckpt_path);
-            return Err(m);
+            return Err(BatchJobError::Retryable(m));
         }
-        Err(LivePromptSubmitError::CancelledInFlight(m)) => return Err(m),
-        Err(LivePromptSubmitError::Uncertain(e)) => return Err(e.to_string()),
+        Err(LivePromptSubmitError::CancelledInFlight(m)) => {
+            return Err(BatchJobError::Uncertain(m));
+        }
+        Err(LivePromptSubmitError::Uncertain(e)) => {
+            return Err(BatchJobError::Uncertain(e.to_string()));
+        }
     };
     ckpt.prompt_id = server_id.clone();
-    write_checkpoint(ckpt_path, &ckpt)?;
+    ckpt.stage = STAGE_SUBMISSION_CONFIRMED.to_string();
+    write_checkpoint(ckpt_path, &ckpt).map_err(BatchJobError::Uncertain)?;
 
     let out = match LiveComfyAdapter::poll_and_download_classified(
         &endpoint,
@@ -568,38 +542,53 @@ fn run_one_batch_job(
         Ok(v) => v,
         Err(LivePollError::ExecutionError(m)) | Err(LivePollError::OutputInvalid(m)) => {
             clear_checkpoint(ckpt_path);
-            return Err(m);
+            return Err(BatchJobError::Retryable(m));
         }
-        Err(LivePollError::Cancelled { message, .. }) => {
-            // Keep checkpoint on mid-flight stop/kill so resume can collect server_id without duplicate POST!
-            return Err(message);
+        Err(LivePollError::Cancelled {
+            message,
+            confirmed_cleared,
+        }) => {
+            if confirmed_cleared {
+                clear_checkpoint(ckpt_path);
+                return Err(BatchJobError::Retryable(message));
+            }
+            return Err(BatchJobError::Uncertain(message));
         }
-        Err(LivePollError::Uncertain(m)) => return Err(m),
+        Err(LivePollError::Uncertain(m)) => return Err(BatchJobError::Uncertain(m)),
     };
 
-    let recipe = Recipe {
-        engine: if job.make.eq_ignore_ascii_case("still") {
-            "comfyui:qwen_image_edit_2511".to_string()
-        } else {
-            "comfyui:minimax_h3".to_string()
-        },
-        workflow_sha: prep.workflow_sha,
-        prompt: prep.prompt,
-        seed: prep.seed,
-        inputs: prep.inputs,
-        role_inputs: prep.role_inputs,
-    };
-    persist_output_and_register(
+    let (written_abs, probed) = persist_validated_output_file(
         workspace_dir,
         &job.out,
-        &job.make,
         &out.bytes,
         prep.expected_media,
-        job.shot_id.as_deref(),
-        job.tier.as_deref(),
-        recipe,
         cancel,
-    )?;
+    )
+    .map_err(BatchJobError::Retryable)?;
+
+    if let Some(ref sid) = job.shot_id {
+        ckpt.stage = STAGE_OUTPUT_WRITTEN_PENDING_REGISTER.to_string();
+        write_checkpoint(ckpt_path, &ckpt).map_err(BatchJobError::RegisterFailed)?;
+        let recipe = build_recipe_for_batch(
+            &job.make,
+            prep.workflow_sha,
+            prep.prompt,
+            prep.seed,
+            prep.inputs,
+            prep.role_inputs,
+        );
+        register_output_in_project(
+            workspace_dir,
+            &written_abs,
+            &job.make,
+            &probed,
+            sid,
+            job.tier.as_deref(),
+            recipe,
+        )
+        .map_err(BatchJobError::RegisterFailed)?;
+    }
+
     clear_checkpoint(ckpt_path);
     Ok(out.elapsed_seconds.unwrap_or(0.0))
 }

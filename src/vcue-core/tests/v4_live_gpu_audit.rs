@@ -28,6 +28,7 @@ struct EnvGuard {
     prev_res: Option<String>,
     prev_pol: Option<String>,
     prev_wait: Option<String>,
+    prev_tmp: Option<String>,
 }
 
 impl EnvGuard {
@@ -36,6 +37,10 @@ impl EnvGuard {
         let prev_res = std::env::var(ENV_VCUE_RESERVED_GPUS).ok();
         let prev_pol = std::env::var(ENV_VCUE_GPU_POLICY_PATH).ok();
         let prev_wait = std::env::var(ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS).ok();
+        let prev_tmp = std::env::var("TMPDIR").ok();
+        let td = std::env::temp_dir().join(format!("vcue_t_audit_{}", std::process::id()));
+        let _ = fs::create_dir_all(&td);
+        std::env::set_var("TMPDIR", &td);
         match reserved {
             Some(v) => std::env::set_var(ENV_VCUE_RESERVED_GPUS, v),
             None => std::env::remove_var(ENV_VCUE_RESERVED_GPUS),
@@ -48,12 +53,7 @@ impl EnvGuard {
             Some(v) => std::env::set_var(ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, v),
             None => std::env::remove_var(ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS),
         }
-        Self {
-            _lock: lock,
-            prev_res,
-            prev_pol,
-            prev_wait,
-        }
+        Self { _lock: lock, prev_res, prev_pol, prev_wait, prev_tmp }
     }
 }
 
@@ -70,6 +70,10 @@ impl Drop for EnvGuard {
         match &self.prev_wait {
             Some(v) => std::env::set_var(ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, v),
             None => std::env::remove_var(ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS),
+        }
+        match &self.prev_tmp {
+            Some(v) => std::env::set_var("TMPDIR", v),
+            None => std::env::remove_var("TMPDIR"),
         }
     }
 }
