@@ -54,6 +54,7 @@ pub enum Action {
     OpenSheetLightbox(usize, usize),
     CloseSheetLightbox,
     ToggleV0ShotChars,
+    ToggleVideoExpand,
     SelectCharacter(usize),
     SelectViewAngle(usize),
     ToggleSheetLock,

@@ -12,6 +12,7 @@ use crate::paint_sound::paint_sound_tab;
 use crate::paint_v0_main::paint_v0_main_tab;
 use crate::paint_video::paint_video_tab;
 use crate::paint_video_anchors::{paint_anchor_picker_overlay, paint_file_picker_overlay};
+use crate::paint_video_expand::paint_expanded_video_mode;
 use crate::paint_welcome::paint_welcome_screen;
 use crate::state::{WorkbenchState, WorkbenchTab};
 use cosmic_text::{FontSystem, SwashCache};
@@ -36,6 +37,12 @@ pub fn render_to_buffer(
 
     buf.fill(theme::tone(BACKGROUND_COLOR));
     controls.begin(1.0, 14.0);
+    state.v0.last_video_viewport_rect.set(None);
+
+    if state.is_video_expanded() {
+        paint_expanded_video_mode(state, controls, fs, swash, buf, width, height);
+        return;
+    }
 
     let header_h = 52;
     let footer_h = 34;

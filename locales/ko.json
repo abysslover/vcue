@@ -224,7 +224,7 @@
   "diag.retry_job": "재시도",
   "footer.undo_count": "실행 취소 {count}건",
   "footer.summary": "{running}개 생성 중, {review}개 확인 필요",
-  "footer.shortcuts": "1-7 탭 | Space 재생 | </> 1프레임 | M 표시 | Z 되돌리기 | D 진단 | Esc 취소",
+  "footer.shortcuts": "1-7 탭 | Space 재생 | </> 1프레임 | F 확대 | M 표시 | Z 되돌리기 | D 진단 | Esc",
   "status.ready": "준비 완료",
   "status.paused": "일시정지됨",
   "status.saved": "저장됨",
@@ -730,5 +730,8 @@
   "common.play": "재생",
   "common.pause": "일시정지",
   "common.save": "저장",
-  "status.target_removed_external": "외부 변경으로 대상이 삭제되어 동작을 취소했습니다"
+  "status.target_removed_external": "외부 변경으로 대상이 삭제되어 동작을 취소했습니다",
+  "status.video_expanded": "영상 칸 확대 (F 또는 Esc로 원래 배치 복원)",
+  "status.video_restored": "원래 배치로 돌아왔습니다",
+  "video.expand.exit_btn": "축소 (F/Esc)"
 }

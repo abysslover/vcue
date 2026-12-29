@@ -2,7 +2,7 @@
 //! (Video Take -> First-Frame PNG -> V5b Blocking Layout PNG -> Dark Slate), lightweight
 //! waveform caching, Bible script auto-scroll (yielding 4s to manual wheel), and A/V sync.
 
-use crate::state::WorkbenchState;
+use crate::state::{WorkbenchState, WorkbenchTab};
 use crate::workspace::{
     build_line_audio_cache, collect_missing_media_paths_fast, estimate_workspace_media_bytes,
     load_bounded_image_thumbnail, load_sheet_view_thumbnail, resolve_workspace_path,
@@ -580,7 +580,67 @@ impl WorkbenchState {
                 };
                 true
             }
+            Action::ToggleVideoExpand => {
+                if self.supports_video_expand() {
+                    self.v0.video_expanded = !self.v0.video_expanded;
+                    self.status_line = self
+                        .i18n
+                        .t(if self.v0.video_expanded {
+                            "status.video_expanded"
+                        } else {
+                            "status.video_restored"
+                        })
+                        .to_string();
+                } else {
+                    self.v0.video_expanded = false;
+                }
+                true
+            }
             _ => false,
         }
+    }
+
+    /// True when the active tab has a video viewport that supports in-window `F` expansion.
+    pub fn supports_video_expand(&self) -> bool {
+        self.project_loaded
+            && !self.missing_project
+            && matches!(self.active_tab, WorkbenchTab::Main | WorkbenchTab::Video)
+    }
+
+    /// True when the video pane is currently expanded inside the existing window.
+    pub fn is_video_expanded(&self) -> bool {
+        self.v0.video_expanded && self.supports_video_expand()
+    }
+
+    /// Most recently painted video viewport rect `[x0, y0, x1, y1]` (aspect-preserving).
+    pub fn last_video_viewport_rect(&self) -> Option<vcue_gui_primitives::controls::Rect> {
+        self.v0.last_video_viewport_rect.get()
+    }
+
+    /// Handle `Esc` while the video pane is expanded: closes any top overlay first, then
+    /// restores the normal layout WITHOUT stopping playback, moving the playhead, changing
+    /// the selected shot, or stopping BGM.
+    pub(crate) fn handle_expanded_video_escape(&mut self) -> bool {
+        if !self.is_video_expanded() {
+            return false;
+        }
+        if self.v0.sheet_lightbox.is_some() {
+            self.v0.sheet_lightbox = None;
+            self.v0.lightbox_frame = None;
+            self.status_line = self.i18n.t("status.ready").to_string();
+        } else if self.remarks.show_drawer {
+            self.remarks.show_drawer = false;
+            self.status_line = self.i18n.t("status.ready").to_string();
+        } else if self.file_picker.is_some() {
+            self.file_picker = None;
+            self.status_line = self.i18n.t("status.picker_closed").to_string();
+        } else if self.show_diagnostics {
+            self.show_diagnostics = false;
+            self.status_line = "Diagnostics closed (press Q to quit)".to_string();
+        } else {
+            self.v0.video_expanded = false;
+            self.status_line = self.i18n.t("status.video_restored").to_string();
+        }
+        true
     }
 }

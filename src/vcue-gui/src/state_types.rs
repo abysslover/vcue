@@ -301,6 +301,8 @@ pub struct V0MainState {
     pub sheet_lightbox: Option<(usize, usize)>,
     pub lightbox_frame: Option<((usize, usize), RgbFrame)>,
     pub show_shot_chars: bool,
+    pub video_expanded: bool,
+    pub last_video_viewport_rect: std::cell::Cell<Option<vcue_gui_primitives::controls::Rect>>,
 }
 
 impl V0MainState {
@@ -329,5 +331,7 @@ impl V0MainState {
         self.sheet_lightbox = None;
         self.lightbox_frame = None;
         self.show_shot_chars = false;
+        self.video_expanded = false;
+        self.last_video_viewport_rect.set(None);
     }
 }

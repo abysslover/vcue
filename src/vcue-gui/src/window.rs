@@ -607,84 +607,17 @@ impl ApplicationHandler for VcueApp {
                     return;
                 }
 
-                if !ctrl
-                    && !alt
-                    && matches!(
-                        event.logical_key.as_ref(),
-                        Key::Character("f") | Key::Character("F")
-                    )
-                {
-                    if let Some(w) = &self.window {
-                        w.set_maximized(!w.is_maximized());
-                        w.request_redraw();
-                    }
-                    return;
+                if matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Escape)) {
+                    self.drag_mode = TimelineDrag::None;
                 }
-
-                let maybe_action = match event.logical_key.as_ref() {
-                    Key::Character("1") => Some(Action::SelectTab(0)),
-                    Key::Character("2") => Some(Action::SelectTab(1)),
-                    Key::Character("3") => Some(Action::SelectTab(2)),
-                    Key::Character("4") => Some(Action::SelectTab(3)),
-                    Key::Character("5") => Some(Action::SelectTab(4)),
-                    Key::Character("6") => Some(Action::SelectTab(5)),
-                    Key::Character("7") => Some(Action::SelectTab(6)),
-                    Key::Character("d") | Key::Character("D") => Some(Action::ToggleDiagnostics),
-                    Key::Character("m") | Key::Character("M") => Some(Action::MarkHere),
-                    Key::Character("z") | Key::Character("Z") | Key::Character("\u{1a}") => {
-                        Some(Action::Undo)
-                    }
-                    Key::Character("y") | Key::Character("Y") => Some(Action::Redo),
-                    Key::Character("s") | Key::Character("S") => Some(Action::SaveTimeline),
-                    Key::Character("t") | Key::Character("T") => Some(Action::ToggleTheme),
-                    Key::Character("[")
-                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-                    {
-                        Some(Action::SetReviewRangeIn)
-                    }
-                    Key::Character("]")
-                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-                    {
-                        Some(Action::SetReviewRangeOut)
-                    }
-                    Key::Character("g") | Key::Character("G")
-                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-                    {
-                        Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
-                    }
-                    Key::Character("c") | Key::Character("C")
-                        if matches!(self.state.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-                    {
-                        Some(Action::CopyReviewRef)
-                    }
-                    Key::Character("q") | Key::Character("Q") => Some(if ctrl {
-                        Action::ForceQuit
-                    } else {
-                        Action::Quit
-                    }),
-                    Key::Named(NamedKey::Escape) => {
-                        self.drag_mode = TimelineDrag::None;
-                        Some(Action::CancelActive)
-                    }
-                    Key::Named(NamedKey::Space) => Some(Action::TogglePlay),
-                    Key::Named(NamedKey::ArrowLeft) => {
-                        let step = if ctrl {
-                            self.state.project.chapter.fps.max(1) as i32
-                        } else {
-                            1
-                        };
-                        Some(Action::StepFrame(-step))
-                    }
-                    Key::Named(NamedKey::ArrowRight) => {
-                        let step = if ctrl {
-                            self.state.project.chapter.fps.max(1) as i32
-                        } else {
-                            1
-                        };
-                        Some(Action::StepFrame(step))
-                    }
-                    _ => None,
-                };
+                let maybe_action = map_non_text_shortcut_key(
+                    event.logical_key.as_ref(),
+                    event.physical_key,
+                    self.state.active_tab,
+                    self.state.project.chapter.fps,
+                    ctrl,
+                    alt,
+                );
                 if let Some(act) = maybe_action {
                     let was_playing = self.state.playing;
                     if self.state.apply_action(act) {
@@ -701,6 +634,74 @@ impl ApplicationHandler for VcueApp {
             }
             _ => {}
         }
+    }
+}
+
+/// Map a non-text keyboard shortcut press to an `Action`.
+///
+/// `F` toggles in-window video pane expansion (`Action::ToggleVideoExpand`) and NEVER
+/// resizes or maximizes the OS window. Physical `KeyCode::KeyF` is also accepted so `F`
+/// works cleanly even when a non-Latin input layout (e.g. Hangul) is toggled outside text boxes.
+pub fn map_non_text_shortcut_key(
+    logical_key: Key<&str>,
+    physical_key: PhysicalKey,
+    active_tab: WorkbenchTab,
+    fps: u32,
+    ctrl: bool,
+    alt: bool,
+) -> Option<Action> {
+    if !ctrl
+        && !alt
+        && (matches!(logical_key, Key::Character("f") | Key::Character("F"))
+            || matches!(physical_key, PhysicalKey::Code(KeyCode::KeyF)))
+    {
+        return Some(Action::ToggleVideoExpand);
+    }
+
+    match logical_key {
+        Key::Character("1") => Some(Action::SelectTab(0)),
+        Key::Character("2") => Some(Action::SelectTab(1)),
+        Key::Character("3") => Some(Action::SelectTab(2)),
+        Key::Character("4") => Some(Action::SelectTab(3)),
+        Key::Character("5") => Some(Action::SelectTab(4)),
+        Key::Character("6") => Some(Action::SelectTab(5)),
+        Key::Character("7") => Some(Action::SelectTab(6)),
+        Key::Character("d") | Key::Character("D") => Some(Action::ToggleDiagnostics),
+        Key::Character("m") | Key::Character("M") => Some(Action::MarkHere),
+        Key::Character("z") | Key::Character("Z") | Key::Character("\u{1a}") => Some(Action::Undo),
+        Key::Character("y") | Key::Character("Y") => Some(Action::Redo),
+        Key::Character("s") | Key::Character("S") => Some(Action::SaveTimeline),
+        Key::Character("t") | Key::Character("T") => Some(Action::ToggleTheme),
+        Key::Character("[") if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
+            Some(Action::SetReviewRangeIn)
+        }
+        Key::Character("]") if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
+            Some(Action::SetReviewRangeOut)
+        }
+        Key::Character("g") | Key::Character("G")
+            if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
+        {
+            Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
+        }
+        Key::Character("c") | Key::Character("C")
+            if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
+        {
+            Some(Action::CopyReviewRef)
+        }
+        Key::Character("q") | Key::Character("Q") => {
+            Some(if ctrl { Action::ForceQuit } else { Action::Quit })
+        }
+        Key::Named(NamedKey::Escape) => Some(Action::CancelActive),
+        Key::Named(NamedKey::Space) => Some(Action::TogglePlay),
+        Key::Named(NamedKey::ArrowLeft) => {
+            let step = if ctrl { fps.max(1) as i32 } else { 1 };
+            Some(Action::StepFrame(-step))
+        }
+        Key::Named(NamedKey::ArrowRight) => {
+            let step = if ctrl { fps.max(1) as i32 } else { 1 };
+            Some(Action::StepFrame(step))
+        }
+        _ => None,
     }
 }
 

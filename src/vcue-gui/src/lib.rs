@@ -33,6 +33,7 @@ mod paint_video;
 mod paint_video_anchors;
 mod paint_video_controls;
 mod paint_video_drawer;
+mod paint_video_expand;
 mod paint_video_first_frame;
 mod paint_video_review;
 mod paint_video_versions;
@@ -72,7 +73,7 @@ pub use state::{
 };
 pub use v4_review_actions::ReviewPlayerState;
 pub use v4_version_actions::{classify_take_origin, ShotVersionEntry, ShotVersionOrigin};
-pub use window::{handle_close_requested, run_native_window};
+pub use window::{handle_close_requested, map_non_text_shortcut_key, run_native_window};
 
 use cosmic_text::{FontSystem, SwashCache};
 use std::fs::{self, File};

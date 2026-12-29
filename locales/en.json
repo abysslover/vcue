@@ -224,7 +224,7 @@
   "diag.retry_job": "Retry",
   "footer.undo_count": "Undo {count}",
   "footer.summary": "{running} running, {review} to review",
-  "footer.shortcuts": "1-7 Tabs | Space Play | </> 1f | M Mark | Z Undo | D Diag | Esc Cancel",
+  "footer.shortcuts": "1-7 Tabs | Space Play | </> 1f | F Expand | M Mark | Z Undo | D Diag | Esc",
   "status.ready": "Ready",
   "status.paused": "Paused",
   "status.saved": "Saved",
@@ -730,5 +730,8 @@
   "common.play": "Play",
   "common.pause": "Pause",
   "common.save": "Save",
-  "status.target_removed_external": "Cancelled: target was removed by an external update"
+  "status.target_removed_external": "Cancelled: target was removed by an external update",
+  "status.video_expanded": "Expanded video pane (F or Esc to restore)",
+  "status.video_restored": "Restored normal layout",
+  "video.expand.exit_btn": "Restore (F/Esc)"
 }

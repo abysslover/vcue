@@ -11,6 +11,7 @@ use crate::paint_remarks::paint_v0_shot_prior_pill;
 use crate::paint_v0_chars::paint_v0_shot_chars_strip;
 use crate::paint_v0_script::paint_v0_script_panel;
 use crate::paint_v0_wave::{paint_v0_waveform_panel, V0_WAVE_TOTAL_H};
+use crate::paint_video_expand::{active_video_aspect, letterbox_aspect};
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
 use cosmic_text::{FontSystem, SwashCache};
@@ -160,19 +161,8 @@ pub(crate) fn format_part_act_badge(part: Option<&str>, act: Option<&str>) -> Op
     }
 }
 
-fn letterbox_16_9(outer: Rect) -> Rect {
-    let ow = (outer[2] - outer[0]).max(16.0);
-    let oh = (outer[3] - outer[1]).max(16.0);
-    let target_aspect = 16.0 / 9.0;
-    let cur_aspect = ow / oh;
-    let (w, h) = if cur_aspect > target_aspect {
-        (oh * target_aspect, oh)
-    } else {
-        (ow, ow / target_aspect)
-    };
-    let dx = (ow - w) * 0.5;
-    let dy = (oh - h) * 0.5;
-    [outer[0] + dx, outer[1] + dy, outer[0] + dx + w, outer[1] + dy + h]
+fn letterbox_for_state(state: &WorkbenchState, outer: Rect) -> Rect {
+    letterbox_aspect(outer, active_video_aspect(state))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -199,7 +189,8 @@ fn paint_v0_viewport(
         0xFF06_080C,
     );
 
-    let vp = letterbox_16_9(outer);
+    let vp = letterbox_for_state(state, outer);
+    state.v0.last_video_viewport_rect.set(Some(vp));
     let subtitle = state.current_shot_subtitle_text();
 
     // Strict 4-tier visual fallback chain:

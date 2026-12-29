@@ -6,6 +6,7 @@
 //! 4. Proportional full-chapter scrub bar with cross-shot range highlight & global playhead
 //! 5. Review transport bar (Play/Pause, -1f/+1f, Full/Shot/Range, 1x..1/8x, In/Out/Clear, Jump, Copy Ref)
 
+use crate::paint_video_expand::{active_video_aspect, letterbox_aspect};
 use crate::state::{SeamLoopMode, WorkbenchState};
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_core::{clean_user_facing_direction, ChapterTimeline, ReviewLoopMode};
@@ -390,12 +391,15 @@ pub(crate) fn paint_review_viewport(
         0xFF0A_0D12,
     );
 
+    let vp = letterbox_aspect(preview_rect, active_video_aspect(state));
+    state.v0.last_video_viewport_rect.set(Some(vp));
+
     if let Some(frame) = state.current_proxy_frame() {
         blit_rgb_scaled(
             buf,
             width,
             height,
-            preview_rect,
+            vp,
             &frame.pixels,
             frame.width,
             frame.height,
@@ -407,8 +411,8 @@ pub(crate) fn paint_review_viewport(
             buf,
             width,
             height,
-            preview_rect[0] + 10.0,
-            preview_rect[1] + 8.0,
+            vp[0] + 10.0,
+            vp[1] + 8.0,
             i18n.t("video.loading_preview"),
             ACCENT_BLUE,
             color_from_argb(0xFFFF_FFFF),
@@ -418,7 +422,7 @@ pub(crate) fn paint_review_viewport(
             buf,
             width,
             height,
-            preview_rect,
+            vp,
             &ff_frame.pixels,
             ff_frame.width,
             ff_frame.height,
@@ -429,8 +433,8 @@ pub(crate) fn paint_review_viewport(
             buf,
             width,
             height,
-            preview_rect[0] + 10.0,
-            preview_rect[1] + 8.0,
+            vp[0] + 10.0,
+            vp[1] + 8.0,
             i18n.t("video.review.first_frame_badge"),
             ACCENT_AMBER,
             color_from_argb(0xFF0A_0D12),
@@ -440,7 +444,7 @@ pub(crate) fn paint_review_viewport(
             buf,
             width,
             height,
-            preview_rect,
+            vp,
             &blk_frame.pixels,
             blk_frame.width,
             blk_frame.height,
@@ -451,8 +455,8 @@ pub(crate) fn paint_review_viewport(
             buf,
             width,
             height,
-            preview_rect[0] + 10.0,
-            preview_rect[1] + 8.0,
+            vp[0] + 10.0,
+            vp[1] + 8.0,
             i18n.t("v0.viewport.blocking_badge"),
             0xFF2D_4768,
             color_from_argb(TEXT_PRIMARY),

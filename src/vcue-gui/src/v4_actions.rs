@@ -269,6 +269,9 @@ impl WorkbenchState {
                     self.record_review_position();
                 }
                 self.active_tab = WorkbenchTab::from_index(idx);
+                if !self.supports_video_expand() {
+                    self.v0.video_expanded = false;
+                }
                 if self.active_tab != WorkbenchTab::Main && self.v0.chapter_audio_loaded {
                     self.audio_player.clear_source();
                     self.v0.chapter_audio_loaded = false;
@@ -577,6 +580,9 @@ impl WorkbenchState {
         self.pending_quit_confirm = false;
         if self.focused_text_input.is_some() {
             self.action_blur_text_input();
+            return;
+        }
+        if self.handle_expanded_video_escape() {
             return;
         }
         if self.cancel_active_bg_job() {
