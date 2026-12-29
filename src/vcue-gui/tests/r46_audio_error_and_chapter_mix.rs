@@ -150,8 +150,8 @@ fn chapter_audio_reloads_mix_after_shot_play_and_survives_external_video_save() 
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     assert!(
-        loaded1.contains("chapter_bgm_preview_mix.wav"),
-        "expected chapter mix loaded, got: {loaded1}"
+        loaded1.contains("chapter_bgm_preview_mix_"),
+        "expected keyed chapter mix loaded, got: {loaded1}"
     );
 
     // Switch to Video tab on Shot 0 (which has real voice+BGM) and play it -> loads shot mix.
@@ -164,11 +164,11 @@ fn chapter_audio_reloads_mix_after_shot_play_and_survives_external_video_save() 
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     assert!(
-        !loaded_shot.is_empty() && !loaded_shot.contains("chapter_bgm_preview_mix.wav"),
+        !loaded_shot.is_empty() && !loaded_shot.contains("chapter_bgm_preview_mix"),
         "shot playback should load shot mix WAV, got: '{loaded_shot}'"
     );
 
-    // Return to Sound tab and click chapter strip -> MUST reload chapter_bgm_preview_mix.wav!
+    // Return to Sound tab and click chapter strip -> MUST reload keyed chapter_bgm_preview_mix_<key12>.wav!
     s.apply_action(Action::SelectTab(WorkbenchTab::Sound as usize));
     s.apply_action(Action::PlayChapterAudioAt(0.1));
     let loaded2 = s
@@ -177,8 +177,8 @@ fn chapter_audio_reloads_mix_after_shot_play_and_survives_external_video_save() 
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     assert!(
-        loaded2.contains("chapter_bgm_preview_mix.wav"),
-        "chapter strip click after shot play must reload chapter_bgm_preview_mix.wav, got: {loaded2}"
+        loaded2.contains("chapter_bgm_preview_mix_"),
+        "chapter strip click after shot play must reload keyed chapter mix WAV, got: {loaded2}"
     );
 
     // Audio-unrelated external save (shot title edit) while chapter audio is playing MUST keep it alive!

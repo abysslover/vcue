@@ -2,12 +2,14 @@
 //! `TogglePlayBgmCandidate`, `SeekBgmCandidate`) and colored `bgm_regions` chapter strip
 //! click-to-play (`PlayChapterAudioAt`) mixing voices + BGM regions + God-speech mute windows.
 
-use crate::async_media::ChapterMixRequest;
+use crate::async_media::{write_chapter_mix_atomic, ChapterMixRequest};
 use crate::state::WorkbenchState;
 use crate::workspace::{prepare_shot_audio_preview_wav_with_gains, resolve_workspace_path};
 use std::fs;
-use std::path::PathBuf;
-use vcue_audio::sync::{build_chapter_audio_mix_with_gains, BgmMixSpan, VoiceMixSpan};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use vcue_audio::sync::{BgmMixSpan, VoiceMixSpan};
 use vcue_audio::wav::read_wav_header;
 use vcue_audio::ChapterAudioPlayer;
 use vcue_core::{
@@ -223,6 +225,7 @@ impl WorkbenchState {
 
         self.playing = false;
         self.clear_seam_loop();
+        self.async_ui.chapter_mix_worker.cancel();
 
         let dur_sec = self.probe_candidate_duration_sec(idx);
         let resume_same = !self.bgm_ui.is_chapter_mix
@@ -285,6 +288,7 @@ impl WorkbenchState {
 
         self.playing = false;
         self.clear_seam_loop();
+        self.async_ui.chapter_mix_worker.cancel();
 
         if !self.is_demo {
             let abs = resolve_workspace_path(&self.workspace_dir, &cand.audio.path);
@@ -321,9 +325,39 @@ impl WorkbenchState {
         self.status_line = format!("Seek BGM {}: {pos} / {dur}", cand.label);
     }
 
+    fn chapter_mix_wav_path_for_key(&self, input_key: &str) -> PathBuf {
+        let prefix = &input_key[..input_key.len().min(12)];
+        self.workspace_dir
+            .join("work")
+            .join("preview_audio")
+            .join(format!("chapter_bgm_preview_mix_{prefix}.wav"))
+    }
+
+    fn cleanup_stale_chapter_mix_files(keep_path: &Path) {
+        let Some(parent) = keep_path.parent() else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(parent) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == keep_path {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            // Leave hidden in-flight `.chapter_bgm_preview_mix_*.tmp.*` files untouched.
+            if name.starts_with("chapter_bgm_preview_mix") && name.ends_with(".wav") {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
     fn collect_chapter_audio_mix_inputs(
         &self,
-    ) -> Option<(f64, Vec<VoiceMixSpan>, Vec<BgmMixSpan>, f32, f32, PathBuf)> {
+    ) -> Option<(f64, Vec<VoiceMixSpan>, Vec<BgmMixSpan>, f32, f32)> {
         if self.is_demo || !self.project_loaded {
             return None;
         }
@@ -409,12 +443,7 @@ impl WorkbenchState {
             return None;
         }
         let (voice_gain, bgm_gain) = self.v0_track_linear_gains();
-        let mix_path = self
-            .workspace_dir
-            .join("work")
-            .join("preview_audio")
-            .join("chapter_bgm_preview_mix.wav");
-        Some((total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain, mix_path))
+        Some((total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain))
     }
 
     fn compute_chapter_mix_input_key(
@@ -470,7 +499,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn current_chapter_mix_input_key(&self) -> Option<String> {
-        let (total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain, _) =
+        let (total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain) =
             self.collect_chapter_audio_mix_inputs()?;
         Some(Self::compute_chapter_mix_input_key(
             total_sec,
@@ -489,6 +518,7 @@ impl WorkbenchState {
             self.bgm_ui.chapter_mix_input_key = Some(done.input_key);
             self.bgm_ui.chapter_mix_track_key = Some(done.track_key);
             self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
+            Self::cleanup_stale_chapter_mix_files(&mix_path);
             if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
                 self.async_ui.audio_player_dirty = true;
                 self.v0.chapter_audio_loaded = false;
@@ -504,6 +534,9 @@ impl WorkbenchState {
                 return true;
             }
             return false;
+        }
+        if self.bgm_ui.chapter_mix_path.as_deref() != Some(mix_path.as_path()) {
+            let _ = fs::remove_file(&mix_path);
         }
         if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
             let ratio = if self.bgm_preview_dur_sec > 0.0 {
@@ -585,7 +618,7 @@ impl WorkbenchState {
 
         let track_key = self.v0_track_mix_key();
         let mut mixing_async = false;
-        if let Some((mix_total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain, mix_path)) =
+        if let Some((mix_total_sec, voice_spans, bgm_spans, voice_gain, bgm_gain)) =
             self.collect_chapter_audio_mix_inputs()
         {
             let input_key = Self::compute_chapter_mix_input_key(
@@ -595,6 +628,7 @@ impl WorkbenchState {
                 voice_gain,
                 bgm_gain,
             );
+            let mix_path = self.chapter_mix_wav_path_for_key(&input_key);
             let cache_hit = self.bgm_ui.chapter_mix_input_key.as_deref() == Some(input_key.as_str())
                 && self
                     .bgm_ui
@@ -604,6 +638,8 @@ impl WorkbenchState {
             self.async_ui.audio_player_dirty = true;
             self.v0.chapter_audio_loaded = false;
             if cache_hit {
+                self.async_ui.chapter_mix_worker.cancel();
+                Self::cleanup_stale_chapter_mix_files(&mix_path);
                 let already_loaded_mix = self.bgm_ui.is_chapter_mix
                     && self
                         .audio_player
@@ -634,26 +670,26 @@ impl WorkbenchState {
                         voice_gain,
                         bgm_gain,
                         mix_path,
+                        cancel: Arc::new(AtomicBool::new(false)),
                     });
                     mixing_async = true;
                 } else {
-                    if let Some(parent) = mix_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if build_chapter_audio_mix_with_gains(
-                        mix_total_sec.max(0.2),
-                        48_000,
+                    self.async_ui.chapter_mix_worker.cancel();
+                    if write_chapter_mix_atomic(
+                        mix_total_sec,
                         &voice_spans,
                         &bgm_spans,
                         voice_gain,
                         bgm_gain,
                         &mix_path,
+                        None,
                     )
-                    .is_ok()
+                    .unwrap_or(false)
                     {
                         self.bgm_ui.chapter_mix_input_key = Some(input_key);
                         self.bgm_ui.chapter_mix_track_key = Some(track_key);
                         self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
+                        Self::cleanup_stale_chapter_mix_files(&mix_path);
                         if self.audio_player.load_wav(&mix_path).is_ok() {
                             self.audio_player.set_muted(self.audio_muted);
                             let _ = self.audio_player.play_from_frame(target_frame);

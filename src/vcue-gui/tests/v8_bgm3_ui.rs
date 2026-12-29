@@ -424,8 +424,20 @@ fn v_bgm3_audio_tab_candidate_player_and_colored_strip_work_and_render_under_100
     assert!(state.bgm_ui.is_chapter_mix);
     assert_eq!(state.bgm_preview_candidate_id.as_deref(), Some(cand3_id.as_str()));
     assert!(state.bgm_preview_pos_sec > 5.0);
-    let mix_wav = ws.join("work").join("preview_audio").join("chapter_bgm_preview_mix.wav");
+    let mix_wav = state
+        .bgm_ui
+        .chapter_mix_path
+        .clone()
+        .expect("chapter voice+BGM preview WAV path should be set");
     assert!(mix_wav.is_file(), "chapter voice+BGM preview WAV should be cached on disk");
+    assert!(
+        mix_wav
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.starts_with("chapter_bgm_preview_mix_") && n.ends_with(".wav")),
+        "expected keyed chapter mix filename, got: {}",
+        mix_wav.display()
+    );
 
     // 5. Render EN & KO offscreen PNGs and assert RSS <= 100 MiB
     let en_png = ws.join("audio_bgm3_en.png");

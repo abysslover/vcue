@@ -348,7 +348,12 @@ fn v12_dual_lane_track_controls_actions_mix_gains_and_en_ko_renders_under_100mb(
     // Unmute music while playing -> immediately rebuilds audible chapter mix WAV
     state.apply_action(Action::ToggleMusicTrackMute);
     assert!(!state.v0.music_muted);
-    let music_only_wav = read_wav_file(&mix_path).expect("read music-only mix wav");
+    let mix_path2 = state
+        .bgm_ui
+        .chapter_mix_path
+        .clone()
+        .expect("rebuilt chapter mix wav");
+    let music_only_wav = read_wav_file(&mix_path2).expect("read music-only mix wav");
     let max_music = music_only_wav
         .samples
         .iter()
