@@ -3,7 +3,9 @@
 
 use crate::segmented_film_assembly::{SegmentFirstImage, SegmentVoice, SegmentedFilmPlan};
 use crate::segmented_film_meta::{
-    effective_segment_prompt, probe_comfy_mp4_metadata, verify_silent_wav_file,
+    effective_segment_prompt, handoff_png_matches_frame, probe_comfy_mp4_metadata,
+    validate_plan_write_paths_no_conflicts, verify_guide_slice_matches, verify_silent_wav_file,
+    verify_speech_wav_matches_slice,
 };
 use crate::still_image_correction::validate_safe_user_output_path;
 use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
@@ -65,15 +67,21 @@ fn rel_or_abs(workspace_dir: &Path, abs: &Path) -> String {
         .unwrap_or_else(|_| abs.to_string_lossy().replace('\\', "/"))
 }
 
-fn hash_required_role(
+fn hash_role_input(
     workspace_dir: &Path,
     seg_label: &str,
     role: String,
     raw: &str,
+    allow_missing_reused: bool,
     out: &mut Vec<RoleBoundInput>,
-) -> Result<(), String> {
+    missing_reused: &mut Vec<String>,
+) -> Result<bool, String> {
     let abs = resolve_workspace_path(workspace_dir, raw);
     if !abs.is_file() {
+        if allow_missing_reused {
+            missing_reused.push(role);
+            return Ok(false);
+        }
         return Err(format!(
             "segment '{seg_label}' required input '{role}' not found: {}",
             abs.display()
@@ -86,7 +94,22 @@ fn hash_required_role(
         path: rel_or_abs(workspace_dir, &abs),
         sha256: sha,
     });
-    Ok(())
+    Ok(true)
+}
+
+fn collect_stale_handoff_chain(plan: &SegmentedFilmPlan, start_idx: usize) -> Vec<String> {
+    let mut labels = vec![plan.segments[start_idx].label.clone()];
+    for s in &plan.segments[start_idx + 1..] {
+        if matches!(
+            s.first_image,
+            Some(SegmentFirstImage::FromPreviousSegmentLastUsedFrame { .. })
+        ) {
+            labels.push(s.label.clone());
+        } else {
+            break;
+        }
+    }
+    labels
 }
 
 /// Stitches all rendered segment MP4s in `plan` using exact `talk.py` / `parts.py` `ffmpeg`
@@ -101,6 +124,7 @@ pub fn stitch_segmented_film(
     dry_run: bool,
 ) -> Result<StitchedFilmReport, String> {
     plan.validate()?;
+    validate_plan_write_paths_no_conflicts(workspace_dir, plan)?;
     let out_abs = validate_safe_user_output_path(workspace_dir, out_mp4, "mp4", "--out", &[])?;
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
 
@@ -193,49 +217,191 @@ pub fn stitch_segmented_film(
         part_abs_list.push(part_abs.clone());
 
         let mut role_inputs = Vec::new();
+        let mut missing_reused_roles = Vec::new();
+        let is_reused = seg.reuse_from_video.is_some();
+
         if let Some(ref fi) = seg.first_image {
-            let p = match fi {
-                SegmentFirstImage::File { path } => path.as_str(),
-                SegmentFirstImage::FromPreviousSegmentLastUsedFrame { extracted_png } => {
-                    extracted_png.as_str()
+            match fi {
+                SegmentFirstImage::File { path } => {
+                    hash_role_input(
+                        workspace_dir,
+                        &seg.label,
+                        format!("seg:{}:first", seg.label),
+                        path,
+                        is_reused,
+                        &mut role_inputs,
+                        &mut missing_reused_roles,
+                    )?;
                 }
-            };
-            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:first", seg.label), p, &mut role_inputs)?;
+                SegmentFirstImage::FromPreviousSegmentLastUsedFrame { extracted_png } => {
+                    let exists = hash_role_input(
+                        workspace_dir,
+                        &seg.label,
+                        format!("seg:{}:first", seg.label),
+                        extracted_png,
+                        is_reused,
+                        &mut role_inputs,
+                        &mut missing_reused_roles,
+                    )?;
+                    if exists {
+                        // P2-1: verify handoff PNG still matches previous segment's current last-used frame!
+                        let prev = &plan.segments[idx - 1];
+                        let prev_abs = &part_abs_list[idx - 1];
+                        let ext_abs = resolve_workspace_path(workspace_dir, extracted_png);
+                        if !handoff_png_matches_frame(&ffmpeg, prev_abs, prev.trim_end - 1, &ext_abs)?
+                        {
+                            let stale_chain = collect_stale_handoff_chain(plan, idx).join(", ");
+                            return Err(format!(
+                                "stale seam handoff: segment '{}' handoff image '{}' does not match current previous segment '{}' frame {}; remove stale handoff image and re-render segment(s): {stale_chain}",
+                                seg.label,
+                                extracted_png,
+                                prev.label,
+                                prev.trim_end - 1
+                            ));
+                        }
+                    }
+                }
+            }
         }
         if let Some(ref li) = seg.last_image {
-            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:last", seg.label), li, &mut role_inputs)?;
+            hash_role_input(
+                workspace_dir,
+                &seg.label,
+                format!("seg:{}:last", seg.label),
+                li,
+                is_reused,
+                &mut role_inputs,
+                &mut missing_reused_roles,
+            )?;
         }
         for (ri, r) in seg.ref_images.iter().enumerate() {
-            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:ref:{ri}", seg.label), r, &mut role_inputs)?;
+            hash_role_input(
+                workspace_dir,
+                &seg.label,
+                format!("seg:{}:ref:{ri}", seg.label),
+                r,
+                is_reused,
+                &mut role_inputs,
+                &mut missing_reused_roles,
+            )?;
         }
         if let Some(ref gv) = seg.guide_video {
             let g_abs = resolve_workspace_path(workspace_dir, gv);
-            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:guide_video", seg.label), gv, &mut role_inputs)?;
-            let g_info = probe_video_info(&ffmpeg, &g_abs)
-                .map_err(|e| format!("ffprobe segment '{}' guide_video: {e}", seg.label))?;
-            if g_info.frame_count != seg.render_frames {
-                return Err(format!(
-                    "segment '{}' guide_video has {} frames, expected render_frames={}",
-                    seg.label, g_info.frame_count, seg.render_frames
-                ));
+            if hash_role_input(
+                workspace_dir,
+                &seg.label,
+                format!("seg:{}:guide_video", seg.label),
+                gv,
+                is_reused,
+                &mut role_inputs,
+                &mut missing_reused_roles,
+            )? {
+                let g_info = probe_video_info(&ffmpeg, &g_abs)
+                    .map_err(|e| format!("ffprobe segment '{}' guide_video: {e}", seg.label))?;
+                if g_info.frame_count != seg.render_frames {
+                    return Err(format!(
+                        "segment '{}' guide_video has {} frames, expected render_frames={}",
+                        seg.label, g_info.frame_count, seg.render_frames
+                    ));
+                }
             }
         } else if let Some(ref gs) = seg.guide_slice {
-            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:guide_video", seg.label), &gs.out_path, &mut role_inputs)?;
+            if hash_role_input(
+                workspace_dir,
+                &seg.label,
+                format!("seg:{}:guide_video", seg.label),
+                &gs.out_path,
+                is_reused,
+                &mut role_inputs,
+                &mut missing_reused_roles,
+            )? {
+                let src_abs = resolve_workspace_path(workspace_dir, &gs.src_video);
+                let out_g_abs = resolve_workspace_path(workspace_dir, &gs.out_path);
+                if src_abs.is_file() {
+                    verify_guide_slice_matches(
+                        &ffmpeg,
+                        &src_abs,
+                        &out_g_abs,
+                        gs.start_frame,
+                        seg.render_frames,
+                    )?;
+                }
+            }
         }
         match &seg.voice {
             SegmentVoice::File { path } => {
-                hash_required_role(workspace_dir, &seg.label, format!("seg:{}:voice", seg.label), path, &mut role_inputs)?;
+                hash_role_input(
+                    workspace_dir,
+                    &seg.label,
+                    format!("seg:{}:voice", seg.label),
+                    path,
+                    is_reused,
+                    &mut role_inputs,
+                    &mut missing_reused_roles,
+                )?;
             }
-            SegmentVoice::GenerateSilenceWav { out_path, extra_frames } => {
-                hash_required_role(workspace_dir, &seg.label, format!("seg:{}:voice", seg.label), out_path, &mut role_inputs)?;
-                let wav_abs = resolve_workspace_path(workspace_dir, out_path);
-                verify_silent_wav_file(&wav_abs, seg.render_frames, *extra_frames, plan.fps)?;
+            SegmentVoice::GenerateSilenceWav {
+                out_path,
+                extra_frames,
+            } => {
+                if hash_role_input(
+                    workspace_dir,
+                    &seg.label,
+                    format!("seg:{}:voice", seg.label),
+                    out_path,
+                    is_reused,
+                    &mut role_inputs,
+                    &mut missing_reused_roles,
+                )? {
+                    let wav_abs = resolve_workspace_path(workspace_dir, out_path);
+                    verify_silent_wav_file(&wav_abs, seg.render_frames, *extra_frames, plan.fps)?;
+                }
             }
-            SegmentVoice::SliceSpeechWav { out_path, .. } => {
-                hash_required_role(workspace_dir, &seg.label, format!("seg:{}:voice", seg.label), out_path, &mut role_inputs)?;
+            SegmentVoice::SliceSpeechWav {
+                src_path,
+                out_path,
+                slice_start_frame,
+                last_loud_frame,
+                fade_out_ms,
+            } => {
+                if hash_role_input(
+                    workspace_dir,
+                    &seg.label,
+                    format!("seg:{}:voice", seg.label),
+                    out_path,
+                    is_reused,
+                    &mut role_inputs,
+                    &mut missing_reused_roles,
+                )? {
+                    let src_abs = resolve_workspace_path(workspace_dir, src_path);
+                    let wav_abs = resolve_workspace_path(workspace_dir, out_path);
+                    if src_abs.is_file() {
+                        verify_speech_wav_matches_slice(
+                            &src_abs,
+                            &wav_abs,
+                            *slice_start_frame,
+                            *last_loud_frame,
+                            plan.fps,
+                            *fade_out_ms,
+                        )?;
+                    }
+                }
             }
             SegmentVoice::None => {}
         }
+
+        let final_note = if missing_reused_roles.is_empty() {
+            verification_note
+        } else {
+            let suffix = format!(
+                "reused segment: original input(s) unverified/missing on disk ({})",
+                missing_reused_roles.join(", ")
+            );
+            Some(match verification_note {
+                Some(n) => format!("{n}; {suffix}"),
+                None => suffix,
+            })
+        };
 
         prov_entries.push(SegmentProvenanceEntry {
             label: seg.label.clone(),
@@ -251,7 +417,7 @@ pub fn stitch_segmented_film(
             },
             inputs: role_inputs,
             metadata_verified,
-            verification_note,
+            verification_note: final_note,
         });
     }
 

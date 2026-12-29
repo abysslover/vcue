@@ -1,14 +1,21 @@
 //! Metadata verification, silent-WAV content/duration verification, prompt rain-guide
 //! injection, and write-path safety checks for [`crate::segmented_film_assembly`].
 
-use crate::segmented_film_assembly::SegmentSpec;
+use crate::segmented_film_assembly::{
+    extract_segment_frame_png, slice_guide_video_segment, write_talk_speech_wav, SegmentFirstImage,
+    SegmentSpec, SegmentVoice, SegmentedFilmPlan,
+};
 use crate::still_image_correction::{absolutize_lexical_path, normalize_lexical_path};
+use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use vcue_audio::read_wav_file;
-use vcue_splice::inject_rain_guide_prompt;
+use vcue_model::{sha256_bytes, sha256_file};
+use vcue_splice::{inject_rain_guide_prompt, probe_video_info};
 
 /// Embedded ComfyUI graph metadata extracted from a rendered segment MP4 via `ffprobe`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +208,304 @@ pub fn verify_silent_wav_file(
             extra_frames,
             fps
         ));
+    }
+    Ok(())
+}
+
+fn unique_verify_temp_path(tag: &str, ext: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "vcue_seg_verify_{tag}_{}_{seq}.{ext}",
+        std::process::id()
+    ))
+}
+
+fn hash_decoded_media_raw(ffmpeg_bin: &Path, path: &Path, pix_fmt: &str) -> Result<String, String> {
+    let out = Command::new(ffmpeg_bin)
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &path.to_string_lossy(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            pix_fmt,
+            "-",
+        ])
+        .output()
+        .map_err(|e| format!("spawn ffmpeg decode {}: {e}", path.display()))?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(format!(
+            "ffmpeg decode {} failed: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(sha256_bytes(&out.stdout))
+}
+
+/// Verifies an existing sliced speech WAV matches the exact requested slice parameters.
+pub(crate) fn verify_speech_wav_matches_slice(
+    src_abs: &Path,
+    existing_out_abs: &Path,
+    slice_start_frame: u32,
+    last_loud_frame: u32,
+    fps: u32,
+    fade_out_ms: u32,
+) -> Result<(), String> {
+    let tmp = unique_verify_temp_path("speech", "wav");
+    let gen_res = write_talk_speech_wav(
+        src_abs,
+        &tmp,
+        slice_start_frame,
+        last_loud_frame,
+        fps,
+        fade_out_ms as f32,
+    );
+    if let Err(e) = gen_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let expected_sha = sha256_file(&tmp);
+    let _ = fs::remove_file(&tmp);
+    let expected_sha = expected_sha.map_err(|e| format!("hash expected speech WAV: {e}"))?;
+    let actual_sha = sha256_file(existing_out_abs)
+        .map_err(|e| format!("hash existing speech WAV '{}': {e}", existing_out_abs.display()))?;
+    if actual_sha != expected_sha {
+        return Err(format!(
+            "refused: existing speech WAV '{}' does not match requested slice [{}..{}] from '{}'; remove the stale file or use a distinct out_path",
+            existing_out_abs.display(),
+            slice_start_frame,
+            last_loud_frame,
+            src_abs.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies an existing sliced guide video matches `render_frames` and decoded pixels of the
+/// requested `[start_frame..start_frame+render_frames)` slice from `src_abs`.
+pub(crate) fn verify_guide_slice_matches(
+    ffmpeg_bin: &Path,
+    src_abs: &Path,
+    existing_out_abs: &Path,
+    start_frame: u32,
+    render_frames: u32,
+) -> Result<(), String> {
+    let info = probe_video_info(ffmpeg_bin, existing_out_abs).map_err(|e| {
+        format!(
+            "ffprobe existing guide_slice '{}': {e}",
+            existing_out_abs.display()
+        )
+    })?;
+    if info.frame_count != render_frames {
+        return Err(format!(
+            "refused: existing guide_slice '{}' has {} frames, expected render_frames={}; remove the stale file or use a distinct out_path",
+            existing_out_abs.display(),
+            info.frame_count,
+            render_frames
+        ));
+    }
+    let tmp = unique_verify_temp_path("guide", "mp4");
+    let slice_res = slice_guide_video_segment(src_abs, start_frame, render_frames, &tmp);
+    if let Err(e) = slice_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let expected_hash = hash_decoded_media_raw(ffmpeg_bin, &tmp, "yuv420p");
+    let _ = fs::remove_file(&tmp);
+    let expected_hash = expected_hash?;
+    let actual_hash = hash_decoded_media_raw(ffmpeg_bin, existing_out_abs, "yuv420p")?;
+    if actual_hash != expected_hash {
+        return Err(format!(
+            "refused: existing guide_slice '{}' differs from requested slice [{}..{}) of '{}'; remove the stale file or use a distinct out_path",
+            existing_out_abs.display(),
+            start_frame,
+            start_frame.saturating_add(render_frames),
+            src_abs.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `Ok(true)` if `existing_png_abs` has identical RGB24 pixels to `prev_part_abs[frame_idx]`.
+pub(crate) fn handoff_png_matches_frame(
+    ffmpeg_bin: &Path,
+    prev_part_abs: &Path,
+    frame_idx: u32,
+    existing_png_abs: &Path,
+) -> Result<bool, String> {
+    let tmp = unique_verify_temp_path("handoff", "png");
+    let ext_res = extract_segment_frame_png(prev_part_abs, frame_idx, &tmp);
+    if let Err(e) = ext_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let expected_hash = hash_decoded_media_raw(ffmpeg_bin, &tmp, "rgb24");
+    let _ = fs::remove_file(&tmp);
+    let expected_hash = expected_hash?;
+    let actual_hash = hash_decoded_media_raw(ffmpeg_bin, existing_png_abs, "rgb24")?;
+    Ok(actual_hash == expected_hash)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PlanWriteSpec {
+    PartVideo(String),
+    SilenceWav {
+        total_frames: u32,
+        fps: u32,
+    },
+    SpeechWav {
+        src_abs: PathBuf,
+        slice_start_frame: u32,
+        last_loud_frame: u32,
+        fade_out_ms: u32,
+        fps: u32,
+    },
+    GuideSlice {
+        src_abs: PathBuf,
+        start_frame: u32,
+        render_frames: u32,
+    },
+    ExtractedPng {
+        prev_part_abs: PathBuf,
+        handoff_idx: u32,
+    },
+}
+
+/// Validates EVERY write target in `plan` using normalized absolute paths and rejects any
+/// overlapping write paths with different content/kind (`part_video`, silence WAV, speech WAV,
+/// `guide_slice`, `extracted_png`), catching aliases such as `parts/a.mp4` vs `./parts/a.mp4`.
+pub(crate) fn validate_plan_write_paths_no_conflicts(
+    workspace_dir: &Path,
+    plan: &SegmentedFilmPlan,
+) -> Result<(), String> {
+    let mut claims: BTreeMap<PathBuf, (PlanWriteSpec, String)> = BTreeMap::new();
+    let mut register = |path: PathBuf, spec: PlanWriteSpec, owner: String| -> Result<(), String> {
+        let key = canonicalize_deepest_ancestor(&path);
+        if let Some((prev_spec, prev_owner)) = claims.get(&key) {
+            if prev_spec != &spec {
+                return Err(format!(
+                    "refused: write path collision at '{}' between {prev_owner} and {owner} (different content/kind); use distinct filenames",
+                    path.display()
+                ));
+            }
+        } else {
+            claims.insert(key, (spec, owner));
+        }
+        Ok(())
+    };
+
+    for (idx, seg) in plan.segments.iter().enumerate() {
+        let part_abs = validate_safe_plan_write_path(
+            workspace_dir,
+            &seg.part_video,
+            "mp4",
+            &format!("segment '{}' part_video", seg.label),
+            false,
+        )?;
+        register(
+            part_abs,
+            PlanWriteSpec::PartVideo(seg.label.clone()),
+            format!("segment '{}' part_video", seg.label),
+        )?;
+        match &seg.voice {
+            SegmentVoice::GenerateSilenceWav {
+                out_path,
+                extra_frames,
+            } => {
+                let abs = validate_safe_plan_write_path(
+                    workspace_dir,
+                    out_path,
+                    "wav",
+                    &format!("segment '{}' voice.out_path", seg.label),
+                    true,
+                )?;
+                register(
+                    abs,
+                    PlanWriteSpec::SilenceWav {
+                        total_frames: seg.render_frames.saturating_add(*extra_frames),
+                        fps: plan.fps,
+                    },
+                    format!("segment '{}' silence WAV", seg.label),
+                )?;
+            }
+            SegmentVoice::SliceSpeechWav {
+                src_path,
+                out_path,
+                slice_start_frame,
+                last_loud_frame,
+                fade_out_ms,
+            } => {
+                let abs = validate_safe_plan_write_path(
+                    workspace_dir,
+                    out_path,
+                    "wav",
+                    &format!("segment '{}' voice.out_path", seg.label),
+                    true,
+                )?;
+                let src_abs =
+                    canonicalize_deepest_ancestor(&resolve_workspace_path(workspace_dir, src_path));
+                register(
+                    abs,
+                    PlanWriteSpec::SpeechWav {
+                        src_abs,
+                        slice_start_frame: *slice_start_frame,
+                        last_loud_frame: *last_loud_frame,
+                        fade_out_ms: *fade_out_ms,
+                        fps: plan.fps,
+                    },
+                    format!("segment '{}' speech WAV", seg.label),
+                )?;
+            }
+            SegmentVoice::File { .. } | SegmentVoice::None => {}
+        }
+        if let Some(ref gs) = seg.guide_slice {
+            let abs = validate_safe_plan_write_path(
+                workspace_dir,
+                &gs.out_path,
+                "mp4",
+                &format!("segment '{}' guide_slice.out_path", seg.label),
+                true,
+            )?;
+            let src_abs =
+                canonicalize_deepest_ancestor(&resolve_workspace_path(workspace_dir, &gs.src_video));
+            register(
+                abs,
+                PlanWriteSpec::GuideSlice {
+                    src_abs,
+                    start_frame: gs.start_frame,
+                    render_frames: seg.render_frames,
+                },
+                format!("segment '{}' guide_slice", seg.label),
+            )?;
+        }
+        if let Some(SegmentFirstImage::FromPreviousSegmentLastUsedFrame { extracted_png }) =
+            &seg.first_image
+        {
+            let abs = validate_safe_plan_write_path(
+                workspace_dir,
+                extracted_png,
+                "png",
+                &format!("segment '{}' first_image.extracted_png", seg.label),
+                true,
+            )?;
+            let prev = &plan.segments[idx - 1];
+            let prev_abs = canonicalize_deepest_ancestor(&resolve_workspace_path(
+                workspace_dir,
+                &prev.part_video,
+            ));
+            register(
+                abs,
+                PlanWriteSpec::ExtractedPng {
+                    prev_part_abs: prev_abs,
+                    handoff_idx: prev.trim_end - 1,
+                },
+                format!("segment '{}' extracted_png", seg.label),
+            )?;
+        }
     }
     Ok(())
 }

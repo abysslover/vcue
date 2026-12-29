@@ -366,14 +366,26 @@ pub(crate) fn cmd_assemble_segments(
                 Ok(b) => b,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
+            let slice_start_frame = bounds
+                .iter()
+                .find(|s| s.label == "a")
+                .map(|s| s.start_frame)
+                .unwrap_or(0);
             CommandOutcome::ok(
                 "assemble-segments",
                 opts.dry_run,
-                json!({ "status": "ok", "speech": span, "segments": bounds }),
+                json!({
+                    "status": "ok",
+                    "speech": span,
+                    "slice_start_frame": slice_start_frame,
+                    "last_loud_frame": span.last_loud_frame,
+                    "segments": bounds,
+                }),
                 format!(
-                    "assemble-segments detect-speech: loud=[{}..{}] -> {} segment(s)",
+                    "assemble-segments detect-speech: loud=[{}..{}] slice_start={} -> {} segment(s)",
                     span.first_loud_frame,
                     span.last_loud_frame,
+                    slice_start_frame,
                     bounds.len()
                 ),
             )

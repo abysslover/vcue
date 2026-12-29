@@ -15,6 +15,7 @@ pub use crate::segmented_film_stitch::{
     register_stitched_segmented_take, stitch_segmented_film, RegisteredSegmentedTake,
     SegmentAssemblyProvenance, SegmentProvenanceEntry, StitchedFilmReport,
 };
+use crate::still_image_correction::normalize_lexical_path;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -106,6 +107,9 @@ pub struct TalkSegmentBounds {
     pub timeline_start: u32,
     pub timeline_end: u32,
     pub lead_overlap: u32,
+    /// Guide-video slice start frame (`timeline_start - lead_overlap`, matching `talk.py`).
+    #[serde(default)]
+    pub start_frame: u32,
     pub render_frames: u32,
     pub trim_start: u32,
     pub trim_end: u32,
@@ -204,6 +208,7 @@ pub fn plan_talk_segment_bounds_with_overrides(
             timeline_start: a,
             timeline_end: b,
             lead_overlap: lead,
+            start_frame: a.saturating_sub(lead),
             render_frames,
             trim_start: lead,
             trim_end: used + lead,
@@ -526,7 +531,10 @@ fn default_fps() -> u32 {
 }
 
 fn norm_plan_key(raw: &str) -> String {
-    raw.trim().replace('\\', "/")
+    let clean = raw.trim().replace('\\', "/");
+    normalize_lexical_path(Path::new(&clean))
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 impl SegmentedFilmPlan {

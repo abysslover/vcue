@@ -7,8 +7,11 @@ use crate::segmented_film_assembly::{
     SegmentFirstImage, SegmentVoice, SegmentedFilmPlan,
 };
 use crate::segmented_film_meta::{
-    effective_segment_prompt, validate_safe_plan_write_path, verify_silent_wav_file,
+    effective_segment_prompt, handoff_png_matches_frame, validate_plan_write_paths_no_conflicts,
+    validate_safe_plan_write_path, verify_guide_slice_matches, verify_silent_wav_file,
+    verify_speech_wav_matches_slice,
 };
+use crate::segmented_film_stitch::stitch_segmented_film;
 use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -51,6 +54,7 @@ pub fn plan_and_emit_segmented_film_jobs(
     generate_side_files: bool,
 ) -> Result<EmitSegmentedJobsReport, String> {
     plan.validate()?;
+    validate_plan_write_paths_no_conflicts(workspace_dir, plan)?;
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
 
     let mut jobs = Vec::new();
@@ -68,7 +72,8 @@ pub fn plan_and_emit_segmented_film_jobs(
         )?;
         let effective_prompt = effective_segment_prompt(seg)?;
 
-        if !part_abs.is_file() {
+        let mut part_ready = part_abs.is_file();
+        if !part_ready {
             if let Some(ref reuse_src) = seg.reuse_from_video {
                 let src_abs = resolve_workspace_path(workspace_dir, reuse_src);
                 if !src_abs.is_file() {
@@ -106,9 +111,111 @@ pub fn plan_and_emit_segmented_film_jobs(
                     })?;
                     prepared_side_files.push(rel_or_abs(workspace_dir, &part_abs));
                 }
-                continue;
+                part_ready = true;
             }
-        } else {
+        }
+
+        if part_ready {
+            // P1-2: even when a segment MP4 already exists or was reused, prepare any missing
+            // declared side files (and verify existing ones) so `stitch` succeeds cleanly.
+            match &seg.voice {
+                SegmentVoice::GenerateSilenceWav {
+                    out_path,
+                    extra_frames,
+                } => {
+                    let abs = validate_safe_plan_write_path(
+                        workspace_dir,
+                        out_path,
+                        "wav",
+                        &format!("segment '{}' voice.out_path", seg.label),
+                        true,
+                    )?;
+                    if abs.is_file() {
+                        verify_silent_wav_file(&abs, seg.render_frames, *extra_frames, plan.fps)?;
+                    } else if generate_side_files {
+                        write_silent_wav(&abs, seg.render_frames, *extra_frames, plan.fps)?;
+                        prepared_side_files.push(rel_or_abs(workspace_dir, &abs));
+                    }
+                }
+                SegmentVoice::SliceSpeechWav {
+                    src_path,
+                    out_path,
+                    slice_start_frame,
+                    last_loud_frame,
+                    fade_out_ms,
+                } => {
+                    let src_abs = resolve_workspace_path(workspace_dir, src_path);
+                    let out_abs = validate_safe_plan_write_path(
+                        workspace_dir,
+                        out_path,
+                        "wav",
+                        &format!("segment '{}' voice.out_path", seg.label),
+                        true,
+                    )?;
+                    if out_abs.is_file() && src_abs.is_file() {
+                        verify_speech_wav_matches_slice(
+                            &src_abs,
+                            &out_abs,
+                            *slice_start_frame,
+                            *last_loud_frame,
+                            plan.fps,
+                            *fade_out_ms,
+                        )?;
+                    } else if !out_abs.is_file() && generate_side_files && src_abs.is_file() {
+                        write_talk_speech_wav(
+                            &src_abs,
+                            &out_abs,
+                            *slice_start_frame,
+                            *last_loud_frame,
+                            plan.fps,
+                            *fade_out_ms as f32,
+                        )?;
+                        prepared_side_files.push(rel_or_abs(workspace_dir, &out_abs));
+                    }
+                }
+                SegmentVoice::File { .. } | SegmentVoice::None => {}
+            }
+            if let Some(ref gs) = seg.guide_slice {
+                let src_abs = resolve_workspace_path(workspace_dir, &gs.src_video);
+                let out_abs = validate_safe_plan_write_path(
+                    workspace_dir,
+                    &gs.out_path,
+                    "mp4",
+                    &format!("segment '{}' guide_slice.out_path", seg.label),
+                    true,
+                )?;
+                if out_abs.is_file() && src_abs.is_file() {
+                    verify_guide_slice_matches(
+                        &ffmpeg,
+                        &src_abs,
+                        &out_abs,
+                        gs.start_frame,
+                        seg.render_frames,
+                    )?;
+                } else if !out_abs.is_file() && generate_side_files && src_abs.is_file() {
+                    slice_guide_video_segment(&src_abs, gs.start_frame, seg.render_frames, &out_abs)?;
+                    prepared_side_files.push(rel_or_abs(workspace_dir, &out_abs));
+                }
+            }
+            if let Some(SegmentFirstImage::FromPreviousSegmentLastUsedFrame { extracted_png }) =
+                &seg.first_image
+            {
+                let ext_abs = validate_safe_plan_write_path(
+                    workspace_dir,
+                    extracted_png,
+                    "png",
+                    &format!("segment '{}' first_image.extracted_png", seg.label),
+                    true,
+                )?;
+                if !ext_abs.is_file() && generate_side_files {
+                    let prev = &plan.segments[idx - 1];
+                    let prev_abs = resolve_workspace_path(workspace_dir, &prev.part_video);
+                    if prev_abs.is_file() {
+                        extract_segment_frame_png(&prev_abs, prev.trim_end - 1, &ext_abs)?;
+                        prepared_side_files.push(rel_or_abs(workspace_dir, &ext_abs));
+                    }
+                }
+            }
             continue;
         }
 
@@ -169,7 +276,16 @@ pub fn plan_and_emit_segmented_film_jobs(
                     &format!("segment '{}' voice.out_path", seg.label),
                     true,
                 )?;
-                if generate_side_files && !out_abs.is_file() {
+                if out_abs.is_file() {
+                    verify_speech_wav_matches_slice(
+                        &src_abs,
+                        &out_abs,
+                        *slice_start_frame,
+                        *last_loud_frame,
+                        plan.fps,
+                        *fade_out_ms,
+                    )?;
+                } else if generate_side_files {
                     write_talk_speech_wav(
                         &src_abs,
                         &out_abs,
@@ -266,7 +382,15 @@ pub fn plan_and_emit_segmented_film_jobs(
                 &format!("segment '{}' guide_slice.out_path", seg.label),
                 true,
             )?;
-            if generate_side_files && !out_abs.is_file() {
+            if out_abs.is_file() {
+                verify_guide_slice_matches(
+                    &ffmpeg,
+                    &src_abs,
+                    &out_abs,
+                    gs.start_frame,
+                    seg.render_frames,
+                )?;
+            } else if generate_side_files {
                 slice_guide_video_segment(&src_abs, gs.start_frame, seg.render_frames, &out_abs)?;
                 prepared_side_files.push(rel_or_abs(workspace_dir, &out_abs));
             }
@@ -317,7 +441,17 @@ pub fn plan_and_emit_segmented_film_jobs(
                     ));
                 }
                 let handoff_idx = prev.trim_end - 1;
-                if generate_side_files {
+                if ext_abs.is_file() {
+                    // P2-2: never silently overwrite an existing image whose pixels differ!
+                    if !handoff_png_matches_frame(&ffmpeg, &prev_abs, handoff_idx, &ext_abs)? {
+                        return Err(format!(
+                            "refused: existing extracted_png '{}' does not match previous segment '{}' frame {}; refusing to overwrite existing image",
+                            ext_abs.display(),
+                            prev.label,
+                            handoff_idx
+                        ));
+                    }
+                } else if generate_side_files {
                     extract_segment_frame_png(&prev_abs, handoff_idx, &ext_abs)?;
                     prepared_side_files.push(rel_or_abs(workspace_dir, &ext_abs));
                 }
@@ -385,12 +519,22 @@ pub fn plan_and_emit_segmented_film_jobs(
         });
     }
 
-    let ready_to_stitch = all_parts_present && jobs.is_empty() && deferred_segments.is_empty();
+    // P1-2: `ready_to_stitch` MUST match `stitch`'s exact preflight checks!
+    let stitch_check = if all_parts_present && jobs.is_empty() && deferred_segments.is_empty() {
+        let probe_out = workspace_dir.join("_vcue_stitch_preflight_probe.mp4");
+        stitch_segmented_film(workspace_dir, plan, &probe_out, true).map(|_| ())
+    } else {
+        Err(String::new())
+    };
+    let ready_to_stitch = stitch_check.is_ok();
     let next_step = if ready_to_stitch {
         format!(
             "All segment videos exist; run: vcue assemble-segments --mode stitch --plan <plan.json> --out <out.mp4> --shot {}",
             plan.shot_id
         )
+    } else if all_parts_present && jobs.is_empty() && deferred_segments.is_empty() {
+        let reason = stitch_check.err().unwrap_or_default();
+        format!("Not ready to stitch: {reason}")
     } else if !deferred_segments.is_empty() {
         format!(
             "Run render-batch-queue on the emitted {} job(s), then re-run assemble-segments --mode emit-jobs to extract handoff frame(s) and emit deferred segment(s): {}",
