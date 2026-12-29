@@ -193,13 +193,18 @@ mod unix_tests {
         min_frames: u64,
         chunk_bytes: usize,
     ) {
-        let pipe_cap = current_kernel_pipe_capacity();
-        if pipe_cap >= chunk_bytes {
+        // On Linux `ChildProcessGuard` shrinks its audio stdin pipe to 8 KiB for tight A/V sync.
+        let effective_pipe_cap = if cfg!(target_os = "linux") {
+            current_kernel_pipe_capacity().min(8_192)
+        } else {
+            current_kernel_pipe_capacity()
+        };
+        if effective_pipe_cap >= chunk_bytes {
             assert!(
                 wait_until(Duration::from_secs(2), || {
                     player.samples_emitted() >= min_frames
                 }),
-                "feeder must have written >= {min_frames} frames into pw-cat pipe buffer before pw-cat exits (pipe_cap={pipe_cap}, emitted={})",
+                "feeder must have written >= {min_frames} frames into pw-cat pipe buffer before pw-cat exits (pipe_cap={effective_pipe_cap}, emitted={})",
                 player.samples_emitted()
             );
         } else {
@@ -391,7 +396,7 @@ mod unix_tests {
         write_exec(
             &fakebin.join("pacat"),
             &format!(
-                "#!/bin/sh\necho \"$$\" >> '{}'\nwhile true; do\n  chunk=$(dd bs=16384 count=1 2>/dev/null | tee -a '{}' | wc -c)\n  [ \"$chunk\" -eq 0 ] && break\n  sleep 0.08\ndone\n",
+                "#!/bin/sh\necho \"$$\" >> '{}'\nwhile true; do\n  chunk=$(dd bs=16384 count=1 iflag=fullblock 2>/dev/null | tee -a '{}' | wc -c)\n  [ \"$chunk\" -eq 0 ] && break\n  sleep 0.08\ndone\n",
                 pa_log.display(),
                 out_pcm.display(),
             ),

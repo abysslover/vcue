@@ -89,6 +89,7 @@ fn vcue_audio_null_env_forces_headless_and_labels_are_korean() {
     assert_eq!(pa_bin, "pacat");
     assert!(pa_args.contains(&"--rate=48000".to_string()));
     assert!(pa_args.contains(&"--format=s16le".to_string()));
+    assert!(pa_args.contains(&"--latency-msec=100".to_string()));
 
     let (ap_bin, ap_args) = AudioSinkBackend::Aplay
         .command_spec(48_000, 2)

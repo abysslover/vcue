@@ -76,6 +76,7 @@ impl AudioSinkBackend {
                     format!("--rate={sample_rate}"),
                     format!("--channels={channels}"),
                     "--format=s16le".to_string(),
+                    "--latency-msec=100".to_string(),
                 ],
             )),
             AudioSinkBackend::Aplay => Some((
@@ -647,6 +648,10 @@ mod tests {
             .expect("pacat spec");
         assert_eq!(pa_bin, "pacat");
         assert!(pa_args.iter().any(|a| a == "--raw"));
+        assert!(
+            pa_args.iter().any(|a| a == "--latency-msec=100"),
+            "pacat must bound server pre-buffer latency: {pa_args:?}"
+        );
     }
 
     #[test]

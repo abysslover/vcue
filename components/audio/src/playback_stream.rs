@@ -3,7 +3,7 @@
 
 use crate::playback::{AudioSinkBackend, PLAYBACK_CHANNELS, PLAYBACK_SAMPLE_RATE, STREAM_CHUNK_FRAMES};
 pub(crate) use crate::playback_sink::PlaybackSource;
-use crate::playback_sink::{ChildProcessGuard, ChunkDecoder};
+use crate::playback_sink::{ChildProcessGuard, ChunkDecoder, EofWaitOutcome};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -471,8 +471,8 @@ pub(crate) fn run_feeder_thread(
 
     let mut tried_pacat_fallback = custom_cmd.is_some() || backend != AudioSinkBackend::PwCat;
     let mut prior_pwcat_error: Option<String> = None;
-    let mut sink_proc: Option<ChildProcessGuard> = if let Some((prog, args)) = custom_cmd {
-        match ChildProcessGuard::spawn(&prog, &args) {
+    let mut sink_proc: Option<ChildProcessGuard> = if let Some((ref prog, ref args)) = custom_cmd {
+        match ChildProcessGuard::spawn(prog, args) {
             Ok(g) => Some(g),
             Err(err) => {
                 shared.set_error(Some(err));
@@ -565,46 +565,80 @@ pub(crate) fn run_feeder_thread(
                 if !shared.stop_flag.load(Ordering::SeqCst) && bytes_written_to_sink > 0 {
                     let pipe_cap = proc_guard.pipe_capacity_bytes();
                     let within_startup_pipe = bytes_written_to_sink <= pipe_cap;
-                    // Bounded, stop-interruptible EOF drain (~341ms max 64 KiB pipe + margin)
-                    // so fast/real sinks flush buffered tail PCM and short clips still catch
-                    // startup connection failures.
-                    let max_wait = Duration::from_millis(450);
-                    if let Some(detail) = proc_guard.wait_eof_startup_check(&shared, max_wait) {
-                        if within_startup_pipe && !tried_pacat_fallback {
-                            tried_pacat_fallback = true;
-                            match switch_to_pacat_fallback(
-                                proc_guard,
-                                detail,
-                                &mut prior_pwcat_error,
-                                &mut bytes_written_to_sink,
-                                &mut cursor,
-                                &mut fallback_start_sample,
-                                &mut fallback_start_frame,
-                                &mut local_generation,
-                                &mut anchor_instant,
-                                &mut emitted_since_anchor,
-                                total_out,
-                                fps,
-                                total_frames_video,
-                                &shared,
-                            ) {
-                                Ok(()) => continue,
-                                Err(combined) => {
-                                    shared.set_error(Some(combined));
+                    // Allow full kernel pipe buffer (~341ms for 64 KiB) + sink latency
+                    // (`pacat --latency-msec=100` / `pw-cat`) + drain margin, waking immediately
+                    // on process exit, stop, or seek.
+                    let buffered_bytes = bytes_written_to_sink.min(pipe_cap);
+                    let pipe_dur =
+                        samples_to_duration(buffered_bytes / 4, PLAYBACK_SAMPLE_RATE);
+                    let max_wait = pipe_dur + Duration::from_millis(550);
+                    match proc_guard.wait_eof_drain(&shared, max_wait) {
+                        EofWaitOutcome::Finished | EofWaitOutcome::Stopped => {}
+                        EofWaitOutcome::Seeked => {
+                            proc_guard.shutdown();
+                            if shared.stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let respawned = if let Some((ref prog, ref args)) = custom_cmd {
+                                ChildProcessGuard::spawn(prog, args)
+                            } else {
+                                let cur_backend = shared.active_backend();
+                                match cur_backend
+                                    .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
+                                {
+                                    Some((p, a)) => ChildProcessGuard::spawn(p, &a),
+                                    None => Err("no active audio sink backend".to_string()),
+                                }
+                            };
+                            match respawned {
+                                Ok(fresh) => {
+                                    *proc_guard = fresh;
+                                    bytes_written_to_sink = 0;
+                                    continue;
+                                }
+                                Err(err) => {
+                                    shared.set_error(Some(err));
                                     break;
                                 }
                             }
-                        } else {
-                            let full_err = if within_startup_pipe {
-                                match prior_pwcat_error.take() {
-                                    Some(pw_err) => format!("{pw_err}; fallback {detail}"),
-                                    None => detail,
+                        }
+                        EofWaitOutcome::Failed(detail) => {
+                            if within_startup_pipe && !tried_pacat_fallback {
+                                tried_pacat_fallback = true;
+                                match switch_to_pacat_fallback(
+                                    proc_guard,
+                                    detail,
+                                    &mut prior_pwcat_error,
+                                    &mut bytes_written_to_sink,
+                                    &mut cursor,
+                                    &mut fallback_start_sample,
+                                    &mut fallback_start_frame,
+                                    &mut local_generation,
+                                    &mut anchor_instant,
+                                    &mut emitted_since_anchor,
+                                    total_out,
+                                    fps,
+                                    total_frames_video,
+                                    &shared,
+                                ) {
+                                    Ok(()) => continue,
+                                    Err(combined) => {
+                                        shared.set_error(Some(combined));
+                                        break;
+                                    }
                                 }
                             } else {
-                                detail
-                            };
-                            shared.set_error(Some(full_err));
-                            break;
+                                let full_err = if within_startup_pipe {
+                                    match prior_pwcat_error.take() {
+                                        Some(pw_err) => format!("{pw_err}; fallback {detail}"),
+                                        None => detail,
+                                    }
+                                } else {
+                                    detail
+                                };
+                                shared.set_error(Some(full_err));
+                                break;
+                            }
                         }
                     }
                 }

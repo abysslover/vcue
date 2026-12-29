@@ -2,7 +2,7 @@
 //! for [`crate::playback::ChapterAudioPlayer`].
 
 use crate::playback::{PLAYBACK_SAMPLE_RATE, STREAM_CHUNK_FRAMES};
-use crate::playback_stream::{SharedControl, SleepOutcome};
+use crate::playback_stream::{SharedControl, SleepOutcome, NO_PENDING_SEEK};
 use crate::wav::{read_wav_frames_f32, WavHeader};
 use crate::{AudioError, AudioResult};
 use std::fs::File;
@@ -14,10 +14,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const DEFAULT_PIPE_CAPACITY_BYTES: u64 = 65_536;
-
 #[cfg(target_os = "linux")]
-fn stdin_pipe_capacity_bytes(stdin: Option<&ChildStdin>) -> u64 {
+const TARGET_AUDIO_PIPE_BYTES: i32 = 8_192;
+
+/// Shrink the Linux stdin pipe buffer from the 64 KiB default (~341 ms of 48 kHz stereo PCM)
+/// down to 8 KiB (~42.7 ms) so `AudioMasterClock` stays tightly synced to real speaker output
+/// (< 50 ms on both PipeWire and PulseAudio), seeks take effect promptly, and EOF drain is
+/// fast, then return the actual kernel pipe capacity (`F_GETPIPE_SZ`).
+#[cfg(target_os = "linux")]
+fn configure_stdin_pipe_capacity(stdin: Option<&ChildStdin>) -> u64 {
     use std::os::unix::io::AsRawFd;
+    const F_SETPIPE_SZ: i32 = 1031;
     const F_GETPIPE_SZ: i32 = 1032;
     extern "C" {
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
@@ -25,7 +32,12 @@ fn stdin_pipe_capacity_bytes(stdin: Option<&ChildStdin>) -> u64 {
     let Some(pipe) = stdin else {
         return DEFAULT_PIPE_CAPACITY_BYTES;
     };
-    let cap = unsafe { fcntl(pipe.as_raw_fd(), F_GETPIPE_SZ) };
+    let fd = pipe.as_raw_fd();
+    let cur = unsafe { fcntl(fd, F_GETPIPE_SZ) };
+    if cur > TARGET_AUDIO_PIPE_BYTES {
+        let _ = unsafe { fcntl(fd, F_SETPIPE_SZ, TARGET_AUDIO_PIPE_BYTES) };
+    }
+    let cap = unsafe { fcntl(fd, F_GETPIPE_SZ) };
     if cap > 0 {
         cap as u64
     } else {
@@ -34,7 +46,7 @@ fn stdin_pipe_capacity_bytes(stdin: Option<&ChildStdin>) -> u64 {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn stdin_pipe_capacity_bytes(_stdin: Option<&ChildStdin>) -> u64 {
+fn configure_stdin_pipe_capacity(_stdin: Option<&ChildStdin>) -> u64 {
     DEFAULT_PIPE_CAPACITY_BYTES
 }
 
@@ -64,6 +76,14 @@ impl PlaybackSource {
     }
 }
 
+/// Outcome of draining a sink child's stdin EOF at natural end-of-clip.
+pub(crate) enum EofWaitOutcome {
+    Finished,
+    Stopped,
+    Seeked,
+    Failed(String),
+}
+
 /// RAII guard guaranteeing spawned audio child processes are closed, killed, and reaped.
 pub(crate) struct ChildProcessGuard {
     program: String,
@@ -84,7 +104,7 @@ impl ChildProcessGuard {
             .map_err(|e| format!("failed to spawn audio backend '{program}': {e}"))?;
         let stdin = child.stdin.take();
         let stderr = child.stderr.take();
-        let pipe_capacity = stdin_pipe_capacity_bytes(stdin.as_ref());
+        let pipe_capacity = configure_stdin_pipe_capacity(stdin.as_ref());
         Ok(Self {
             program: program.to_string(),
             stdin,
@@ -168,44 +188,48 @@ impl ChildProcessGuard {
 
     /// Close stdin at natural EOF and interruptibly wait for exit so fast/real sinks drain
     /// buffered tail PCM cleanly and short clips still detect startup connection failures.
-    /// Returns `Some(detail)` if the process exits with a non-zero status.
-    pub(crate) fn wait_eof_startup_check(
+    /// Wakes immediately on stop or seek without busy-spinning.
+    pub(crate) fn wait_eof_drain(
         &mut self,
         shared: &SharedControl,
         max_wait: Duration,
-    ) -> Option<String> {
+    ) -> EofWaitOutcome {
         let _ = self.stdin.take();
         let deadline = Instant::now() + max_wait;
         loop {
             if shared.stop_flag.load(Ordering::SeqCst) {
-                return None;
+                return EofWaitOutcome::Stopped;
+            }
+            if shared.seek_target_sample.load(Ordering::SeqCst) != NO_PENDING_SEEK {
+                return EofWaitOutcome::Seeked;
             }
             if let Some(ref mut child) = self.child {
                 match child.try_wait() {
                     Ok(Some(st)) => {
                         if st.success() {
-                            return None;
+                            return EofWaitOutcome::Finished;
                         }
                         let exit_note = format!(" (exit {st})");
                         let stderr_line = self.read_first_stderr_line();
-                        return Some(self.format_error_detail(&exit_note, &stderr_line, None));
+                        return EofWaitOutcome::Failed(
+                            self.format_error_detail(&exit_note, &stderr_line, None),
+                        );
                     }
                     Ok(None) => {}
-                    Err(_) => return None,
+                    Err(_) => return EofWaitOutcome::Finished,
                 }
             } else {
-                return None;
+                return EofWaitOutcome::Finished;
             }
             let now = Instant::now();
             if now >= deadline {
-                return None;
+                return EofWaitOutcome::Finished;
             }
             let step_end = (now + Duration::from_millis(5)).min(deadline);
-            if matches!(
-                shared.sleep_until_or_interrupt(step_end),
-                SleepOutcome::Stopped
-            ) {
-                return None;
+            match shared.sleep_until_or_interrupt(step_end) {
+                SleepOutcome::Stopped => return EofWaitOutcome::Stopped,
+                SleepOutcome::Seeked => return EofWaitOutcome::Seeked,
+                SleepOutcome::Elapsed => {}
             }
         }
     }
