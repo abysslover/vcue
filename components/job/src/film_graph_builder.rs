@@ -71,6 +71,27 @@ impl FilmGraphSpec {
     }
 }
 
+pub const ENGINE_MINIMAX_H3_REF2VA: &str = "comfyui:minimax_h3_ref2va";
+pub const ENGINE_MINIMAX_H3_FL2VA: &str = "comfyui:minimax_h3_fl2va";
+
+/// Returns the canonical `Recipe.engine` string for a MiniMax H3 film workflow.
+pub fn film_recipe_engine(uses_ref2va: bool) -> &'static str {
+    if uses_ref2va {
+        ENGINE_MINIMAX_H3_REF2VA
+    } else {
+        ENGINE_MINIMAX_H3_FL2VA
+    }
+}
+
+/// Returns the canonical `Recipe.engine` string for a MiniMax H3 film workflow from its
+/// recorded `RoleBoundInput` entries (`guide_video` or any `ref:*` selects Ref2VA).
+pub fn film_recipe_engine_from_roles(role_inputs: &[vcue_model::RoleBoundInput]) -> &'static str {
+    let uses_ref2va = role_inputs
+        .iter()
+        .any(|r| r.role == "guide_video" || r.role.starts_with("ref:"));
+    film_recipe_engine(uses_ref2va)
+}
+
 /// MiniMax H3 requires frame counts on the `5 + 17k` latent grid (5, 22, 39, 56, 73, 90, ...).
 pub fn is_valid_h3_frame_count(frames: u32) -> bool {
     frames >= 5 && (frames - 5) % 17 == 0

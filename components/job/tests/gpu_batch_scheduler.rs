@@ -2,7 +2,7 @@
 
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use vcue_job::{
@@ -58,9 +58,21 @@ fn partitions_match_go_py_80s_budget_and_homogeneous_still_first_order() {
     assert!(portions[4].iter().all(|j| j.make == "film"));
 }
 
+static TMPDIR_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn gpu_machine_lock_resolves_under_tmpdir_g9_requires_tmpdir_and_serializes_holders() {
-    let prev_tmp = std::env::var_os("TMPDIR");
+    let _lock = TMPDIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct TmpRestore(Option<std::ffi::OsString>);
+    impl Drop for TmpRestore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("TMPDIR", v),
+                None => std::env::remove_var("TMPDIR"),
+            }
+        }
+    }
+    let _restore = TmpRestore(std::env::var_os("TMPDIR"));
     std::env::remove_var("TMPDIR");
     assert!(
         gpu_machine_lock_path("gpu1").is_err(),
@@ -103,8 +115,4 @@ fn gpu_machine_lock_resolves_under_tmpdir_g9_requires_tmpdir_and_serializes_hold
     assert!(acquired.load(Ordering::SeqCst));
     assert!(t_done.duration_since(t0) >= Duration::from_millis(70));
     let _ = std::fs::remove_dir_all(&test_tmp);
-    match prev_tmp {
-        Some(v) => std::env::set_var("TMPDIR", v),
-        None => std::env::remove_var("TMPDIR"),
-    }
 }

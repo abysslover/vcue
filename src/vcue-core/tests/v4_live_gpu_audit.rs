@@ -199,7 +199,7 @@ impl AuditServer {
                                 send(&mut c, 200, "application/json", json!({"prompt_id": id}).to_string().as_bytes());
                             } else if line.starts_with("GET /history/") {
                                 let id = &line.split_whitespace().nth(1).unwrap()["/history/".len()..];
-                                let r = json!({ id: { "status": { "status_str": "success", "completed": true }, "outputs": { "9": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } } } }).to_string();
+                                let r = json!({ id: { "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_012_000u64}]] }, "outputs": { "9": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } } } }).to_string();
                                 send(&mut c, 200, "application/json", r.as_bytes());
                             } else if line.starts_with("GET /view") {
                                 match cur_mode {

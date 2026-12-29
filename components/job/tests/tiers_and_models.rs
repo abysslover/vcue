@@ -8,6 +8,22 @@ use vcue_model::*;
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 static POLICY_LOCK: Mutex<()> = Mutex::new(());
 
+#[allow(dead_code)]
+struct PolicyGuard(std::sync::MutexGuard<'static, ()>, Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+impl PolicyGuard {
+    fn lock() -> Self {
+        let g = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (r, p) = (std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS), std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH));
+        Self(g, r, p)
+    }
+}
+impl Drop for PolicyGuard {
+    fn drop(&mut self) {
+        if let Some(v) = &self.1 { std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v); } else { std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS); }
+        if let Some(v) = &self.2 { std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v); } else { std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH); }
+    }
+}
+
 fn temp_dir(prefix: &str) -> PathBuf {
     let base = std::env::var("TMPDIR")
         .map(PathBuf::from)
@@ -382,6 +398,7 @@ fn phased_batch_production_planner_and_gpu_lock() {
 
 #[test]
 fn comfy_payload_builder_is_deterministic_and_gpu_ticket_enforces_safety_guards() {
+    let _policy_guard = PolicyGuard::lock();
     let mut catalog = ModelCatalog::default_pre_gpu();
     let dispatcher = sample_cluster();
     let profile = catalog
@@ -475,53 +492,23 @@ fn comfy_payload_builder_is_deterministic_and_gpu_ticket_enforces_safety_guards(
     assert!(matches!(err_gpu2, JobError::ServerRefused(_)));
 
     // 5) Without local reserved GPU policy, live ticket MUST fail-closed; with policy, ReadyForLiveSubmit
-    let _policy_guard = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev_res = std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS);
-    let prev_pol = std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH);
     let tmp_pol = temp_dir("ticket_policy");
     std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS);
-    std::env::set_var(
-        vcue_model::ENV_VCUE_GPU_POLICY_PATH,
-        tmp_pol.join("none.json"),
-    );
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, tmp_pol.join("none.json"));
     let err_fc = prepare_gpu_job_ticket(
-        &catalog,
-        &dispatcher,
-        ModelStage::TtsVoice,
-        QualityTier::Standard,
-        &req,
-        None,
-        None,
-        true,
-    )
-    .expect_err("unconfigured policy must fail-closed on live ticket");
+        &catalog, &dispatcher, ModelStage::TtsVoice, QualityTier::Standard, &req, None, None, true,
+    ).expect_err("unconfigured policy must fail-closed on live ticket");
     assert!(matches!(err_fc, JobError::ServerRefused(ref m) if m.contains("fail-closed")));
 
     let policy_file = tmp_pol.join("gpu_policy.json");
     fs::write(&policy_file, r#"{"reserved_gpus":["private-llm:gpu7"]}"#).unwrap();
     std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &policy_file);
     let ready_ticket = prepare_gpu_job_ticket(
-        &catalog,
-        &dispatcher,
-        ModelStage::TtsVoice,
-        QualityTier::Standard,
-        &req,
-        None,
-        None,
-        true,
-    )
-    .expect("ready audio ticket");
+        &catalog, &dispatcher, ModelStage::TtsVoice, QualityTier::Standard, &req, None, None, true,
+    ).expect("ready audio ticket");
     assert_eq!(ready_ticket.mode, GpuTicketMode::ReadyForLiveSubmit);
     assert!(ready_ticket.live_submission_allowed);
     assert_eq!(ready_ticket.target_endpoint.gpu_key, "reserved-llm:gpu0");
-    match prev_res {
-        Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
-        None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
-    }
-    match prev_pol {
-        Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
-        None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
-    }
     let _ = fs::remove_dir_all(&tmp_pol);
 }
 
@@ -566,6 +553,7 @@ fn local_file_drop_resolver_scans_exact_shot_stage_tier_prefix() {
 
 #[test]
 fn p1_7_job_manager_live_gpu_double_lock_and_forbidden_endpoint_guards() {
+    let _policy_guard = PolicyGuard::lock();
     use serde_json::json;
 
     let sample_req = || {
@@ -701,6 +689,7 @@ fn p1_7_job_manager_live_gpu_double_lock_and_forbidden_endpoint_guards() {
 
 #[test]
 fn p1_6_all_loopback_and_local_addresses_on_18191_unconditionally_refused() {
+    let _policy_guard = PolicyGuard::lock();
     use serde_json::json;
 
     let sample_req = || {

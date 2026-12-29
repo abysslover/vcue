@@ -162,10 +162,7 @@ impl ComfyClient {
         Ok(Some(HistoryEntry {
             status: parse_history_status(entry),
             outputs: parse_history_outputs(entry),
-            elapsed_seconds: entry
-                .get("meta")
-                .and_then(|m| m.get("seconds"))
-                .and_then(|s| s.as_f64()),
+            elapsed_seconds: parse_history_elapsed_seconds(entry),
         }))
     }
 
@@ -353,6 +350,41 @@ fn extract_queue_id(item: &Value) -> Option<String> {
     item.as_str()
         .map(|s| s.to_string())
         .or_else(|| item.get("prompt_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+}
+
+/// Computes server execution duration in seconds from ComfyUI `/history` `status.messages`
+/// (`execution_success.timestamp - execution_start.timestamp`, both in milliseconds).
+/// Returns `None` if either event or timestamp is missing or invalid.
+pub fn parse_history_elapsed_seconds(entry: &Value) -> Option<f64> {
+    let messages = entry.get("status")?.get("messages")?.as_array()?;
+    let mut start_ms: Option<f64> = None;
+    let mut success_ms: Option<f64> = None;
+    for msg in messages {
+        let Some(arr) = msg.as_array() else {
+            continue;
+        };
+        let Some(kind) = arr.first().and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(ts) = arr
+            .get(1)
+            .and_then(|v| v.get("timestamp"))
+            .and_then(|v| v.as_f64())
+        else {
+            continue;
+        };
+        if !ts.is_finite() {
+            continue;
+        }
+        if kind == "execution_start" && start_ms.is_none() {
+            start_ms = Some(ts);
+        } else if kind == "execution_success" {
+            success_ms = Some(ts);
+        }
+    }
+    let (start, end) = (start_ms?, success_ms?);
+    let secs = (end - start) / 1000.0;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
 }
 
 fn parse_history_status(entry: &Value) -> HistoryStatus {

@@ -292,7 +292,14 @@ fn handle_conn(mut s: TcpStream, state: Arc<Mutex<StrictServerState>>) {
             g.history_by_id.insert(
                 actual_id.clone(),
                 json!({
-                    "status": { "status_str": "success", "completed": true },
+                    "status": {
+                        "status_str": "success",
+                        "completed": true,
+                        "messages": [
+                            ["execution_start", { "prompt_id": actual_id, "timestamp": 1_735_400_000_000u64 }],
+                            ["execution_success", { "prompt_id": actual_id, "timestamp": 1_735_400_003_750u64 }]
+                        ]
+                    },
                     "outputs": { "8": { "images": [{ "filename": out_name, "subfolder": "", "type": "output" }] } }
                 }),
             );
@@ -552,6 +559,9 @@ fn strict_node_validation_upload_image_server_id_and_truncated_download() {
 
 #[test]
 fn targeted_cancel_deletes_pending_without_interrupting_other_running_job() {
+    let ws = temp_ws("targeted_cancel");
+    let missing_policy = ws.join("missing.json");
+    let _env = PolicyEnvGuard::set(Some("reserved-node:gpu7"), Some(&missing_policy));
     let srv = StrictFakeServer::start(valid_png_bytes(32, 32), "o.png", false);
     {
         let mut g = srv.state.lock().unwrap();

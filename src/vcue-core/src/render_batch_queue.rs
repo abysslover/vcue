@@ -146,6 +146,13 @@ pub(crate) enum BatchJobError {
     RegisterFailed(String),
 }
 
+pub(crate) fn format_seconds_json(secs: Option<f64>) -> Value {
+    match secs {
+        Some(s) if s.is_finite() && s >= 0.0 => json!((s * 1000.0).round() / 1000.0),
+        _ => Value::Null,
+    }
+}
+
 pub(crate) fn append_timing_row(workspace_dir: &Path, row: &Value) {
     let path = workspace_dir.join(BATCH_TIMES_LOG_REL);
     if let Some(parent) = path.parent() {
@@ -331,7 +338,7 @@ pub fn run_render_batch_queue(
                         &json!({
                             "out": job.out,
                             "on": cfg.machine_name,
-                            "seconds": gen_secs.round() as u64,
+                            "seconds": format_seconds_json(gen_secs),
                             "all": all_secs,
                             "left": q.len(),
                             "error": Value::Null,
@@ -351,7 +358,7 @@ pub fn run_render_batch_queue(
                         &json!({
                             "out": job.out,
                             "on": cfg.machine_name,
-                            "seconds": 0,
+                            "seconds": Value::Null,
                             "all": all_secs,
                             "left": q.len(),
                             "error": err_msg,
@@ -368,7 +375,7 @@ pub fn run_render_batch_queue(
                         &json!({
                             "out": job.out,
                             "on": cfg.machine_name,
-                            "seconds": 0,
+                            "seconds": Value::Null,
                             "all": all_secs,
                             "left": q.len(),
                             "error": err_msg,
@@ -386,7 +393,7 @@ pub fn run_render_batch_queue(
                         &json!({
                             "out": job.out,
                             "on": cfg.machine_name,
-                            "seconds": 0,
+                            "seconds": Value::Null,
                             "all": all_secs,
                             "left": q.len(),
                             "error": err_msg,
@@ -416,7 +423,7 @@ pub fn run_render_batch_queue(
                         &json!({
                             "out": job.out,
                             "on": cfg.machine_name,
-                            "seconds": 0,
+                            "seconds": Value::Null,
                             "all": all_secs,
                             "left": q.len(),
                             "error": err_msg,
@@ -478,7 +485,7 @@ pub(crate) fn run_one_batch_job(
     cfg: &RenderBatchQueueConfig,
     ckpt_path: &Path,
     cancel: &AtomicBool,
-) -> Result<f64, BatchJobError> {
+) -> Result<Option<f64>, BatchJobError> {
     let endpoint = validate_per_job_gpu_gates(workspace_dir, cfg).map_err(BatchJobError::Permanent)?;
     // Validate job locally BEFORE any upload so bad shot_id/args/out fail permanently with 0 HTTP calls
     validate_and_prepare_job(workspace_dir, job, None, None, false)
@@ -628,5 +635,5 @@ pub(crate) fn run_one_batch_job(
     }
 
     clear_checkpoint(ckpt_path);
-    Ok(out.elapsed_seconds.unwrap_or(0.0))
+    Ok(out.elapsed_seconds)
 }

@@ -292,8 +292,8 @@ fn serve_r8(mut c: TcpStream, st: Arc<Mutex<R8ServerState>>) {
         let id = line.split_whitespace().nth(1).unwrap()["/history/".len()..].to_string();
         let r = if g.ready && g.posts.iter().any(|p| p.0 == id) {
             json!({
-                id: {
-                    "status": { "status_str": "success", "completed": true },
+                id.as_str(): {
+                    "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id.as_str(), "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id.as_str(), "timestamp": 1_735_400_010_500u64}]] },
                     "outputs": { "8": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } }
                 }
             })

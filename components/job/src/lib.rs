@@ -33,9 +33,10 @@ pub use comfyui_guards::{
     MAX_LIVE_GPU_DOWNLOAD_BYTES, STANDARD_COMFYUI_NODES,
 };
 pub use film_graph_builder::{
-    build_film_graph, is_valid_h3_frame_count, normalize_graph_for_comparison,
-    validate_compiled_comfy_graph, validate_film_graph_spec, FilmGraphSpec,
-    DEFAULT_FILM_FILENAME_PREFIX, FL2VA_LORA_4STEP, FL2VA_LORA_8STEP, FL2VA_UNET, H3_AUDIO_VAE,
+    build_film_graph, film_recipe_engine, film_recipe_engine_from_roles, is_valid_h3_frame_count,
+    normalize_graph_for_comparison, validate_compiled_comfy_graph, validate_film_graph_spec,
+    FilmGraphSpec, DEFAULT_FILM_FILENAME_PREFIX, ENGINE_MINIMAX_H3_FL2VA,
+    ENGINE_MINIMAX_H3_REF2VA, FL2VA_LORA_4STEP, FL2VA_LORA_8STEP, FL2VA_UNET, H3_AUDIO_VAE,
     H3_CLIP_NAME, H3_VIDEO_VAE, MAX_FILM_REF_IMAGES, REF2VA_LORA_4STEP, REF2VA_LORA_8STEP,
     REF2VA_UNET,
 };

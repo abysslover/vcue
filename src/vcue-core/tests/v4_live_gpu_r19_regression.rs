@@ -308,8 +308,8 @@ fn handle_conn(conn: &mut TcpStream, st: &Arc<Mutex<DelayedStillServerState>>) {
             .unwrap_or(false);
         let resp = if done {
             json!({
-                id: {
-                    "status": { "status_str": "success", "completed": true },
+                &*id: {
+                    "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": &*id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": &*id, "timestamp": 1_735_400_006_500u64}]] },
                     "outputs": {
                         "27": {
                             "images": [{ "filename": "mg_still_00001.png", "subfolder": "", "type": "output" }]

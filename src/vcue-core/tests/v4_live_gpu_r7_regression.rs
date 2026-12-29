@@ -261,7 +261,7 @@ fn serve_one(mut c: TcpStream, st: Arc<Mutex<ServerState>>) {
         g.history.insert(
             rid.clone(),
             json!({
-                "status": { "status_str": "success", "completed": true },
+                "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": rid, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": rid, "timestamp": 1_735_400_010_500u64}]] },
                 "outputs": { "9": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } }
             }),
         );

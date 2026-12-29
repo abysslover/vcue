@@ -74,8 +74,13 @@ impl Drop for EnvGuard {
 }
 
 fn temp_ws(tag: &str) -> PathBuf {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
     static N: AtomicUsize = AtomicUsize::new(1);
-    let d = std::env::temp_dir().join(format!(
+    let base = {
+        let _g = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        BASE.get_or_init(std::env::temp_dir).clone()
+    };
+    let d = base.join(format!(
         "vcue_3b_{tag}_{}_{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
@@ -168,30 +173,22 @@ fn local_18191_policy_gate_opens_only_when_configured_and_all_other_guards_hold(
     let tmp = ws.join("tmp");
     let pol = ws.join("gpu_policy.json");
     let (ws_s, j_s) = (ws.display().to_string(), jpath.display().to_string());
+    let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
 
     // 1. Missing policy file -> refused
-    {
-        let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
-        assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
-        assert!(validate_approved_live_endpoint_strict("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
-        let dry = invoke_cli(&["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--first", "pose/src.png", "--steps", "4", "--node", "local_a6000", "--endpoint", "http://127.0.0.1:18191", "--dry-run"]);
-        assert!(!dry.ok, "missing policy must refuse :18191");
-    }
+    assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
+    assert!(validate_approved_live_endpoint_strict("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
+    let dry = invoke_cli(&["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--first", "pose/src.png", "--steps", "4", "--node", "local_a6000", "--endpoint", "http://127.0.0.1:18191", "--dry-run"]);
+    assert!(!dry.ok, "missing policy must refuse :18191");
 
     // 2. Policy with :18191 in approved_endpoint (NOT approved_local_endpoint) -> refused!
     fs::write(&pol, r#"{"reserved_gpus":["reserved-node:gpu7"],"approved_endpoint":"http://127.0.0.1:18191","max_batch_jobs":10}"#).unwrap();
-    {
-        let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
-        assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
-        assert!(validate_approved_live_endpoint_strict("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
-    }
+    assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
+    assert!(validate_approved_live_endpoint_strict("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
 
     // 3. Corrupt policy file -> refused!
     fs::write(&pol, "{broken").unwrap();
-    {
-        let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
-        assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
-    }
+    assert!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").is_err());
 
     // 4. Policy with exact approved_local_endpoint="http://127.0.0.1:18191" -> opens exact URL only!
     fs::write(
@@ -200,8 +197,6 @@ fn local_18191_policy_gate_opens_only_when_configured_and_all_other_guards_hold(
     )
     .unwrap();
     {
-        let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
-
         // Exact http://127.0.0.1:18191 succeeds in strict + dev validators & node-aware resolver (0 sockets!)
         assert_eq!(validate_approved_live_endpoint_strict("http://127.0.0.1:18191", "http://127.0.0.1:18191").unwrap().port, 18191);
         assert_eq!(validate_approved_live_endpoint("http://127.0.0.1:18191", "http://127.0.0.1:18191").unwrap().port, 18191);
@@ -378,7 +373,7 @@ fn handle_multi_conn(conn: &mut TcpStream, st: &Arc<Mutex<FakeMultiState>>) {
         let g = st.lock().unwrap();
         let now = Instant::now();
         let resp = match g.jobs.get(id) {
-            Some(t) if now >= *t => json!({ id: { "status": { "status_str": "success", "completed": true }, "outputs": { "27": { "images": [{ "filename": "mg_still.png", "subfolder": "", "type": "output" }] } } } }),
+            Some(t) if now >= *t => json!({ id: { "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_008_500u64}]] }, "outputs": { "27": { "images": [{ "filename": "mg_still.png", "subfolder": "", "type": "output" }] } } } }),
             _ => json!({}),
         };
         send(conn, "200 OK", "application/json", resp.to_string().as_bytes());

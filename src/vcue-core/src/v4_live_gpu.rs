@@ -711,8 +711,7 @@ pub fn submit_single_live_gpu_job(
     };
 
     let recipe_engine = match &req.mode {
-        LiveGpuRenderMode::FilmGraph(f) if f.guide_video.is_some() || !f.ref_images.is_empty() => "comfyui:minimax_h3_ref2va".to_string(),
-        LiveGpuRenderMode::FilmGraph(_) => "comfyui:minimax_h3_fl2va".to_string(),
+        LiveGpuRenderMode::FilmGraph(f) => vcue_job::film_recipe_engine(f.guide_video.is_some() || !f.ref_images.is_empty()).to_string(),
         _ => format!("comfyui:{}", catalog.profile(ModelStage::VideoShot, tier_used).map(|p| p.model_id.as_str()).unwrap_or(profile.model_id.as_str())),
     };
 

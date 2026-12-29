@@ -18,10 +18,20 @@ use vcue_model::{ComputeClusterConfig, ComputeNode, GpuRole, GpuSlot, SCHEMA_CLU
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 static POLICY_LOCK: Mutex<()> = Mutex::new(());
 
-fn with_test_gpu_policy() -> std::sync::MutexGuard<'static, ()> {
+#[allow(dead_code)]
+struct PolicyGuard(std::sync::MutexGuard<'static, ()>, Option<std::ffi::OsString>, Option<std::ffi::OsString>);
+impl Drop for PolicyGuard {
+    fn drop(&mut self) {
+        if let Some(s) = &self.1 { std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, s); } else { std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS); }
+        if let Some(s) = &self.2 { std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, s); } else { std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH); }
+    }
+}
+fn with_test_gpu_policy() -> PolicyGuard {
     let g = POLICY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (r, p) = (std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS), std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH));
     std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, "reserved-llm:gpu7");
-    g
+    std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH);
+    PolicyGuard(g, r, p)
 }
 
 fn e2e_scratch_dir(prefix: &str) -> PathBuf {
@@ -247,17 +257,8 @@ fn serve_http(mut stream: TcpStream, state: Arc<Mutex<MockComfyState>>) {
                 s.history.insert(
                     pid.clone(),
                     json!({
-                        "status": { "status_str": "success", "completed": true },
-                        "meta": { "seconds": 1.25 },
-                        "outputs": {
-                            "9": {
-                                "images": [{
-                                    "filename": fname,
-                                    "subfolder": "",
-                                    "type": "output"
-                                }]
-                            }
-                        }
+                        "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": pid, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": pid, "timestamp": 1_735_400_001_250u64}]] },
+                        "outputs": { "9": { "images": [{ "filename": fname, "subfolder": "", "type": "output" }] } }
                     }),
                 );
                 (

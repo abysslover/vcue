@@ -332,7 +332,14 @@ fn handle_batch_conn(conn: &mut TcpStream, st: &Arc<Mutex<BatchServerState>>) {
             Some("png") => {
                 let resp = json!({
                     id: {
-                        "status": { "status_str": "success", "completed": true },
+                        "status": {
+                            "status_str": "success",
+                            "completed": true,
+                            "messages": [
+                                ["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}],
+                                ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_009_250u64}]
+                            ]
+                        },
                         "outputs": { "27": { "images": [{ "filename": "out.png", "subfolder": "", "type": "output" }] } }
                     }
                 })
@@ -342,7 +349,14 @@ fn handle_batch_conn(conn: &mut TcpStream, st: &Arc<Mutex<BatchServerState>>) {
             Some("mp4") => {
                 let resp = json!({
                     id: {
-                        "status": { "status_str": "success", "completed": true },
+                        "status": {
+                            "status_str": "success",
+                            "completed": true,
+                            "messages": [
+                                ["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}],
+                                ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_024_500u64}]
+                            ]
+                        },
                         "outputs": { "19": { "videos": [{ "filename": "out.mp4", "subfolder": "", "type": "output" }] } }
                     }
                 })

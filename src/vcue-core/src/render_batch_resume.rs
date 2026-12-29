@@ -144,7 +144,7 @@ pub(crate) fn build_recipe_for_batch(
         engine: if make.eq_ignore_ascii_case("still") {
             "comfyui:qwen_image_edit_2511".to_string()
         } else {
-            "comfyui:minimax_h3".to_string()
+            vcue_job::film_recipe_engine_from_roles(&role_inputs).to_string()
         },
         workflow_sha,
         prompt,

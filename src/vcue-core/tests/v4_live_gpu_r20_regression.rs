@@ -286,8 +286,8 @@ fn handle_r20_conn(conn: &mut TcpStream, st: &Arc<Mutex<R20ServerState>>) {
         let now = Instant::now();
         let resp = match g.jobs.get(id) {
             Some(e) if now >= e.ready_at && e.failed_oom => json!({ id: { "status": { "status_str": "error", "completed": true, "messages": [["execution_error", {"exception_message": "CUDA OOM"}]] }, "outputs": {} } }),
-            Some(e) if now >= e.ready_at && e.is_film => json!({ id: { "status": { "status_str": "success", "completed": true }, "outputs": { "19": { "videos": [{ "filename": "mg_film.mp4", "subfolder": "", "type": "output" }] } } } }),
-            Some(e) if now >= e.ready_at => json!({ id: { "status": { "status_str": "success", "completed": true }, "outputs": { "27": { "images": [{ "filename": "mg_still.png", "subfolder": "", "type": "output" }] } } } }),
+            Some(e) if now >= e.ready_at && e.is_film => json!({ id: { "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_022_000u64}]] }, "outputs": { "19": { "videos": [{ "filename": "mg_film.mp4", "subfolder": "", "type": "output" }] } } } }),
+            Some(e) if now >= e.ready_at => json!({ id: { "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_008_000u64}]] }, "outputs": { "27": { "images": [{ "filename": "mg_still.png", "subfolder": "", "type": "output" }] } } } }),
             _ => json!({}),
         };
         send(conn, 200, "application/json", resp.to_string().as_bytes());

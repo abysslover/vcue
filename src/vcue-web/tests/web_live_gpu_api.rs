@@ -223,7 +223,7 @@ impl FakeComfy {
                             } else if line.starts_with("GET /history/") {
                                 let id = &line.split_whitespace().nth(1).unwrap()["/history/".len()..];
                                 let resp = if g.ready {
-                                    json!({ id: { "status": { "status_str": "success", "completed": true }, "outputs": { "9": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } } } })
+                                    json!({ id: { "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_011_500u64}]] }, "outputs": { "9": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } } } })
                                 } else {
                                     json!({})
                                 };

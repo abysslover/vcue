@@ -66,8 +66,13 @@ impl Drop for EnvGuard {
 }
 
 fn temp_ws(tag: &str) -> PathBuf {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
     static N: AtomicUsize = AtomicUsize::new(1);
-    let d = std::env::temp_dir().join(format!(
+    let base = {
+        let _g = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        BASE.get_or_init(std::env::temp_dir).clone()
+    };
+    let d = base.join(format!(
         "vcue_still_e2e_{tag}_{}_{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
@@ -256,7 +261,7 @@ fn handle_still_conn(conn: &mut TcpStream, st: &Arc<Mutex<StillServerState>>) {
             .trim_start_matches("/history/");
         let resp = json!({
             id: {
-                "status": { "status_str": "success", "completed": true },
+                "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_004_500u64}]] },
                 "outputs": {
                     "27": {
                         "images": [{ "filename": "mg_still_00001.png", "subfolder": "", "type": "output" }]

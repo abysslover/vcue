@@ -3,7 +3,9 @@
 
 use crate::comfyui_adapter::LiveQueueInfo;
 use crate::comfyui_guards::{ExpectedMediaKind, LiveGpuTimeouts, MAX_LIVE_GPU_DOWNLOAD_BYTES};
-use crate::http::{ComfyOutputFile, HistoryEntry, HistoryStatus, ParsedUrl};
+use crate::http::{
+    parse_history_elapsed_seconds, ComfyOutputFile, HistoryEntry, HistoryStatus, ParsedUrl,
+};
 use crate::{JobError, JobResult};
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Read, Write};
@@ -326,10 +328,7 @@ pub(crate) fn parse_single_history_entry(
     Ok(Some(HistoryEntry {
         status: parse_history_status(entry),
         outputs: parse_history_outputs(entry),
-        elapsed_seconds: entry
-            .get("meta")
-            .and_then(|m| m.get("seconds"))
-            .and_then(|s| s.as_f64()),
+        elapsed_seconds: parse_history_elapsed_seconds(entry),
     }))
 }
 

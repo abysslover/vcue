@@ -14,7 +14,7 @@ use crate::render_batch_prepare::{
     job_waits_for_queued_output, validate_per_job_gpu_gates, validate_policy_batch_limit,
 };
 use crate::render_batch_queue::{
-    acquire_batch_lock, append_timing_row, run_one_batch_job, BatchJobError,
+    acquire_batch_lock, append_timing_row, format_seconds_json, run_one_batch_job, BatchJobError,
     RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
 };
 use crate::render_batch_resume::{active_checkpoint_path, try_resume_active_checkpoint};
@@ -293,7 +293,7 @@ fn run_machine_worker(
                         &json!({
                             "out": job.out,
                             "on": cfg.machine_name,
-                            "seconds": gen_secs.round() as u64,
+                            "seconds": format_seconds_json(gen_secs),
                             "all": all_secs,
                             "left": q.len(),
                             "error": Value::Null,
@@ -305,7 +305,7 @@ fn run_machine_worker(
                         workspace_dir,
                         &json!({
                             "out": job.out, "on": cfg.machine_name,
-                            "seconds": 0, "all": all_secs, "left": q.len(), "error": err_msg,
+                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
                         }),
                     );
                     // Keep checkpoint for THIS uncertain job (never duplicate it on the other
@@ -322,7 +322,7 @@ fn run_machine_worker(
                         workspace_dir,
                         &json!({
                             "out": job.out, "on": cfg.machine_name,
-                            "seconds": 0, "all": all_secs, "left": q.len(), "error": err_msg,
+                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
                         }),
                     );
                     if let Ok(mut g) = shared.lock() {
@@ -338,7 +338,7 @@ fn run_machine_worker(
                         workspace_dir,
                         &json!({
                             "out": job.out, "on": cfg.machine_name,
-                            "seconds": 0, "all": all_secs, "left": q.len(), "error": err_msg,
+                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
                         }),
                     );
                     if let Ok(mut g) = shared.lock() {
@@ -357,7 +357,7 @@ fn run_machine_worker(
                         workspace_dir,
                         &json!({
                             "out": job.out, "on": cfg.machine_name,
-                            "seconds": 0, "all": all_secs, "left": q.len(), "error": err_msg,
+                            "seconds": Value::Null, "all": all_secs, "left": q.len(), "error": err_msg,
                         }),
                     );
                     if next_tries < MAX_BATCH_TRIES_PER_JOB {

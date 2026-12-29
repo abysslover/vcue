@@ -294,8 +294,8 @@ fn handle_conn(conn: &mut TcpStream, st: &Arc<Mutex<FilmServerState>>) {
         let g = st.lock().unwrap();
         if g.ready {
             let resp = json!({
-                id: {
-                    "status": { "status_str": "success", "completed": true },
+                &*id: {
+                    "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": &*id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": &*id, "timestamp": 1_735_400_019_250u64}]] },
                     "outputs": {
                         "19": {
                             "videos": [{ "filename": "mg_film_00001.mp4", "subfolder": "", "type": "output" }]

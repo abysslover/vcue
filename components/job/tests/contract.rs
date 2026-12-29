@@ -158,9 +158,12 @@ impl MockComfy {
             let fname = format!("{pid}.mp4");
             s.files.insert(fname.clone(), bytes.clone());
             s.history.insert(
-                pid,
+                pid.clone(),
                 json!({
-                    "status": {"status_str": "success", "completed": true},
+                    "status": {"status_str": "success", "completed": true, "messages": [
+                        ["execution_start", {"prompt_id": pid, "timestamp": 1_735_400_000_000u64}],
+                        ["execution_success", {"prompt_id": pid, "timestamp": 1_735_400_001_500u64}]
+                    ]},
                     "outputs": {"1": {"videos": [{"filename": fname, "subfolder": "", "type": "output"}]}}
                 }),
             );
@@ -244,7 +247,10 @@ fn serve_one(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
                     s.history.insert(
                         pid.clone(),
                         json!({
-                            "status": {"status_str": "success", "completed": true},
+                            "status": {"status_str": "success", "completed": true, "messages": [
+                                ["execution_start", {"prompt_id": pid, "timestamp": 1_735_400_000_000u64}],
+                                ["execution_success", {"prompt_id": pid, "timestamp": 1_735_400_002_250u64}]
+                            ]},
                             "outputs": {"1": {"videos": [{"filename": fname, "subfolder": "", "type": "output"}]}}
                         }),
                     );
@@ -291,6 +297,7 @@ fn serve_one(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
 
 #[test]
 fn cluster_dispatcher_routes_audio_video_and_strictly_refuses_gpu7() {
+    let _policy = PolicyEnvGuard::set(Some("reserved-llm:gpu7"), None);
     let mut worker_gpus = vec![GpuSlot {
         index: 0,
         name: "RTX 3090".to_string(),
@@ -555,6 +562,7 @@ fn task_bridge_double_claim_expiry_and_approval_bypass() {
 
 #[test]
 fn discover_available_gpus_filters_disallowed_and_ahn_gpu7() {
+    let _policy = PolicyEnvGuard::set(Some("reserved-llm:gpu7"), None);
     let cfg = ComputeClusterConfig {
         schema: SCHEMA_CLUSTER.to_string(),
         default_node: "local_a6000".to_string(),

@@ -298,8 +298,8 @@ fn handle_r18_conn(conn: &mut TcpStream, st: &Arc<Mutex<R18ServerState>>) {
                 json!({ "19": { "videos": [{ "filename": "o.mp4", "subfolder": "", "type": "output" }] } })
             };
             let resp = json!({
-                id: {
-                    "status": { "status_str": "success", "completed": true },
+                &*id: {
+                    "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": &*id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": &*id, "timestamp": 1_735_400_015_250u64}]] },
                     "outputs": outputs
                 }
             })

@@ -248,7 +248,7 @@ fn handle_r24_conn(conn: &mut TcpStream, st: &Arc<Mutex<R24State>>) {
         let now = Instant::now();
         let resp = match g.jobs.get(id) {
             Some((t, true)) if now >= *t => json!({ id: { "status": { "status_str": "error", "completed": true, "messages": [["execution_error", {"exception_message": "OOM"}]] }, "outputs": {} } }),
-            Some((t, false)) if now >= *t => json!({ id: { "status": { "status_str": "success", "completed": true }, "outputs": { "27": { "images": [{ "filename": "mg_still.png", "subfolder": "", "type": "output" }] } } } }),
+            Some((t, false)) if now >= *t => json!({ id: { "status": { "status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id, "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id, "timestamp": 1_735_400_007_500u64}]] }, "outputs": { "27": { "images": [{ "filename": "mg_still.png", "subfolder": "", "type": "output" }] } } } }),
             _ => json!({}),
         };
         send(conn, "application/json", resp.to_string().as_bytes());

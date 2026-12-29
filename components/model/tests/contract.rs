@@ -169,9 +169,48 @@ fn assets_timeline_and_one_take_repair_round_trip() {
 
 static GPU_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+struct GpuEnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    reserved: Option<std::ffi::OsString>,
+    policy_path: Option<std::ffi::OsString>,
+}
+
+impl GpuEnvGuard {
+    fn lock_clean() -> Self {
+        let lock = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let reserved = std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS);
+        let policy_path = std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH);
+        std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS);
+        std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH);
+        Self {
+            _lock: lock,
+            reserved,
+            policy_path,
+        }
+    }
+}
+
+impl Drop for GpuEnvGuard {
+    fn drop(&mut self) {
+        match &self.reserved {
+            Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
+            None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
+        }
+        match &self.policy_path {
+            Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
+            None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
+        }
+    }
+}
+
 #[test]
 fn compute_cluster_refuses_reserved_llm_gpu7_and_unknown_fields() {
-    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = GpuEnvGuard::lock_clean();
+    let dir = temp_dir("cluster_refuse");
+    std::env::set_var(
+        vcue_model::ENV_VCUE_GPU_POLICY_PATH,
+        dir.join("missing_policy.json"),
+    );
     let bad_gpu7 = r#"{
       "schema": "vcue.cluster/v1",
       "default_node": "local_a6000",
@@ -224,32 +263,12 @@ fn compute_cluster_refuses_reserved_llm_gpu7_and_unknown_fields() {
 
     let bad_unknown = r#"{"schema":"vcue.cluster/v1","default_node":"x","nodes":[],"extra":1}"#;
     assert!(serde_json::from_str::<ComputeClusterConfig>(bad_unknown).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
-    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    struct EnvRestore {
-        reserved: Option<std::ffi::OsString>,
-        policy_path: Option<std::ffi::OsString>,
-    }
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match &self.reserved {
-                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, v),
-                None => std::env::remove_var(vcue_model::ENV_VCUE_RESERVED_GPUS),
-            }
-            match &self.policy_path {
-                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
-                None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
-            }
-        }
-    }
-
-    let _restore = EnvRestore {
-        reserved: std::env::var_os(vcue_model::ENV_VCUE_RESERVED_GPUS),
-        policy_path: std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
-    };
+    let _env = GpuEnvGuard::lock_clean();
     let dir = temp_dir("gpu_policy");
     let missing_policy = dir.join("missing_policy.json");
 
@@ -365,17 +384,7 @@ fn vcue_reserved_gpus_env_blocks_configured_targets_case_insensitively() {
 
 #[test]
 fn approved_endpoint_policy_validates_loopback_and_permanently_blocks_18191() {
-    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    struct EnvRestore(Option<std::ffi::OsString>);
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
-                None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
-            }
-        }
-    }
-    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH));
+    let _env = GpuEnvGuard::lock_clean();
 
     // 1. All :18191 loopback/unspecified aliases are permanently blocked
     for forbidden in [
@@ -519,6 +528,13 @@ fn approved_endpoint_policy_validates_loopback_and_permanently_blocks_18191() {
 
 #[test]
 fn cluster_validate_gpu_allowed_enforces_node_and_slot_allow_flags() {
+    let _env = GpuEnvGuard::lock_clean();
+    let dir = temp_dir("cluster_validate");
+    std::env::set_var(vcue_model::ENV_VCUE_RESERVED_GPUS, "reserved-llm:gpu7");
+    std::env::set_var(
+        vcue_model::ENV_VCUE_GPU_POLICY_PATH,
+        dir.join("missing_policy.json"),
+    );
     let cfg: ComputeClusterConfig = serde_json::from_str(
         r#"{
           "schema": "vcue.cluster/v1",
@@ -556,21 +572,12 @@ fn cluster_validate_gpu_allowed_enforces_node_and_slot_allow_flags() {
     assert!(cfg.validate_gpu_allowed("gpu2", 9).is_err());
     assert!(cfg.validate_gpu_allowed("reserved-llm", 7).is_err());
     assert!(cfg.validate_gpu_allowed("gpu2", 0).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn policy_max_batch_jobs_fails_closed_when_missing_or_zero() {
-    let _guard = GPU_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    struct EnvRestore(Option<std::ffi::OsString>);
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(v) => std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, v),
-                None => std::env::remove_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH),
-            }
-        }
-    }
-    let _restore = EnvRestore(std::env::var_os(vcue_model::ENV_VCUE_GPU_POLICY_PATH));
+    let _env = GpuEnvGuard::lock_clean();
     let dir = temp_dir("max_batch_policy");
 
     // Missing file -> fail-closed

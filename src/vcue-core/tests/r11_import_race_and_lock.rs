@@ -219,8 +219,8 @@ fn spawn_fake_comfy(frames: u32, ready: bool) -> FakeSrv {
                         .to_string();
                     let body = if g.ready && g.posts.iter().any(|p| p == &id) {
                         json!({
-                            id: {
-                                "status": {"status_str": "success", "completed": true},
+                            id.as_str(): {
+                                "status": {"status_str": "success", "completed": true, "messages": [["execution_start", {"prompt_id": id.as_str(), "timestamp": 1_735_400_000_000u64}], ["execution_success", {"prompt_id": id.as_str(), "timestamp": 1_735_400_011_000u64}]]},
                                 "outputs": {"8": {"videos": [{"filename": "out.mp4", "subfolder": "", "type": "output"}]}}
                             }
                         })
