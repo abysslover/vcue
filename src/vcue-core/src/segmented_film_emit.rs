@@ -54,7 +54,7 @@ pub fn plan_and_emit_segmented_film_jobs(
     generate_side_files: bool,
 ) -> Result<EmitSegmentedJobsReport, String> {
     plan.validate()?;
-    validate_plan_write_paths_no_conflicts(workspace_dir, plan)?;
+    validate_plan_write_paths_no_conflicts(workspace_dir, plan, false)?;
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
 
     let mut jobs = Vec::new();

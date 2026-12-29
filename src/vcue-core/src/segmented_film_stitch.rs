@@ -3,9 +3,9 @@
 
 use crate::segmented_film_assembly::{SegmentFirstImage, SegmentVoice, SegmentedFilmPlan};
 use crate::segmented_film_meta::{
-    effective_segment_prompt, handoff_png_matches_frame, probe_comfy_mp4_metadata,
-    validate_plan_write_paths_no_conflicts, verify_guide_slice_matches, verify_silent_wav_file,
-    verify_speech_wav_matches_slice,
+    effective_segment_prompt, extract_mg_sha20_prefix, handoff_png_matches_frame,
+    probe_comfy_mp4_metadata, validate_plan_write_paths_no_conflicts, verify_guide_slice_matches,
+    verify_silent_wav_file, verify_speech_wav_matches_slice,
 };
 use crate::still_image_correction::validate_safe_user_output_path;
 use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
@@ -124,7 +124,7 @@ pub fn stitch_segmented_film(
     dry_run: bool,
 ) -> Result<StitchedFilmReport, String> {
     plan.validate()?;
-    validate_plan_write_paths_no_conflicts(workspace_dir, plan)?;
+    validate_plan_write_paths_no_conflicts(workspace_dir, plan, true)?;
     let out_abs = validate_safe_user_output_path(workspace_dir, out_mp4, "mp4", "--out", &[])?;
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
 
@@ -154,8 +154,8 @@ pub fn stitch_segmented_film(
 
         let effective_prompt = effective_segment_prompt(seg)?;
         let probed_meta = probe_comfy_mp4_metadata(&ffmpeg, &part_abs)?;
-        let (recorded_seed, recorded_prompt, metadata_verified, verification_note) =
-            match probed_meta {
+        let (recorded_seed, recorded_prompt, mut metadata_verified, verification_note) =
+            match probed_meta.as_ref() {
                 Some(meta) => {
                     if let Some(mlen) = meta.length {
                         if mlen != seg.render_frames {
@@ -167,7 +167,7 @@ pub fn stitch_segmented_film(
                     }
                     if seg.reuse_from_video.is_some() {
                         let actual_seed = meta.seed.unwrap_or(seg.seed);
-                        let actual_prompt = meta.prompt.unwrap_or(effective_prompt.clone());
+                        let actual_prompt = meta.prompt.clone().unwrap_or(effective_prompt.clone());
                         (
                             actual_seed,
                             actual_prompt,
@@ -390,13 +390,67 @@ pub fn stitch_segmented_film(
             SegmentVoice::None => {}
         }
 
-        let final_note = if missing_reused_roles.is_empty() {
-            verification_note
-        } else {
-            let suffix = format!(
+        // R41 P1 & P2-2: verify embedded `mg_<sha256_20>.*` media filenames in the MP4 graph
+        // against every current declared input's SHA-256 so stale segment MP4s rendered with older
+        // voice/handoff/guide/image inputs are refused with exact re-render instructions, and
+        // non-`mg_` or reused mismatched side files never falsely claim `metadata_verified = true`.
+        let mut extra_notes: Vec<String> = Vec::new();
+        if !missing_reused_roles.is_empty() {
+            metadata_verified = false;
+            extra_notes.push(format!(
                 "reused segment: original input(s) unverified/missing on disk ({})",
                 missing_reused_roles.join(", ")
-            );
+            ));
+        }
+        if let Some(ref meta) = probed_meta {
+            let role_prefix = format!("seg:{}:", seg.label);
+            for ri in &role_inputs {
+                let short_role = ri.role.strip_prefix(&role_prefix).unwrap_or(&ri.role);
+                let cur20 = &ri.sha256[..20.min(ri.sha256.len())];
+                match meta.role_media_names.get(short_role) {
+                    Some(emb_name) => match extract_mg_sha20_prefix(emb_name) {
+                        Some(emb20) => {
+                            if !emb20.eq_ignore_ascii_case(cur20) {
+                                if is_reused {
+                                    metadata_verified = false;
+                                    extra_notes.push(format!(
+                                        "reused segment: current '{short_role}' ({cur20}) differs from embedded graph input '{emb_name}'"
+                                    ));
+                                } else {
+                                    let stale_chain =
+                                        collect_stale_handoff_chain(plan, idx).join(", ");
+                                    return Err(format!(
+                                        "stale segment video: segment '{}' part_video '{}' was rendered with a different '{}' input (embedded '{emb_name}' != current sha256 prefix '{cur20}' for '{}'); remove '{}' and re-render segment(s): {stale_chain}",
+                                        seg.label,
+                                        seg.part_video,
+                                        short_role,
+                                        ri.path,
+                                        seg.part_video
+                                    ));
+                                }
+                            }
+                        }
+                        None => {
+                            metadata_verified = false;
+                            extra_notes.push(format!(
+                                "unverified input '{short_role}': embedded filename '{emb_name}' is not mg_<sha256_20>"
+                            ));
+                        }
+                    },
+                    None => {
+                        metadata_verified = false;
+                        extra_notes.push(format!(
+                            "unverified input '{short_role}': not found in embedded ComfyUI graph"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let final_note = if extra_notes.is_empty() {
+            verification_note
+        } else {
+            let suffix = extra_notes.join("; ");
             Some(match verification_note {
                 Some(n) => format!("{n}; {suffix}"),
                 None => suffix,

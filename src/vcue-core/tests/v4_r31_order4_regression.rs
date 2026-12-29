@@ -246,10 +246,20 @@ fn write_resp(stream: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) {
     let _ = stream.flush();
 }
 
+fn extract_multipart_filename(body: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    let idx = text.find("filename=\"")?;
+    let rest = &text[idx + "filename=\"".len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
 fn handle_seg_http(mut stream: TcpStream, st: &Arc<Mutex<FakeComfySegState>>) {
     let Some((method, target, body)) = read_req(&mut stream) else { return; };
     if method == "POST" && (target == "/upload/image" || target == "/upload/audio") {
-        write_resp(&mut stream, 200, "application/json", br#"{"name":"up.bin","subfolder":"","type":"input"}"#);
+        let name = extract_multipart_filename(&body).unwrap_or_else(|| "up.bin".to_string());
+        let resp = json!({"name": name, "subfolder": "", "type": "input"}).to_string();
+        write_resp(&mut stream, 200, "application/json", resp.as_bytes());
         return;
     }
     if method == "POST" && target == "/prompt" {
@@ -409,8 +419,26 @@ fn p1_2_and_p2_1_provenance_verifies_graph_reuse_missing_inputs_and_frame_count(
     let ws_s = ws.display().to_string();
     let img_s = img.display().to_string();
 
-    let g44 = json!({"7": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"prompt": "Actual prompt 44.", "length": 56}}, "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": 44}}}).to_string();
-    let g42 = json!({"7": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"prompt": "Original seed 42 prompt.", "length": 56}}, "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": 42}}}).to_string();
+    let img_sha = vcue_model::sha256_file(&img).unwrap();
+    let img_mg = format!("mg_{}.png", &img_sha[..20]);
+    let g44 = json!({
+        "50": {"class_type": "LoadImage", "inputs": {"image": img_mg}},
+        "51": {"class_type": "LoadImage", "inputs": {"image": img_mg}},
+        "7": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"prompt": "Actual prompt 44.", "length": 56}},
+        "80": {"class_type": "MiniMaxH3AddGuide", "inputs": {"image": ["50", 0], "frame_idx": 0}},
+        "81": {"class_type": "MiniMaxH3AddGuide", "inputs": {"image": ["51", 0], "frame_idx": 55}},
+        "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": 44}}
+    })
+    .to_string();
+    let g42 = json!({
+        "50": {"class_type": "LoadImage", "inputs": {"image": img_mg}},
+        "51": {"class_type": "LoadImage", "inputs": {"image": img_mg}},
+        "7": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"prompt": "Original seed 42 prompt.", "length": 56}},
+        "80": {"class_type": "MiniMaxH3AddGuide", "inputs": {"image": ["50", 0], "frame_idx": 0}},
+        "81": {"class_type": "MiniMaxH3AddGuide", "inputs": {"image": ["51", 0], "frame_idx": 55}},
+        "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": 42}}
+    })
+    .to_string();
     let pa = ws.join("parts/pa.mp4");
     let pb = ws.join("parts/pb.mp4");
     let p_old42 = ws.join("parts/old42.mp4");

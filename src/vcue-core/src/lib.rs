@@ -14,6 +14,7 @@ mod render_batch_resume;
 pub mod segmented_film_assembly;
 mod segmented_film_emit;
 mod segmented_film_meta;
+mod segmented_film_probe;
 mod segmented_film_stitch;
 pub mod still_image_correction;
 mod still_image_correction_jobs;

@@ -5,9 +5,11 @@ use crate::segmented_film_assembly::{
     extract_segment_frame_png, slice_guide_video_segment, write_talk_speech_wav, SegmentFirstImage,
     SegmentSpec, SegmentVoice, SegmentedFilmPlan,
 };
+pub use crate::segmented_film_probe::{
+    extract_mg_sha20_prefix, probe_comfy_mp4_metadata, ProbedComfySegmentMeta,
+};
 use crate::still_image_correction::{absolutize_lexical_path, normalize_lexical_path};
 use crate::v4_pipeline_backends::resolve_workspace_path;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -16,14 +18,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use vcue_audio::read_wav_file;
 use vcue_model::{sha256_bytes, sha256_file};
 use vcue_splice::{inject_rain_guide_prompt, probe_video_info};
-
-/// Embedded ComfyUI graph metadata extracted from a rendered segment MP4 via `ffprobe`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbedComfySegmentMeta {
-    pub seed: Option<u64>,
-    pub prompt: Option<String>,
-    pub length: Option<u32>,
-}
 
 /// Computes the effective prompt for a segment (applying [`inject_rain_guide_prompt`] when
 /// `seg.rain_guide_prompt == true`).
@@ -200,7 +194,7 @@ pub fn verify_silent_wav_file(
     let tol_secs = 0.5 / (fps as f64);
     if (actual_secs - expected_secs).abs() > tol_secs {
         return Err(format!(
-            "refused: existing silent WAV '{}' has duration {:.3}s, expected {:.3}s ({}+{} frames @ {}fps); use a distinct per-length path or remove the stale file",
+            "refused: existing silent WAV '{}' has duration {:.3}s, expected {:.3}s ({}+{} frames @ {}fps); remove the stale WAV (and re-render this segment's part_video if already rendered) or use a distinct per-length path",
             path.display(),
             actual_secs,
             expected_secs,
@@ -275,7 +269,7 @@ pub(crate) fn verify_speech_wav_matches_slice(
         .map_err(|e| format!("hash existing speech WAV '{}': {e}", existing_out_abs.display()))?;
     if actual_sha != expected_sha {
         return Err(format!(
-            "refused: existing speech WAV '{}' does not match requested slice [{}..{}] from '{}'; remove the stale file or use a distinct out_path",
+            "refused: existing speech WAV '{}' does not match requested slice [{}..{}] from '{}'; remove the stale file and re-render this segment's part_video (or use a distinct out_path and re-render part_video)",
             existing_out_abs.display(),
             slice_start_frame,
             last_loud_frame,
@@ -302,7 +296,7 @@ pub(crate) fn verify_guide_slice_matches(
     })?;
     if info.frame_count != render_frames {
         return Err(format!(
-            "refused: existing guide_slice '{}' has {} frames, expected render_frames={}; remove the stale file or use a distinct out_path",
+            "refused: existing guide_slice '{}' has {} frames, expected render_frames={}; remove the stale file and re-render this segment's part_video (or use a distinct out_path and re-render part_video)",
             existing_out_abs.display(),
             info.frame_count,
             render_frames
@@ -320,7 +314,7 @@ pub(crate) fn verify_guide_slice_matches(
     let actual_hash = hash_decoded_media_raw(ffmpeg_bin, existing_out_abs, "yuv420p")?;
     if actual_hash != expected_hash {
         return Err(format!(
-            "refused: existing guide_slice '{}' differs from requested slice [{}..{}) of '{}'; remove the stale file or use a distinct out_path",
+            "refused: existing guide_slice '{}' differs from requested slice [{}..{}) of '{}'; remove the stale file and re-render this segment's part_video (or use a distinct out_path and re-render part_video)",
             existing_out_abs.display(),
             start_frame,
             start_frame.saturating_add(render_frames),
@@ -375,13 +369,36 @@ enum PlanWriteSpec {
     },
 }
 
-/// Validates EVERY write target in `plan` using normalized absolute paths and rejects any
-/// overlapping write paths with different content/kind (`part_video`, silence WAV, speech WAV,
-/// `guide_slice`, `extracted_png`), catching aliases such as `parts/a.mp4` vs `./parts/a.mp4`.
+/// Validates write targets in `plan` using normalized absolute paths and rejects any
+/// overlapping paths with different content/kind (`part_video`, silence WAV, speech WAV,
+/// `guide_slice`, `extracted_png`). When `allow_external_reads` is `true` (used by `stitch`,
+/// which only reads segment videos and side inputs), paths outside `workspace_dir` are allowed
+/// while still validating `.ext` and catching conflicting declarations inside the plan.
 pub(crate) fn validate_plan_write_paths_no_conflicts(
     workspace_dir: &Path,
     plan: &SegmentedFilmPlan,
+    allow_external_reads: bool,
 ) -> Result<(), String> {
+    let resolve_target = |raw: &str, ext: &str, label: &str, allow_work: bool| -> Result<PathBuf, String> {
+        if allow_external_reads {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(format!("refused: {label} must not be empty"));
+            }
+            let abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, trimmed));
+            let ext_ok = abs
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case(ext))
+                .unwrap_or(false);
+            if !ext_ok {
+                return Err(format!("refused: {label} '{}' must end with '.{ext}'", trimmed));
+            }
+            Ok(abs)
+        } else {
+            validate_safe_plan_write_path(workspace_dir, raw, ext, label, allow_work)
+        }
+    };
     let mut claims: BTreeMap<PathBuf, (PlanWriteSpec, String)> = BTreeMap::new();
     let mut register = |path: PathBuf, spec: PlanWriteSpec, owner: String| -> Result<(), String> {
         let key = canonicalize_deepest_ancestor(&path);
@@ -399,8 +416,7 @@ pub(crate) fn validate_plan_write_paths_no_conflicts(
     };
 
     for (idx, seg) in plan.segments.iter().enumerate() {
-        let part_abs = validate_safe_plan_write_path(
-            workspace_dir,
+        let part_abs = resolve_target(
             &seg.part_video,
             "mp4",
             &format!("segment '{}' part_video", seg.label),
@@ -416,8 +432,7 @@ pub(crate) fn validate_plan_write_paths_no_conflicts(
                 out_path,
                 extra_frames,
             } => {
-                let abs = validate_safe_plan_write_path(
-                    workspace_dir,
+                let abs = resolve_target(
                     out_path,
                     "wav",
                     &format!("segment '{}' voice.out_path", seg.label),
@@ -439,8 +454,7 @@ pub(crate) fn validate_plan_write_paths_no_conflicts(
                 last_loud_frame,
                 fade_out_ms,
             } => {
-                let abs = validate_safe_plan_write_path(
-                    workspace_dir,
+                let abs = resolve_target(
                     out_path,
                     "wav",
                     &format!("segment '{}' voice.out_path", seg.label),
@@ -463,8 +477,7 @@ pub(crate) fn validate_plan_write_paths_no_conflicts(
             SegmentVoice::File { .. } | SegmentVoice::None => {}
         }
         if let Some(ref gs) = seg.guide_slice {
-            let abs = validate_safe_plan_write_path(
-                workspace_dir,
+            let abs = resolve_target(
                 &gs.out_path,
                 "mp4",
                 &format!("segment '{}' guide_slice.out_path", seg.label),
@@ -485,8 +498,7 @@ pub(crate) fn validate_plan_write_paths_no_conflicts(
         if let Some(SegmentFirstImage::FromPreviousSegmentLastUsedFrame { extracted_png }) =
             &seg.first_image
         {
-            let abs = validate_safe_plan_write_path(
-                workspace_dir,
+            let abs = resolve_target(
                 extracted_png,
                 "png",
                 &format!("segment '{}' first_image.extracted_png", seg.label),
@@ -508,164 +520,4 @@ pub(crate) fn validate_plan_write_paths_no_conflicts(
         }
     }
     Ok(())
-}
-
-fn ffprobe_bin_from_ffmpeg(ffmpeg_bin: &Path) -> PathBuf {
-    let sibling = ffmpeg_bin.with_file_name("ffprobe");
-    if sibling.is_file() {
-        sibling
-    } else {
-        PathBuf::from("ffprobe")
-    }
-}
-
-fn parse_prompt_graph_value(graph: &Value) -> Option<ProbedComfySegmentMeta> {
-    let nodes = graph.as_object()?;
-    let mut seed: Option<u64> = None;
-    let mut prompt: Option<String> = None;
-    let mut length: Option<u32> = None;
-
-    for node in nodes.values() {
-        let ct = node
-            .get("class_type")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some(inputs) = node.get("inputs").and_then(Value::as_object) else {
-            continue;
-        };
-        if seed.is_none() {
-            if let Some(s) = inputs
-                .get("noise_seed")
-                .or_else(|| inputs.get("seed"))
-                .and_then(Value::as_u64)
-            {
-                seed = Some(s);
-            }
-        }
-        let is_video_gen = ct.contains("MiniMaxH3")
-            || ct.contains("ReferenceToVideo")
-            || ct.contains("FirstLast");
-        if is_video_gen {
-            if prompt.is_none() {
-                if let Some(p) = inputs
-                    .get("prompt")
-                    .or_else(|| inputs.get("text"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    prompt = Some(p.to_string());
-                }
-            }
-            if length.is_none() {
-                if let Some(l) = inputs
-                    .get("length")
-                    .or_else(|| inputs.get("video_length"))
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                {
-                    length = Some(l);
-                }
-            }
-        }
-    }
-
-    if prompt.is_none() {
-        for node in nodes.values() {
-            let ct = node
-                .get("class_type")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !ct.contains("CLIPTextEncode") {
-                continue;
-            }
-            if let Some(p) = node
-                .get("inputs")
-                .and_then(|i| i.get("text").or_else(|| i.get("prompt")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                prompt = Some(p.to_string());
-                break;
-            }
-        }
-    }
-
-    if seed.is_none() && prompt.is_none() && length.is_none() {
-        None
-    } else {
-        Some(ProbedComfySegmentMeta {
-            seed,
-            prompt,
-            length,
-        })
-    }
-}
-
-/// Probes an MP4's container format tags for an embedded ComfyUI prompt graph (`prompt` or
-/// `comment` JSON) and extracts `(seed, prompt, length)`. Returns `Ok(None)` when the MP4 has no
-/// embedded ComfyUI graph.
-pub fn probe_comfy_mp4_metadata(
-    ffmpeg_bin: &Path,
-    mp4_path: &Path,
-) -> Result<Option<ProbedComfySegmentMeta>, String> {
-    let ffprobe = ffprobe_bin_from_ffmpeg(ffmpeg_bin);
-    let out = Command::new(&ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format_tags",
-            "-of",
-            "json",
-            &mp4_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("spawn ffprobe for {}: {e}", mp4_path.display()))?;
-    if !out.status.success() {
-        return Ok(None);
-    }
-    let root: Value = match serde_json::from_slice(&out.stdout) {
-        Ok(v) => v,
-        Err(_) => return Ok(None),
-    };
-    let Some(tags) = root
-        .get("format")
-        .and_then(|f| f.get("tags"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(None);
-    };
-
-    for (k, v) in tags {
-        let kl = k.to_ascii_lowercase();
-        let Some(raw) = v.as_str() else {
-            continue;
-        };
-        if kl == "prompt" {
-            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
-                if let Some(meta) = parse_prompt_graph_value(&parsed) {
-                    return Ok(Some(meta));
-                }
-            }
-        } else if kl == "comment" {
-            if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
-                if let Some(inner) = parsed.get("prompt") {
-                    let graph_val = match inner {
-                        Value::String(s) => serde_json::from_str::<Value>(s).ok(),
-                        other => Some(other.clone()),
-                    };
-                    if let Some(gv) = graph_val {
-                        if let Some(meta) = parse_prompt_graph_value(&gv) {
-                            return Ok(Some(meta));
-                        }
-                    }
-                } else if let Some(meta) = parse_prompt_graph_value(&parsed) {
-                    return Ok(Some(meta));
-                }
-            }
-        }
-    }
-    Ok(None)
 }
