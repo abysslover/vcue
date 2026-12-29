@@ -156,6 +156,7 @@ pub(crate) fn paint_repair_drawer(
             focused_prefix: Some(&instr_prefix),
             focused: editing_instr,
             cursor_byte: instr_cur,
+            affinity_before: state.text_cursor.affinity_before,
             selection: instr_sel,
             ime_preedit: state.ime_preedit.as_deref(),
             bold: false,

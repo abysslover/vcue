@@ -318,6 +318,7 @@ pub(crate) fn paint_sheets_tab(
             focused_prefix: None,
             focused: editing_name,
             cursor_byte: name_cur,
+            affinity_before: state.text_cursor.affinity_before,
             selection: name_sel,
             ime_preedit: state.ime_preedit.as_deref(),
             bold: true,

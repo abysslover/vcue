@@ -372,6 +372,7 @@ fn paint_blender_bridge_panel(
             focused_prefix: None,
             focused: editing,
             cursor_byte: bin_cur,
+            affinity_before: state.text_cursor.affinity_before,
             selection: bin_sel,
             ime_preedit: state.ime_preedit.as_deref(),
             bold: false,

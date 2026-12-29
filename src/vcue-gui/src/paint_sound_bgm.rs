@@ -673,6 +673,22 @@ fn paint_colored_bgm_regions_strip(
             hx += 6;
         }
         rect_border(buf, width, height, mx as i32, my, mw_px as i32, mh, 1, STATUS_FAIL);
+        let god_duck_db = state
+            .project
+            .chapter
+            .bgm_mix
+            .as_ref()
+            .and_then(|c| c.under_god_db);
+        let god_bar_lbl = if let Some(db) = god_duck_db {
+            let db_s = if (db.round() - db).abs() < 0.05 {
+                format!("{:.0}", db)
+            } else {
+                format!("{db:.1}")
+            };
+            i18n.tf("v0.wave.legend_god_duck", &[("db", &db_s)])
+        } else {
+            i18n.t("audio.bgm_god_mute").to_string()
+        };
         controls.text_styled(
             fs,
             swash,
@@ -682,7 +698,7 @@ fn paint_colored_bgm_regions_strip(
             mx + 3.0,
             bgm_bar_y + 11.0,
             (mx + mw_px - 2.0) as i32,
-            i18n.t("audio.bgm_god_mute"),
+            &god_bar_lbl,
             true,
             70,
             color_from_argb(STATUS_FAIL),
@@ -722,7 +738,23 @@ fn paint_colored_bgm_regions_strip(
         let gaps_s = silence_gaps.len().to_string();
         let mut summary = i18n.tf("audio.bgm_db_summary", &[("db", &db_s), ("gaps", &gaps_s)]);
         if !god_mutes.is_empty() {
-            summary.push_str(&format!(" | God Mute: {}", god_mutes.len()));
+            let god_lbl = if let Some(db) = state
+                .project
+                .chapter
+                .bgm_mix
+                .as_ref()
+                .and_then(|c| c.under_god_db)
+            {
+                let db_s = if (db.round() - db).abs() < 0.05 {
+                    format!("{:.0}", db)
+                } else {
+                    format!("{db:.1}")
+                };
+                i18n.tf("v0.wave.legend_god_duck", &[("db", &db_s)])
+            } else {
+                i18n.t("audio.bgm_god_mute").to_string()
+            };
+            summary.push_str(&format!(" | {god_lbl}: {}", god_mutes.len()));
         }
         controls.text_styled(
             fs,

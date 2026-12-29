@@ -52,6 +52,7 @@ mod v4_project_actions;
 mod v4_remarks_actions;
 mod v4_repair_actions;
 pub mod v4_review_actions;
+mod text_cursor_ops;
 mod v4_text_cursor;
 mod v4_text_input;
 mod v4_tier_actions;
@@ -80,7 +81,7 @@ use std::sync::{Mutex, OnceLock};
 use vcue_gui_primitives::controls::Controls;
 use vcue_memguard::Level;
 
-static OFFSCREEN_FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
+pub(crate) static OFFSCREEN_FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct RenderReport {

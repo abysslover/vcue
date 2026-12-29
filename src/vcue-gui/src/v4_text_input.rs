@@ -4,7 +4,9 @@
 
 use crate::state::WorkbenchState;
 use crate::state_types::TextCursorState;
-use crate::v4_text_cursor::{backspace_at_cursor, insert_text_at_cursor};
+use crate::v4_text_cursor::{
+    backspace_at_cursor, insert_text_at_cursor, IME_DEDUP_WINDOW, MAX_TEXT_UNDO_STEPS,
+};
 use std::path::Path;
 use vcue_audio::AudioSinkBackend;
 use vcue_core::update_line_text_safely;
@@ -170,6 +172,7 @@ impl WorkbenchState {
     pub(crate) fn action_focus_text_input(&mut self, target: TextInputTarget) {
         let prev = self.focused_text_input;
         if prev.is_some_and(|cur| cur != target) {
+            self.commit_active_ime_preedit_before_transition();
             self.action_blur_text_input();
         }
         self.focused_text_input = Some(target);
@@ -211,6 +214,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_blur_text_input(&mut self) {
+        self.commit_active_ime_preedit_before_transition();
         let was = self.focused_text_input.take();
         self.ime_preedit = None;
         self.text_edit_session_gen = None;
@@ -297,15 +301,47 @@ impl WorkbenchState {
         target: TextInputTarget,
         edit_fn: impl FnOnce(&mut String, &mut TextCursorState) -> bool,
     ) -> bool {
-        let Some(mut next_text) = self.active_text_for_target(target) else {
+        let Some(prev_text) = self.active_text_for_target(target) else {
             return false;
         };
+        let mut next_text = prev_text.clone();
+        let prev_pos = self.text_cursor.byte_pos;
+        let prev_anc = self.text_cursor.anchor;
         let mut next_cursor = self.text_cursor.clone();
         next_cursor.target = Some(target);
         if !edit_fn(&mut next_text, &mut next_cursor) {
             return false;
         }
+        if next_text != prev_text {
+            if next_cursor.text_undo.len() >= MAX_TEXT_UNDO_STEPS {
+                next_cursor.text_undo.remove(0);
+            }
+            next_cursor.text_undo.push((prev_text, prev_pos, prev_anc));
+            next_cursor.text_redo.clear();
+        }
         self.text_cursor = next_cursor;
+        self.write_text_for_target(target, next_text);
+        true
+    }
+
+    pub(crate) fn set_text_for_target_without_text_undo(
+        &mut self,
+        target: TextInputTarget,
+        next_text: String,
+        pos: usize,
+        anc: Option<usize>,
+    ) {
+        self.write_text_for_target(target, next_text.clone());
+        self.text_cursor.target = Some(target);
+        self.text_cursor.byte_pos = pos;
+        self.text_cursor.anchor = anc;
+        self.text_cursor.affinity_before = false;
+        self.text_cursor.preferred_col = None;
+        self.text_cursor.preferred_x = None;
+        crate::v4_text_cursor::clamp_cursor_to_text(&mut self.text_cursor, &next_text);
+    }
+
+    fn write_text_for_target(&mut self, target: TextInputTarget, next_text: String) {
         match target {
             TextInputTarget::ActiveLineText => {
                 if self.selected_line < self.project.lines.len() {
@@ -380,10 +416,19 @@ impl WorkbenchState {
                 self.remarks.lico_session_input = next_text;
             }
         }
-        true
     }
 
     pub(crate) fn action_commit_text(&mut self, text: String) {
+        if let Some((sup, at)) = self.text_cursor.suppressed_ime_commit.take() {
+            if at.elapsed() <= IME_DEDUP_WINDOW && sup == text {
+                self.ime_preedit = None;
+                return;
+            }
+        }
+        self.action_commit_text_raw(text);
+    }
+
+    pub(crate) fn action_commit_text_raw(&mut self, text: String) {
         let Some(target) = self.focused_text_input else {
             return;
         };
@@ -406,6 +451,7 @@ impl WorkbenchState {
         let Some(target) = self.focused_text_input else {
             return;
         };
+        self.text_cursor.suppressed_ime_commit = None;
         if self.ime_preedit.is_some() {
             self.ime_preedit = None;
             return;

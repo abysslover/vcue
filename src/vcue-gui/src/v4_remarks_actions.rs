@@ -526,6 +526,9 @@ impl WorkbenchState {
     }
 
     fn action_submit_remark(&mut self) {
+        if self.focused_text_input == Some(TextInputTarget::RemarkInput) {
+            self.commit_active_ime_preedit_before_transition();
+        }
         if self.is_demo {
             self.status_line = self.i18n.t("remarks.demo_blocked").to_string();
             return;

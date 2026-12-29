@@ -218,6 +218,7 @@ pub(crate) fn paint_remarks_bar(
             focused_prefix: None,
             focused: lico_focused,
             cursor_byte: lico_cur,
+            affinity_before: state.text_cursor.affinity_before,
             selection: lico_sel,
             ime_preedit: state.ime_preedit.as_deref(),
             bold: lico_focused,
@@ -295,6 +296,7 @@ pub(crate) fn paint_remarks_bar(
                 focused_prefix: None,
                 focused,
                 cursor_byte: rem_cur,
+                affinity_before: state.text_cursor.affinity_before,
                 selection: rem_sel,
                 ime_preedit: state.ime_preedit.as_deref(),
                 bold: focused,
@@ -340,6 +342,17 @@ pub(crate) fn paint_remarks_bar(
             1,
             ACCENT_AMBER,
         );
+        let pop_w = (pop_rect[2] - pop_rect[0] - 16.0).max(16.0);
+        state.text_cursor.last_multiline_metrics.set(Some(
+            crate::state_types::TextMultilineMetrics {
+                target: TextInputTarget::RemarkInput,
+                max_w: pop_w,
+                bold: false,
+                size_pct: 82,
+                scale: controls.scale,
+                font_px: controls.font_px,
+            },
+        ));
         controls.paint_editable_text(
             fs,
             swash,
@@ -357,6 +370,7 @@ pub(crate) fn paint_remarks_bar(
                 focused_prefix: None,
                 focused: true,
                 cursor_byte: rem_cur,
+                affinity_before: state.text_cursor.affinity_before,
                 selection: rem_sel,
                 ime_preedit: state.ime_preedit.as_deref(),
                 bold: false,
@@ -369,6 +383,8 @@ pub(crate) fn paint_remarks_bar(
                 register_hit: true,
             },
         );
+    } else if focused {
+        state.text_cursor.last_multiline_metrics.set(None);
     }
 
     controls.button(

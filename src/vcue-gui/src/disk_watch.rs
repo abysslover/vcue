@@ -415,6 +415,7 @@ impl WorkbenchState {
     /// commits/merges via `Action::BlurTextInput`, and remaps the action onto post-merge indices.
     /// Returns `None` (with a localized status message) if the target was deleted externally.
     pub fn resolve_click_with_blur(&mut self, action: Action) -> Option<Action> {
+        self.commit_active_ime_preedit_before_transition();
         let same_focus = matches!(
             (&action, self.focused_text_input),
             (Action::FocusTextInput(next) | Action::FocusTextInputAt(next, _, _), Some(cur)) if *next == cur

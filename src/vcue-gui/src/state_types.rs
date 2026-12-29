@@ -219,15 +219,32 @@ impl RemarksUiState {
 /// Disk file fingerprint `(mtime, byte_len, inode_or_zero)` for external hot-reload detection.
 pub(crate) type DiskFileStamp = (SystemTime, u64, u64);
 
-/// Shared UTF-8 byte-offset cursor, selection anchor, preferred column, and fallback clipboard
-/// for all 10 editable `TextInputTarget` fields.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Layout metrics of the most recently painted multiline text input (for visual wrapped-line moves).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextMultilineMetrics {
+    pub target: TextInputTarget,
+    pub max_w: f32,
+    pub bold: bool,
+    pub size_pct: u16,
+    pub scale: f32,
+    pub font_px: f32,
+}
+
+/// Shared UTF-8 byte-offset cursor, selection anchor, visual wrap affinity/X, IME commit dedup,
+/// per-focus text undo/redo stack, and fallback clipboard for all 10 `TextInputTarget` fields.
+#[derive(Clone, Debug, Default)]
 pub struct TextCursorState {
     pub target: Option<TextInputTarget>,
     pub byte_pos: usize,
     pub anchor: Option<usize>,
+    pub affinity_before: bool,
     pub preferred_col: Option<usize>,
+    pub preferred_x: Option<f32>,
     pub internal_clipboard: String,
+    pub(crate) suppressed_ime_commit: Option<(String, Instant)>,
+    pub(crate) text_undo: Vec<(String, usize, Option<usize>)>,
+    pub(crate) text_redo: Vec<(String, usize, Option<usize>)>,
+    pub(crate) last_multiline_metrics: std::cell::Cell<Option<TextMultilineMetrics>>,
 }
 
 impl TextCursorState {
@@ -239,7 +256,11 @@ impl TextCursorState {
         self.target = None;
         self.byte_pos = 0;
         self.anchor = None;
+        self.affinity_before = false;
         self.preferred_col = None;
+        self.preferred_x = None;
+        self.text_undo.clear();
+        self.text_redo.clear();
     }
 }
 

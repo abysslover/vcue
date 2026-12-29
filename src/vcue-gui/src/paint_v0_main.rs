@@ -715,7 +715,7 @@ fn paint_v0_controls_rows(
             target: TextInputTarget::ReviewJumpInput, box_rect: jump_rect, pad_x: 6.0, pad_y: 5.0,
             raw_text: &state.review.review_jump_input, unfocused_override: None,
             placeholder: i18n.t("video.review.jump_placeholder"), focused_prefix: None, focused,
-            cursor_byte: jump_cur, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
+            cursor_byte: jump_cur, affinity_before: state.text_cursor.affinity_before, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
             bold: false, size_pct: 78, multiline: false, text_ink: color_from_argb(TEXT_PRIMARY),
             placeholder_ink: color_from_argb(TEXT_MUTED), caret_color: ACCENT_BLUE,
             selection_bg: 0xFF26_4F78, register_hit: true,

@@ -398,3 +398,202 @@ fn korean_ime_preedit_mid_string_move_mouse_click_external_save_and_tab_save() {
 
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn ime_preedit_commit_and_dedup_on_send_other_field_same_field_tab_and_blur() {
+    let ws = temp_ws("ime_commit_dedup");
+    create_gen09_sample_project(&ws).expect("create sample");
+    let proj_path = ws.join(PROJECT_V4_FILENAME);
+    let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    let s0_id = s.current_shot().unwrap().id.clone();
+
+    let mut fs_sys = FontSystem::new();
+    let mut swash = SwashCache::new();
+    let mut controls = Controls::default();
+    let (w, h) = (1366usize, 840usize);
+    let mut buf = vec![0u32; w * h];
+
+    // 1a. RemarkInput "한" + SetImePreedit("글") -> click Send -> late CommitText("글") => "한글" once
+    s.apply_action(Action::SelectTab(WorkbenchTab::Main as usize));
+    s.apply_action(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    s.apply_action(Action::CommitText("한".to_string()));
+    s.apply_action(Action::SetImePreedit(Some("글".to_string())));
+    s.dispatch_click_with_blur_remap(Action::SubmitRemark);
+    s.apply_action(Action::SetImePreedit(None));
+    s.apply_action(Action::CommitText("글".to_string()));
+    let last_rem = s.remarks.items.last().expect("submitted remark");
+    assert_eq!(last_rem.text, "한글", "Send during IME preedit must keep '한글' once");
+    assert!(s.remarks.input_text.is_empty());
+
+    // 1b. ShotTitle "제목" + SetImePreedit("한") -> click ShotPrompt -> late CommitText("한")
+    //     => ShotTitle on disk has "제목한" and ShotPrompt does NOT receive "한"
+    s.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    s.apply_action(Action::SelectAllText);
+    s.apply_action(Action::CommitText("제목".to_string()));
+    let orig_prompt = s.current_shot().unwrap().direction.clone();
+    s.apply_action(Action::SetImePreedit(Some("한".to_string())));
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::ShotPrompt));
+    s.apply_action(Action::SetImePreedit(None));
+    s.apply_action(Action::CommitText("한".to_string()));
+    assert_eq!(s.current_shot().unwrap().title, "제목한");
+    assert_eq!(s.current_shot().unwrap().direction, orig_prompt, "late IME commit must not leak into ShotPrompt");
+    let on_disk = ProjectV4::load(&proj_path).expect("load disk");
+    assert_eq!(on_disk.shot(&s0_id).unwrap().title, "제목한");
+
+    // 1c. ShotTitle "abc", cursor at 0, SetImePreedit("가") -> click end of same ShotTitle -> late CommitText("가") -> CommitText("나")
+    //     => "가" stays at byte 0 once, "나" goes at clicked position ("가abc나")
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    s.apply_action(Action::SelectAllText);
+    s.apply_action(Action::CommitText("abc".to_string()));
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Home, extend: false });
+    s.apply_action(Action::SetImePreedit(Some("가".to_string())));
+    render_to_buffer(&s, &mut controls, &mut fs_sys, &mut swash, &mut buf, w, h);
+    let title_zone = controls
+        .text_zones
+        .iter()
+        .rev()
+        .find(|z| z.target == TextInputTarget::ShotTitle)
+        .expect("ShotTitle TextZone")
+        .clone();
+    let click_end = controls.resolve_text_click(
+        &mut fs_sys,
+        TextInputTarget::ShotTitle,
+        title_zone.rect[2] - 4.0,
+        (title_zone.rect[1] + title_zone.rect[3]) * 0.5,
+        false,
+    );
+    s.dispatch_click_with_blur_remap(click_end);
+    s.apply_action(Action::SetImePreedit(None));
+    s.apply_action(Action::CommitText("가".to_string()));
+    s.apply_action(Action::CommitText("나".to_string()));
+    assert_eq!(
+        s.current_shot().unwrap().title,
+        "가abc나",
+        "preedit '가' must commit at byte 0 once and '나' at clicked end"
+    );
+
+    // 1d. Tab from ShotTitle during IME preedit commits and persists to disk without leaking into RemarkInput
+    s.apply_action(Action::SetImePreedit(Some("끝".to_string())));
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    s.apply_action(Action::SetImePreedit(None));
+    s.apply_action(Action::CommitText("끝".to_string()));
+    let on_disk2 = ProjectV4::load(&proj_path).expect("load disk2");
+    assert_eq!(on_disk2.shot(&s0_id).unwrap().title, "가abc나끝");
+    assert!(s.remarks.input_text.is_empty());
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn scroll_stability_wrapped_visual_navigation_word_delete_and_text_undo() {
+    let ws = temp_ws("scroll_wrap_undo");
+    create_gen09_sample_project(&ws).expect("create sample");
+    let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+
+    let mut fs_sys = FontSystem::new();
+    let mut swash = SwashCache::new();
+    let mut controls = Controls::default();
+    let (w, h) = (1366usize, 840usize);
+    let mut buf = vec![0u32; w * h];
+
+    // 2. Horizontal scroll stability on LicoSessionInput click: scroll_x MUST NOT jump on click!
+    s.apply_action(Action::SelectTab(WorkbenchTab::Main as usize));
+    s.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
+    s.apply_action(Action::SelectAllText);
+    s.apply_action(Action::CommitText("abcdefghijklmnopqrstuvwxyz0123456789".to_string()));
+    render_to_buffer(&s, &mut controls, &mut fs_sys, &mut swash, &mut buf, w, h);
+    let (sx1, _) = controls.text_scroll.get(&TextInputTarget::LicoSessionInput).copied().unwrap_or((0.0, 0.0));
+    assert!(sx1 > 10.0, "long LicoSessionInput must scroll horizontally, got sx1={sx1}");
+
+    let lico_zone = controls
+        .text_zones
+        .iter()
+        .rev()
+        .find(|z| z.target == TextInputTarget::LicoSessionInput)
+        .expect("LicoSessionInput zone")
+        .clone();
+    let mid_x = (lico_zone.rect[0] + lico_zone.rect[2]) * 0.5;
+    let mid_y = (lico_zone.rect[1] + lico_zone.rect[3]) * 0.5;
+    let click_mid = controls.resolve_text_click(&mut fs_sys, TextInputTarget::LicoSessionInput, mid_x, mid_y, false);
+    s.dispatch_click_with_blur_remap(click_mid);
+    assert_eq!(s.text_cursor.anchor, None, "single click must not select text");
+    render_to_buffer(&s, &mut controls, &mut fs_sys, &mut swash, &mut buf, w, h);
+    let (sx2, _) = controls.text_scroll.get(&TextInputTarget::LicoSessionInput).copied().unwrap_or((0.0, 0.0));
+    assert!(
+        (sx2 - sx1).abs() < 0.01,
+        "clicking visible text in scrolled input must NOT jump scroll_x (before={sx1}, after={sx2})"
+    );
+
+    // 3. Soft-wrapped ShotPrompt (ZERO '\n' chars): Home/End/Up/Down follow visual layout runs!
+    s.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::ShotPrompt));
+    s.apply_action(Action::SelectAllText);
+    let long_prompt = "Clear warm morning sunlight streams across the wide mountain ridge while gentle breeze moves tall grass and soft clouds drift past ancient dark stones in peaceful silence without any newline breaks anywhere in this paragraph.";
+    assert!(!long_prompt.contains('\n'));
+    s.apply_action(Action::CommitText(long_prompt.to_string()));
+    render_to_buffer(&s, &mut controls, &mut fs_sys, &mut swash, &mut buf, w, h);
+
+    // Go to byte 0, press End -> stops at end of visual line 1 (strictly < full length!)
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::DocHome, extend: false });
+    assert_eq!(s.text_cursor.byte_pos, 0);
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::End, extend: false });
+    let line1_end = s.text_cursor.byte_pos;
+    assert!(
+        line1_end > 10 && line1_end < long_prompt.len(),
+        "End on visual line 1 must stop at line 1 end, not doc end (got {line1_end} / {})",
+        long_prompt.len()
+    );
+
+    // Move to middle of line 1, press Down -> lands on visual line 2 (strictly between line1_end and doc end)
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Home, extend: false });
+    assert_eq!(s.text_cursor.byte_pos, 0);
+    for _ in 0..12 {
+        s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Right, extend: false });
+    }
+    let line1_mid = s.text_cursor.byte_pos;
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Down, extend: false });
+    let line2_pos = s.text_cursor.byte_pos;
+    assert!(
+        line2_pos > line1_end && line2_pos < long_prompt.len(),
+        "Down from visual line 1 must land on visual line 2 (got {line2_pos}, line1_end={line1_end})"
+    );
+    // Home on visual line 2 goes to start of visual line 2 (NOT byte 0!)
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Home, extend: false });
+    assert!(
+        s.text_cursor.byte_pos >= line1_end && s.text_cursor.byte_pos > 0,
+        "Home on visual line 2 must go to visual line 2 start, not byte 0 (got {})",
+        s.text_cursor.byte_pos
+    );
+    // Up from visual line 2 returns to visual line 1 (<= line1_end)
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Up, extend: false });
+    assert!(
+        s.text_cursor.byte_pos <= line1_end,
+        "Up from visual line 2 must land on visual line 1 (got {}, line1_end={line1_end}, line1_mid={line1_mid})",
+        s.text_cursor.byte_pos
+    );
+
+    // 4. P3: Ctrl+Backspace / Ctrl+Delete (word delete) & Ctrl+Z / Ctrl+Y (text undo/redo)
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    s.apply_action(Action::CommitText("하나 둘 셋".to_string()));
+    s.apply_action(Action::DeleteTextWord { forward: false });
+    assert_eq!(s.remarks.input_text, "하나 둘 ");
+    s.apply_action(Action::MoveTextCursor { kind: TextMoveKind::Home, extend: false });
+    s.apply_action(Action::DeleteTextWord { forward: true });
+    assert_eq!(s.remarks.input_text, " 둘 ");
+
+    // Select all -> Backspace -> Ctrl+Z restores -> Ctrl+Y redoes
+    s.apply_action(Action::SelectAllText);
+    s.apply_action(Action::BackspaceText);
+    assert_eq!(s.remarks.input_text, "");
+    s.apply_action(Action::TextUndo);
+    assert_eq!(s.remarks.input_text, " 둘 ");
+    s.apply_action(Action::TextUndo);
+    assert_eq!(s.remarks.input_text, "하나 둘 ");
+    s.apply_action(Action::TextUndo);
+    assert_eq!(s.remarks.input_text, "하나 둘 셋");
+    s.apply_action(Action::TextRedo);
+    assert_eq!(s.remarks.input_text, "하나 둘 ");
+
+    let _ = fs::remove_dir_all(&ws);
+}

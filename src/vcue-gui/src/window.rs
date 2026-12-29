@@ -37,7 +37,7 @@ enum TimelineDrag {
     StageChar(usize),
     StageCamera,
     StageTarget,
-    TextSelect(TextInputTarget),
+    TextSelect { target: TextInputTarget, start_x: f32, start_y: f32, dragging: bool },
 }
 
 struct VcueApp {
@@ -74,6 +74,13 @@ impl VcueApp {
     fn frame_duration(&self) -> Duration {
         let fps = self.state.project.chapter.fps.max(1) as f64;
         Duration::from_secs_f64(1.0 / fps)
+    }
+
+    fn reset_os_ime(&self) {
+        if let Some(w) = &self.window {
+            w.set_ime_allowed(false);
+            w.set_ime_allowed(true);
+        }
     }
 
     fn redraw(&mut self) {
@@ -193,6 +200,14 @@ impl ApplicationHandler for VcueApp {
                     w.request_redraw();
                 }
             }
+            WindowEvent::Focused(false) => {
+                if self.state.commit_active_ime_preedit_before_transition() {
+                    self.reset_os_ime();
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
@@ -305,16 +320,16 @@ impl ApplicationHandler for VcueApp {
                             }
                         }
                     }
-                    TimelineDrag::TextSelect(target) => {
-                        if let Some(act) = self.controls.resolve_text_drag(
-                            &mut self.font_system,
-                            target,
-                            self.cursor_x,
-                            self.cursor_y,
-                        ) {
-                            self.state.apply_action(act);
-                            if let Some(w) = &self.window {
-                                w.request_redraw();
+                    TimelineDrag::TextSelect { target, start_x, start_y, dragging } => {
+                        if dragging || (self.cursor_x - start_x).hypot(self.cursor_y - start_y) >= 5.0 {
+                            self.drag_mode = TimelineDrag::TextSelect { target, start_x, start_y, dragging: true };
+                            if let Some(act) = self.controls.resolve_text_drag(
+                                &mut self.font_system, target, self.cursor_x, self.cursor_y,
+                            ) {
+                                self.state.apply_action(act);
+                                if let Some(w) = &self.window {
+                                    w.request_redraw();
+                                }
                             }
                         }
                     }
@@ -382,17 +397,16 @@ impl ApplicationHandler for VcueApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(raw_action) = self.controls.hit_at(self.cursor_x, self.cursor_y) {
-                    let action = match raw_action {
-                        Action::FocusTextInput(target) => self.controls.resolve_text_click(
-                            &mut self.font_system,
-                            target,
-                            self.cursor_x,
-                            self.cursor_y,
-                            self.modifiers.shift_key(),
-                        ),
-                        other => other,
-                    };
+                let resolved_hit = self.controls.hit_at(self.cursor_x, self.cursor_y).map(|raw| match raw {
+                    Action::FocusTextInput(target) => self.controls.resolve_text_click(
+                        &mut self.font_system, target, self.cursor_x, self.cursor_y, self.modifiers.shift_key(),
+                    ),
+                    other => other,
+                });
+                if self.state.commit_active_ime_preedit_before_transition() {
+                    self.reset_os_ime();
+                }
+                if let Some(action) = resolved_hit {
                     let Some(resolved) = self.state.resolve_click_with_blur(action) else {
                         self.drag_mode = TimelineDrag::None;
                         if let Some(w) = &self.window {
@@ -418,7 +432,9 @@ impl ApplicationHandler for VcueApp {
                         Action::SelectStageHandle(1, _) => TimelineDrag::StageCamera,
                         Action::SelectStageHandle(2, _) => TimelineDrag::StageTarget,
                         Action::FocusTextInput(target) | Action::FocusTextInputAt(target, _, _) => {
-                            TimelineDrag::TextSelect(target)
+                            TimelineDrag::TextSelect {
+                                target, start_x: self.cursor_x, start_y: self.cursor_y, dragging: false,
+                            }
                         }
                         _ => TimelineDrag::None,
                     };
@@ -449,6 +465,9 @@ impl ApplicationHandler for VcueApp {
                     if (self.state.project_loaded || self.state.is_demo)
                         && self.state.focused_text_input != Some(TextInputTarget::RemarkInput)
                     {
+                        if self.state.commit_active_ime_preedit_before_transition() {
+                            self.reset_os_ime();
+                        }
                         let _ = self
                             .state
                             .dispatch_click_with_blur_remap(Action::FocusTextInput(
@@ -469,30 +488,33 @@ impl ApplicationHandler for VcueApp {
                         && !alt
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
+                        if self.state.commit_active_ime_preedit_before_transition() {
+                            self.reset_os_ime();
+                        }
                         self.state.apply_action(Action::ApplyReviewJump);
                         self.state.apply_action(Action::BlurTextInput);
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
+                        if let Some(w) = &self.window { w.request_redraw(); }
                         return;
                     }
                     if self.state.focused_text_input == Some(TextInputTarget::RemarkInput)
-                        && !ctrl
                         && !alt
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
-                        if self.state.ime_preedit.is_some() {
-                            return;
-                        }
-                        if shift {
+                        if shift && !ctrl {
+                            if self.state.ime_preedit.is_some() { return; }
                             self.state.apply_action(Action::CommitText("\n".to_string()));
+                        } else if ctrl {
+                            if self.state.commit_active_ime_preedit_before_transition() {
+                                self.reset_os_ime();
+                            }
+                            self.state.apply_action(Action::SubmitRemark);
+                            self.state.apply_action(Action::BlurTextInput);
                         } else {
+                            if self.state.ime_preedit.is_some() { return; }
                             self.state.apply_action(Action::SubmitRemark);
                             self.state.apply_action(Action::BlurTextInput);
                         }
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
+                        if let Some(w) = &self.window { w.request_redraw(); }
                         return;
                     }
                     if self.state.focused_text_input == Some(TextInputTarget::ShotPrompt)
@@ -501,94 +523,77 @@ impl ApplicationHandler for VcueApp {
                         && !alt
                         && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Enter))
                     {
-                        if self.state.ime_preedit.is_some() {
-                            return;
-                        }
+                        if self.state.ime_preedit.is_some() { return; }
                         self.state.apply_action(Action::CommitText("\n".to_string()));
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
+                        if let Some(w) = &self.window { w.request_redraw(); }
                         return;
                     }
                     let act = if ctrl && !alt {
                         match (event.logical_key.as_ref(), event.physical_key) {
-                            (
-                                Key::Character("a") | Key::Character("A") | Key::Character("\u{01}"),
-                                _,
-                            )
-                            | (_, PhysicalKey::Code(KeyCode::KeyA)) => Some(Action::SelectAllText),
-                            (
-                                Key::Character("c") | Key::Character("C") | Key::Character("\u{03}"),
-                                _,
-                            )
-                            | (_, PhysicalKey::Code(KeyCode::KeyC)) => Some(Action::CopyText),
-                            (
-                                Key::Character("x") | Key::Character("X") | Key::Character("\u{18}"),
-                                _,
-                            )
-                            | (_, PhysicalKey::Code(KeyCode::KeyX)) => Some(Action::CutText),
-                            (
-                                Key::Character("v") | Key::Character("V") | Key::Character("\u{16}"),
-                                _,
-                            )
-                            | (_, PhysicalKey::Code(KeyCode::KeyV)) => Some(Action::PasteText),
-                            (Key::Named(NamedKey::ArrowLeft), _) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::WordLeft,
-                                extend: shift,
-                            }),
-                            (Key::Named(NamedKey::ArrowRight), _) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::WordRight,
-                                extend: shift,
-                            }),
-                            (Key::Named(NamedKey::Home), _) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::DocHome,
-                                extend: shift,
-                            }),
-                            (Key::Named(NamedKey::End), _) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::DocEnd,
-                                extend: shift,
-                            }),
+                            (Key::Character("a" | "A" | "\u{01}"), _) | (_, PhysicalKey::Code(KeyCode::KeyA)) => Some(Action::SelectAllText),
+                            (Key::Character("c" | "C" | "\u{03}"), _) | (_, PhysicalKey::Code(KeyCode::KeyC)) => Some(Action::CopyText),
+                            (Key::Character("x" | "X" | "\u{18}"), _) | (_, PhysicalKey::Code(KeyCode::KeyX)) => Some(Action::CutText),
+                            (Key::Character("v" | "V" | "\u{16}"), _) | (_, PhysicalKey::Code(KeyCode::KeyV)) => Some(Action::PasteText),
+                            (Key::Character("z" | "Z" | "\u{1a}"), _) | (_, PhysicalKey::Code(KeyCode::KeyZ)) => {
+                                Some(if shift { Action::TextRedo } else { Action::TextUndo })
+                            }
+                            (Key::Character("y" | "Y" | "\u{19}"), _) | (_, PhysicalKey::Code(KeyCode::KeyY)) => Some(Action::TextRedo),
+                            (Key::Named(NamedKey::Backspace), _) => Some(Action::DeleteTextWord { forward: false }),
+                            (Key::Named(NamedKey::Delete), _) => Some(Action::DeleteTextWord { forward: true }),
+                            (Key::Named(NamedKey::ArrowLeft), _) => Some(Action::MoveTextCursor { kind: TextMoveKind::WordLeft, extend: shift }),
+                            (Key::Named(NamedKey::ArrowRight), _) => Some(Action::MoveTextCursor { kind: TextMoveKind::WordRight, extend: shift }),
+                            (Key::Named(NamedKey::Home), _) => Some(Action::MoveTextCursor { kind: TextMoveKind::DocHome, extend: shift }),
+                            (Key::Named(NamedKey::End), _) => Some(Action::MoveTextCursor { kind: TextMoveKind::DocEnd, extend: shift }),
                             _ => None,
                         }
                     } else if !alt {
-                        match event.logical_key.as_ref() {
-                            Key::Named(NamedKey::Escape | NamedKey::Enter) => {
-                                Some(Action::BlurTextInput)
+                        let nav_kind = match event.logical_key.as_ref() {
+                            Key::Named(NamedKey::ArrowUp) => Some(TextMoveKind::Up),
+                            Key::Named(NamedKey::ArrowDown) => Some(TextMoveKind::Down),
+                            Key::Named(NamedKey::Home) => Some(TextMoveKind::Home),
+                            Key::Named(NamedKey::End) => Some(TextMoveKind::End),
+                            _ => None,
+                        };
+                        if let Some(kind) = nav_kind {
+                            let visual = self.state.focused_text_input.and_then(|target| {
+                                let text = self.state.active_text_for_target(target)?;
+                                let pos = self.state.text_cursor.byte_pos;
+                                let origin = if !shift {
+                                    match (kind, self.state.text_cursor.anchor) {
+                                        (TextMoveKind::Up, Some(a)) if a != pos => a.min(pos),
+                                        (TextMoveKind::Down, Some(a)) if a != pos => a.max(pos),
+                                        _ => pos,
+                                    }
+                                } else { pos };
+                                let aff = (origin == pos) && self.state.text_cursor.affinity_before;
+                                self.controls.resolve_visual_text_move(
+                                    &mut self.font_system, target, &text, origin, aff, self.state.text_cursor.preferred_x, kind,
+                                )
+                            });
+                            if let Some((byte_pos, preferred_x, affinity_before)) = visual {
+                                Some(Action::MoveTextCursorTo { byte_pos, preferred_x, affinity_before, extend: shift })
+                            } else {
+                                Some(Action::MoveTextCursor { kind, extend: shift })
                             }
-                            Key::Named(NamedKey::Backspace) => Some(Action::BackspaceText),
-                            Key::Named(NamedKey::Delete) => Some(Action::DeleteTextForward),
-                            Key::Named(NamedKey::ArrowLeft) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::Left,
-                                extend: shift,
-                            }),
-                            Key::Named(NamedKey::ArrowRight) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::Right,
-                                extend: shift,
-                            }),
-                            Key::Named(NamedKey::ArrowUp) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::Up,
-                                extend: shift,
-                            }),
-                            Key::Named(NamedKey::ArrowDown) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::Down,
-                                extend: shift,
-                            }),
-                            Key::Named(NamedKey::Home) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::Home,
-                                extend: shift,
-                            }),
-                            Key::Named(NamedKey::End) => Some(Action::MoveTextCursor {
-                                kind: TextMoveKind::End,
-                                extend: shift,
-                            }),
-                            _ => event.text.as_ref().and_then(|t| {
-                                let s = t.as_str();
-                                if !s.is_empty() && !s.chars().all(|c| c.is_control()) {
-                                    Some(Action::CommitText(s.to_string()))
-                                } else {
-                                    None
+                        } else {
+                            match event.logical_key.as_ref() {
+                                Key::Named(NamedKey::Escape | NamedKey::Enter) => {
+                                    if self.state.commit_active_ime_preedit_before_transition() {
+                                        self.reset_os_ime();
+                                    }
+                                    Some(Action::BlurTextInput)
                                 }
-                            }),
+                                Key::Named(NamedKey::Backspace) => Some(Action::BackspaceText),
+                                Key::Named(NamedKey::Delete) => Some(Action::DeleteTextForward),
+                                Key::Named(NamedKey::ArrowLeft) => Some(Action::MoveTextCursor { kind: TextMoveKind::Left, extend: shift }),
+                                Key::Named(NamedKey::ArrowRight) => Some(Action::MoveTextCursor { kind: TextMoveKind::Right, extend: shift }),
+                                _ => event.text.as_ref().and_then(|t| {
+                                    let s = t.as_str();
+                                    if !s.is_empty() && !s.chars().all(|c| c.is_control()) {
+                                        Some(Action::CommitText(s.to_string()))
+                                    } else { None }
+                                }),
+                            }
                         }
                     } else {
                         None

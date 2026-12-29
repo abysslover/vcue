@@ -108,6 +108,7 @@ pub(crate) fn paint_chapter_shot_inspector(
             focused_prefix: None,
             focused: editing_title,
             cursor_byte: title_cur,
+            affinity_before: state.text_cursor.affinity_before,
             selection: title_sel,
             ime_preedit: state.ime_preedit.as_deref(),
             bold: true,
@@ -239,6 +240,18 @@ pub(crate) fn paint_chapter_shot_inspector(
     );
     let (prompt_cur, prompt_sel) =
         state.text_cursor_for_paint(TextInputTarget::ShotPrompt, &shot.direction);
+    if editing_prompt {
+        state.text_cursor.last_multiline_metrics.set(Some(
+            crate::state_types::TextMultilineMetrics {
+                target: TextInputTarget::ShotPrompt,
+                max_w: (prompt_box[2] - prompt_box[0] - 16.0).max(16.0),
+                bold: false,
+                size_pct: 84,
+                scale: controls.scale,
+                font_px: controls.font_px,
+            },
+        ));
+    }
     controls.paint_editable_text(
         fs,
         swash,
@@ -256,6 +269,7 @@ pub(crate) fn paint_chapter_shot_inspector(
             focused_prefix: None,
             focused: editing_prompt,
             cursor_byte: prompt_cur,
+            affinity_before: state.text_cursor.affinity_before,
             selection: prompt_sel,
             ime_preedit: state.ime_preedit.as_deref(),
             bold: false,

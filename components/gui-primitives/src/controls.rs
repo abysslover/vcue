@@ -28,7 +28,7 @@ pub enum FilePickerKind {
 }
 
 /// Editable text field target for native IME / text input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextInputTarget {
     ActiveLineText,
     RepairInstruction,
@@ -151,11 +151,15 @@ pub enum Action {
     SetImePreedit(Option<String>),
     BackspaceText,
     DeleteTextForward,
+    DeleteTextWord { forward: bool },
     MoveTextCursor { kind: TextMoveKind, extend: bool },
+    MoveTextCursorTo { byte_pos: usize, preferred_x: Option<f32>, affinity_before: bool, extend: bool },
     SelectAllText,
     CopyText,
     CutText,
     PasteText,
+    TextUndo,
+    TextRedo,
     QueueRepair(usize),
     CancelRepair(usize, usize),
     Undo,
@@ -268,6 +272,7 @@ pub struct Controls {
     pub ratio_zones: Vec<RatioZone>,
     pub stage_zones: Vec<StageZone>,
     pub text_zones: Vec<TextZone>,
+    pub text_scroll: HashMap<TextInputTarget, (f32, f32)>,
     labels: HashMap<(String, bool, u16), (Buffer, f32)>,
     wrapped: HashMap<(String, bool, u16, u16), (Buffer, usize, f32)>,
     pub scale: f32,
