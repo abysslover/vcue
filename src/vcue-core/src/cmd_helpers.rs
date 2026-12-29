@@ -21,6 +21,30 @@ pub fn is_flag_true(args: &Value, key: &str) -> bool {
     args.get(key) == Some(&json!(true))
 }
 
+/// Strictly parses a boolean CLI flag (e.g. `--discard-active`, `--confirm-single-click`,
+/// `--film-builder`). Absent -> `Ok(false)`; bare flag or JSON bool -> `Ok(b)`; explicit
+/// `"true"`/`"false"` -> `Ok(true/false)`; any other value (such as `--discard-active gpu1`
+/// or `--discard-active 1`) -> `Err(...)` so callers reject it with exit 2 instead of falling
+/// through silently.
+pub(crate) fn parse_bool_flag(args: &Value, key: &str, flag: &str) -> Result<bool, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(false);
+    };
+    match val {
+        Value::Bool(b) => Ok(*b),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(format!(
+                "flag {flag} expects no value or boolean true/false; got '{s}'"
+            )),
+        },
+        other => Err(format!(
+            "flag {flag} expects no value or boolean true/false; got '{other}'"
+        )),
+    }
+}
+
 /// Parse an optional non-negative frame integer argument from CLI JSON args.
 pub fn parse_frame_arg(args: &Value, key: &str) -> Result<Option<u32>, String> {
     let Some(val) = args.get(key) else {

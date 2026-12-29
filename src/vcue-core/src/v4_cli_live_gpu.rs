@@ -3,6 +3,7 @@
 //! endpoint policy (permanently blocking `:18191`), MiniMax H3 film graph builder inputs, and
 //! full `--dry-run` graph output.
 
+use crate::cmd_helpers::parse_bool_flag;
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::v4_live_gpu::{
     discard_active_live_gpu_record, dry_run_single_live_gpu_job, inspect_active_live_gpu_job,
@@ -164,10 +165,18 @@ pub(crate) fn cmd_live_gpu_shot(
     if let Err(e) = validate_known_keys(args, ALLOWED_LIVE_GPU_SHOT_KEYS) {
         return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e);
     }
-    let confirmed = args
-        .get("confirm_single_click")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let confirmed = match parse_bool_flag(args, "confirm_single_click", "--confirm-single-click") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let discard_active = match parse_bool_flag(args, "discard_active", "--discard-active") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
+    let film_builder_flag = match parse_bool_flag(args, "film_builder", "--film-builder") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    };
     if !confirmed {
         return CommandOutcome::err(
             "live-gpu-shot",
@@ -176,10 +185,6 @@ pub(crate) fn cmd_live_gpu_shot(
             "live GPU submission refused: explicit --confirm-single-click flag is required",
         );
     }
-    let discard_active = args
-        .get("discard_active")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
     if discard_active {
         if opts.dry_run {
             let had_active = inspect_active_live_gpu_job(root)
@@ -300,10 +305,6 @@ pub(crate) fn cmd_live_gpu_shot(
         Ok(None) => None,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     };
-    let film_builder_flag = args
-        .get("film_builder")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
     let workflow_template = match parse_optional_path_arg(args, "workflow_template", "--workflow-template") {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),

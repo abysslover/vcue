@@ -1,6 +1,7 @@
 //! CLI handler for `vcue render-batch-queue` (multi-job sequential GPU queue ported from
 //! `q.py` + `go.py`, gated by `gpu_policy.json` `max_batch_jobs`).
 
+use crate::cmd_helpers::parse_bool_flag;
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::render_batch_queue::{
     discard_batch_active_checkpoint, dry_run_render_batch_queue, inspect_batch_active_checkpoint,
@@ -119,15 +120,15 @@ pub(crate) fn cmd_render_batch_queue(
         }
     }
 
-    let discard_active = args
-        .get("discard_active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let discard_active = match parse_bool_flag(args, "discard_active", "--discard-active") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    };
+    let confirmed = match parse_bool_flag(args, "confirm_single_click", "--confirm-single-click") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    };
     if discard_active {
-        let confirmed = args
-            .get("confirm_single_click")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         if !confirmed {
             return CommandOutcome::err(
                 "render-batch-queue",

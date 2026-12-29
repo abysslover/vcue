@@ -1,6 +1,7 @@
 //! CLI handler for `vcue live-gpu-still` (still-image generation & `ed.py`/`edit.py`-style
 //! correction job generation).
 
+use crate::cmd_helpers::parse_bool_flag;
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::still_image_correction::{
     absolutize_lexical_path, build_still_correction_jobs, dry_run_single_live_still_job,
@@ -303,10 +304,14 @@ pub(crate) fn cmd_live_gpu_still(
     }
 
     // Mode 2: Live single-still GPU submission (`comfy.py::still()`) or `--discard-active`
-    let confirmed = args
-        .get("confirm_single_click")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let confirmed = match parse_bool_flag(args, "confirm_single_click", "--confirm-single-click") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let discard_active = match parse_bool_flag(args, "discard_active", "--discard-active") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
     if !confirmed {
         return CommandOutcome::err(
             "live-gpu-still",
@@ -316,10 +321,6 @@ pub(crate) fn cmd_live_gpu_still(
         );
     }
 
-    let discard_active = args
-        .get("discard_active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     if discard_active {
         if opts.dry_run {
             let had_active = inspect_active_live_gpu_job(root).ok().flatten().is_some();

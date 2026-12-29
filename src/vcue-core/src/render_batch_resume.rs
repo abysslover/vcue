@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use vcue_job::{ExpectedMediaKind, LiveComfyAdapter, LivePollError, RenderBatchJob};
+use vcue_job::{ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter, LivePollError, RenderBatchJob};
 use vcue_model::{load_json, save_json_atomic, FileRef, Recipe, RoleBoundInput};
 
 pub(crate) const STAGE_SUBMISSION_UNCERTAIN: &str = "submission_uncertain";
@@ -69,6 +69,8 @@ pub fn discard_batch_active_checkpoint(
         );
     }
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let _gpu_lock = GpuMachineLock::try_acquire_for_machine(machine)
+        .map_err(|e| format!("discard active batch checkpoint refused: {e}"))?;
     let path = active_checkpoint_path(workspace_dir, machine);
     if !path.is_file() {
         return Ok((false, None));

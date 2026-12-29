@@ -535,3 +535,112 @@ fn r24_corrupt_checkpoint_moved_to_backup_on_discard_and_leading_dash_flag_value
     assert!(ok.ok, "queue after corrupt discard must succeed: {}", ok.human_text);
     assert!(ws.join("o/1.png").is_file());
 }
+
+// =========================================================================
+// R25 P2-1 & P2-2:
+// - P2-1: `render-batch-queue --discard-active` refuses while GpuMachineLock is held
+//         (leaves checkpoint untouched) and succeeds once the lock is released.
+// - P2-2: Non-boolean values on boolean flags (`--discard-active gpu1`,
+//         `--confirm-single-click gpu1`, `--film-builder gpu1`, numeric `1`/`0`, etc.)
+//         across all 3 commands return exit 2 with 0 submissions.
+// =========================================================================
+
+#[test]
+fn r25_p2_discard_blocked_while_gpu_lock_held_and_boolean_flags_reject_non_bool_values() {
+    let png = minimal_png([12, 34, 56]);
+    let srv = R24Server::start(Duration::from_millis(50), png.clone());
+    let (ws, pol, tmp) = setup_ws("r25_p2", &srv.url());
+    let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
+
+    fs::create_dir_all(ws.join("pose")).unwrap();
+    let src = ws.join("pose/src.png");
+    fs::write(&src, &png).unwrap();
+    let jpath = ws.join("j.json");
+    fs::write(
+        &jpath,
+        json!([{"out": "o/1.png", "make": "still", "args": {"prompt": "one", "images": [src.display().to_string()], "seed": 1}}]).to_string(),
+    )
+    .unwrap();
+
+    let (ws_s, j_s, ep_s) = (
+        ws.display().to_string(),
+        jpath.display().to_string(),
+        srv.url(),
+    );
+
+    // Write an active batch checkpoint
+    let ckpt = ws.join("work/render_batch_active_gpu1.json");
+    fs::create_dir_all(ws.join("work")).unwrap();
+    let ckpt_body = json!({
+        "out": "o/1.png", "make": "still", "prompt_id": "00000000-0000-5000-8000-000000000001",
+        "endpoint": ep_s, "workflow_sha": "deadbeef", "prompt": "one", "seed": 1,
+        "inputs": [], "role_inputs": [], "shot_id": null, "tier": null,
+        "started_at": "2026-12-29T00:00:00Z", "stage": "submission_confirmed"
+    })
+    .to_string();
+    fs::write(&ckpt, &ckpt_body).unwrap();
+
+    // P2-1: Hold GpuMachineLock for gpu1 -> --discard-active MUST refuse & preserve checkpoint!
+    let held_lock = GpuMachineLock::acquire_for_machine("gpu1").unwrap();
+    let blocked = invoke_cli(&[
+        "render-batch-queue",
+        "--root",
+        &ws_s,
+        "--discard-active",
+        "--confirm-single-click",
+    ]);
+    assert!(!blocked.ok, "discard must be refused while gpu1 lock is held");
+    assert!(
+        ckpt.is_file(),
+        "checkpoint file must remain untouched while gpu1 lock is held"
+    );
+    assert_eq!(fs::read_to_string(&ckpt).unwrap(), ckpt_body);
+
+    // Release GpuMachineLock -> --discard-active MUST succeed and clear checkpoint!
+    drop(held_lock);
+    let cleared = invoke_cli(&[
+        "render-batch-queue",
+        "--root",
+        &ws_s,
+        "--discard-active",
+        "--confirm-single-click",
+    ]);
+    assert!(
+        cleared.ok,
+        "discard must succeed once gpu1 lock is released: {}",
+        cleared.human_text
+    );
+    assert_eq!(cleared.data["discarded"], json!(true));
+    assert!(!ckpt.is_file());
+
+    // Re-create checkpoint to confirm P2-2 rejections do NOT touch it AND submit 0 jobs
+    fs::write(&ckpt, &ckpt_body).unwrap();
+
+    // P2-2: Non-boolean values on boolean flags across all 3 commands -> exit 2, 0 POSTs!
+    let bad_bool_cases: &[&[&str]] = &[
+        // render-batch-queue
+        &["render-batch-queue", "--root", &ws_s, "--discard-active", "gpu1", "--confirm-single-click", "--jobs", &j_s, "--endpoint", &ep_s],
+        &["render-batch-queue", "--root", &ws_s, "--discard-active", "1", "--confirm-single-click", "--jobs", &j_s, "--endpoint", &ep_s],
+        &["render-batch-queue", "--root", &ws_s, "--confirm-single-click", "gpu1", "--jobs", &j_s, "--endpoint", &ep_s],
+        &["render-batch-queue", "--root", &ws_s, "--discard-active", "--confirm-single-click", "yes"],
+        // live-gpu-shot
+        &["live-gpu-shot", "--root", &ws_s, "--discard-active", "gpu1", "--confirm-single-click", "--shot", SAMPLE_SHOT1_ID, "--endpoint", &ep_s],
+        &["live-gpu-shot", "--root", &ws_s, "--confirm-single-click", "gpu1", "--shot", SAMPLE_SHOT1_ID, "--endpoint", &ep_s],
+        &["live-gpu-shot", "--root", &ws_s, "--film-builder", "gpu1", "--confirm-single-click", "--shot", SAMPLE_SHOT1_ID, "--endpoint", &ep_s],
+        &["live-gpu-shot", "--root", &ws_s, "--film-builder", "1", "--confirm-single-click", "--shot", SAMPLE_SHOT1_ID, "--endpoint", &ep_s],
+        // live-gpu-still
+        &["live-gpu-still", "--root", &ws_s, "--discard-active", "gpu1", "--confirm-single-click", "--image", "pose/src.png", "--change", "x", "--endpoint", &ep_s],
+        &["live-gpu-still", "--root", &ws_s, "--confirm-single-click", "gpu1", "--image", "pose/src.png", "--change", "x", "--endpoint", &ep_s],
+        &["live-gpu-still", "--root", &ws_s, "--discard-active", "0", "--confirm-single-click", "--image", "pose/src.png", "--change", "x", "--endpoint", &ep_s],
+    ];
+    for argv in bad_bool_cases {
+        let out = invoke_cli(argv);
+        assert_eq!(
+            out.exit_code, 2,
+            "non-boolean value must exit 2 for {:?}, got exit={} msg={}",
+            argv, out.exit_code, out.human_text
+        );
+    }
+    assert_eq!(srv.posts(), 0, "0 POSTs allowed on invalid boolean flag values");
+    assert!(ckpt.is_file(), "checkpoint must remain intact on rejected commands");
+}
