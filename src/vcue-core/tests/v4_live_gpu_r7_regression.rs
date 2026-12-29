@@ -381,11 +381,8 @@ fn e1_edit_during_render_survives_intact() {
         p_after.lines[0].text, "edited dialogue during render",
         "concurrent dialogue edit must survive render commit"
     );
-    assert_eq!(
-        hi_after.undo_stack.len(),
-        2,
-        "both user undo entry and live GPU undo entry must survive"
-    );
+    assert_eq!(hi_after.undo_stack.len(), 1, "only user undo entry survives");
+    assert_eq!(hi_after.undo_stack[0].label, "user edit during render");
     assert!(p_after.take(&rep.take_id).is_some());
 }
 

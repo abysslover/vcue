@@ -167,14 +167,14 @@ fn p0_1_detached_splice_and_merge_preserve_concurrent_user_edits() {
         .candidate_take_ids
         .contains(&cand_take_id));
 
-    // Undo reverts ONLY the repair merge while keeping the concurrent user edits!
+    // Undo preserves concurrent user edits and keeps produced candidate takes in the catalog!
     undo_v4(&dir, &mut reloaded_p, &mut reloaded_h).expect("undo merged repair");
     assert_eq!(reloaded_p.chapter.title, "동시 편집된 챕터 제목");
     assert_eq!(
         reloaded_p.line("line_god_01").unwrap().text,
         "동시 편집된 대사 텍스트"
     );
-    assert!(reloaded_p.take(&cand_take_id).is_none());
+    assert!(reloaded_p.take(&cand_take_id).is_some());
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn p0_4_monotonic_take_ids_after_undo_and_hash_bound_seam_review_gate() {
     .expect("mark c1 after");
 
     undo_v4(&dir, &mut project, &mut history).expect("undo c1 creation");
-    assert!(project.take(&c1.candidate_take_id).is_none());
+    assert!(project.take(&c1.candidate_take_id).is_some());
 
     // 2. Create second candidate (failed seam in compare mode) AFTER Undo ->
     // MUST get a strictly higher monotonic ID, MUST NOT overwrite c1's MP4, and MUST NOT inherit c1's review!
@@ -391,9 +391,14 @@ fn p0_4_monotonic_take_ids_after_undo_and_hash_bound_seam_review_gate() {
         c2.candidate_take_id, c1.candidate_take_id,
         "take ID must never be reused after Undo"
     );
-    assert_ne!(
+    assert_eq!(
         c2.repair_id, c1.repair_id,
-        "repair ID must never be reused after Undo"
+        "compare mode attaches c2 onto the preserved repair without losing c1"
+    );
+    assert_ne!(
+        vcue_core::allocate_next_repair_id(&project, &mut history, SAMPLE_SHOT2_ID),
+        c1.repair_id,
+        "next allocated repair ID must remain strictly monotonic after Undo"
     );
     assert_eq!(
         fs::read(&c1_path).unwrap(),

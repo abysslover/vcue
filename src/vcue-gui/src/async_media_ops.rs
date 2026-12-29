@@ -13,7 +13,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use vcue_core::{merge_external_disk_project, validate_chapter_line_timings};
+use vcue_core::{
+    apply_redo_preserving_media, apply_undo_preserving_media, merge_external_disk_project,
+    validate_chapter_line_timings,
+};
 use vcue_model::{ProjectHistoryV4, ProjectV4, Take};
 use vcue_splice::{FrameRingBuffer, ProxyFrameWindow};
 
@@ -157,23 +160,19 @@ impl WorkbenchState {
         let old_project = self.project.clone();
         let old_history = self.history.clone();
         let Some((label, entry_epoch, mut restored)) =
-            self.history.undo_with_epoch(old_project.clone())
+            apply_undo_preserving_media(&old_project, &mut self.history)
         else {
+            self.history = old_history;
             return Err(UndoRedoError::Empty);
         };
         self.rebase_snapshot_with_external_diffs(entry_epoch, &mut restored);
         if let Err(e) = restored.validate() {
             self.history = old_history;
-            return Err(UndoRedoError::Failed(format!(
-                "undo snapshot failed validation: {e}"
-            )));
+            return Err(UndoRedoError::Failed(format!("undo snapshot failed validation: {e}")));
         }
         self.project = restored;
         match self.persist_workspace_or_defer() {
-            Ok(outcome) => {
-                self.prune_external_diff_log();
-                Ok((label, outcome))
-            }
+            Ok(outcome) => { self.prune_external_diff_log(); Ok((label, outcome)) }
             Err(e) => {
                 self.project = old_project;
                 self.history = old_history;
@@ -182,29 +181,23 @@ impl WorkbenchState {
         }
     }
 
-    /// Perform persistent Redo via 3-way disk-aware merge save, preserving any externally added
-    /// takes/repairs/selections that arrived after this redo snapshot was recorded.
     pub(crate) fn redo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
         let old_project = self.project.clone();
         let old_history = self.history.clone();
         let Some((label, entry_epoch, mut restored)) =
-            self.history.redo_with_epoch(old_project.clone())
+            apply_redo_preserving_media(&old_project, &mut self.history)
         else {
+            self.history = old_history;
             return Err(UndoRedoError::Empty);
         };
         self.rebase_snapshot_with_external_diffs(entry_epoch, &mut restored);
         if let Err(e) = restored.validate() {
             self.history = old_history;
-            return Err(UndoRedoError::Failed(format!(
-                "redo snapshot failed validation: {e}"
-            )));
+            return Err(UndoRedoError::Failed(format!("redo snapshot failed validation: {e}")));
         }
         self.project = restored;
         match self.persist_workspace_or_defer() {
-            Ok(outcome) => {
-                self.prune_external_diff_log();
-                Ok((label, outcome))
-            }
+            Ok(outcome) => { self.prune_external_diff_log(); Ok((label, outcome)) }
             Err(e) => {
                 self.project = old_project;
                 self.history = old_history;
@@ -245,7 +238,9 @@ impl WorkbenchState {
         let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
         let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let (label, outcome) = if self.is_demo {
-            let Some((lbl, prev)) = self.history.undo(self.project.clone()) else {
+            let Some((lbl, _, prev)) =
+                apply_undo_preserving_media(&self.project, &mut self.history)
+            else {
                 self.status_line = self.i18n.t("status.undo_empty").to_string();
                 return;
             };
@@ -304,7 +299,9 @@ impl WorkbenchState {
         let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
         let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let (label, outcome) = if self.is_demo {
-            let Some((lbl, next)) = self.history.redo(self.project.clone()) else {
+            let Some((lbl, _, next)) =
+                apply_redo_preserving_media(&self.project, &mut self.history)
+            else {
                 self.status_line = self.i18n.t("status.redo_empty").to_string();
                 return;
             };

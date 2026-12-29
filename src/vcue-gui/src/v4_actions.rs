@@ -597,7 +597,14 @@ impl WorkbenchState {
     fn action_quit(&mut self, force: bool) -> bool {
         if self.async_ui.pending_workspace_save && !self.is_demo && self.project_loaded {
             if let Err(e) = self.flush_pending_workspace_save_blocking() {
-                self.status_line = self.i18n.tf("status.quit_save_failed", &[("err", &e)]);
+                let short_err: String = if crate::disk_watch::is_lock_busy_err(&e) {
+                    self.i18n.t("status.quit_lock_busy").to_string()
+                } else {
+                    e.lines().next().unwrap_or(&e).chars().take(60).collect()
+                };
+                self.status_line = self
+                    .i18n
+                    .tf("status.quit_save_failed", &[("err", &short_err)]);
                 if !self.pending_quit_confirm {
                     self.pending_quit_confirm = true;
                     return false;

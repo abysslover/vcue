@@ -632,7 +632,6 @@ pub fn register_stitched_segmented_take(
             shot_id, shot.duration_frames, stitched.frame_count
         ));
     }
-    let pre_snapshot = project.clone();
     let prev_approved = shot.approved_take_id.clone();
 
     let shot_slug = slugify_id(shot_id);
@@ -744,7 +743,6 @@ pub fn register_stitched_segmented_take(
             shot_mut.selected_take_id = Some(take_id.clone());
         }
     }
-    history.push_undo(format!("구간 이어붙이기 등록: {} ({take_id})", shot.id), pre_snapshot);
     save_v4_workspace_pair_unlocked(workspace_dir, &project, &history)?;
 
     let approved_unchanged = project

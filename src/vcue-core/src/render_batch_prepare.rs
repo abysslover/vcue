@@ -6,7 +6,7 @@ use crate::still_image_correction::{
     normalize_lexical_path, preserve_bytes_unique, validate_safe_user_output_path,
     write_bytes_create_new,
 };
-use crate::v4_keyframe_ops::attach_shot_first_frame;
+use crate::v4_keyframe_ops::attach_shot_first_frame_without_undo;
 use crate::v4_live_gpu_film::{
     validate_and_hash_image_file, validate_and_hash_mp4_file, validate_and_hash_wav_file,
 };
@@ -722,7 +722,7 @@ pub(crate) fn register_output_in_project(
     };
 
     if make.eq_ignore_ascii_case("still") {
-        let _cand = attach_shot_first_frame(
+        let _cand = attach_shot_first_frame_without_undo(
             workspace_dir,
             &mut project,
             &mut history,
@@ -732,7 +732,6 @@ pub(crate) fn register_output_in_project(
         )?;
         save_v4_workspace_pair_unlocked(workspace_dir, &project, &history)?;
     } else {
-        let pre_snapshot = project.clone();
         let tier_used = parse_tier_opt(tier);
         let shot_slug = slugify_id(&shot_latest.id);
         let (video_rel, video_abs) = loop {
@@ -785,10 +784,6 @@ pub(crate) fn register_output_in_project(
                 shot_mut.selected_take_id = Some(take_id.clone());
             }
         }
-        history.push_undo(
-            format!("배치 GPU 생성: {} ({take_id})", shot_latest.id),
-            pre_snapshot,
-        );
         save_v4_workspace_pair_unlocked(workspace_dir, &project, &history)?;
     }
     Ok(())

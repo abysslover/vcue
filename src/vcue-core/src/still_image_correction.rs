@@ -10,7 +10,7 @@ pub use crate::still_image_correction_jobs::{
     StillCorrectionEntry, StillCorrectionJobItem, CORRECTION_CAMERA_SUFFIX,
     CORRECTION_KEEP_PREFIX, CORRECTION_NATURAL_SUFFIX,
 };
-use crate::v4_keyframe_ops::attach_shot_first_frame;
+use crate::v4_keyframe_ops::attach_shot_first_frame_without_undo;
 use crate::v4_live_gpu_film::{read_and_validate_prompt_file, validate_and_hash_image_file};
 use crate::v4_live_gpu_lock::{
     build_temp_download_path, check_server_still_knows_job, clear_active_live_gpu_job,
@@ -633,7 +633,7 @@ pub fn submit_single_live_still_job(
         let prev_approved = shot_now.approved_take_id.clone();
         let prev_approved_kf = shot_now.approved_first_frame_id.clone();
 
-        let cand = match attach_shot_first_frame(
+        let cand = match attach_shot_first_frame_without_undo(
             workspace_dir,
             &mut project,
             &mut history,

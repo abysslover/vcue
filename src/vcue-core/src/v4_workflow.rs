@@ -34,9 +34,10 @@ pub use crate::v4_repair::{
     CandidateBuildReport, DetachedSpliceResult,
 };
 pub use crate::v4_workspace_merge::{
-    save_v4_workspace_pair_merging_disk, save_v4_workspace_pair_merging_disk_with_report,
-    save_v4_workspace_pair_merging_disk_with_timeout,
-    workspace_project_sha256,
+    apply_redo_preserving_media, apply_undo_preserving_media, is_automated_registration_undo_label,
+    preserve_media_on_history_restore, save_v4_workspace_pair_merging_disk,
+    save_v4_workspace_pair_merging_disk_with_report,
+    save_v4_workspace_pair_merging_disk_with_timeout, workspace_project_sha256,
 };
 use crate::v4_workspace_merge::WorkspaceLockGuard;
 
@@ -358,37 +359,45 @@ pub fn approve_selected_take(
     Ok(sel_id)
 }
 
-/// Restore the latest undo snapshot from `history` and atomically persist both
-/// `vcue_project.json` and `vcue_history.json` (works identically across process restarts).
+/// Restore the latest non-automated undo snapshot from `history`, preserving all existing
+/// takes/repairs/keyframes, and atomically persist both `vcue_project.json` and
+/// `vcue_history.json` (works identically across process restarts).
 pub fn undo_v4(
     root: &Path,
     project: &mut ProjectV4,
     history: &mut ProjectHistoryV4,
 ) -> Result<String, String> {
-    let Some((label, restored)) = history.undo(project.clone()) else {
+    let old_history = history.clone();
+    let Some((label, _epoch, restored)) = apply_undo_preserving_media(project, history) else {
+        *history = old_history;
         return Err("되돌릴 작업 이력이 없습니다".to_string());
     };
-    restored
-        .validate()
-        .map_err(|e| format!("undo snapshot failed validation: {e}"))?;
+    if let Err(e) = restored.validate() {
+        *history = old_history;
+        return Err(format!("undo snapshot failed validation: {e}"));
+    }
     *project = restored;
     save_v4_workspace_pair(root, project, history)?;
     Ok(label)
 }
 
-/// Restore the latest redo snapshot from `history` and atomically persist both
-/// `vcue_project.json` and `vcue_history.json`.
+/// Restore the latest non-automated redo snapshot from `history`, preserving all existing
+/// takes/repairs/keyframes, and atomically persist both `vcue_project.json` and
+/// `vcue_history.json`.
 pub fn redo_v4(
     root: &Path,
     project: &mut ProjectV4,
     history: &mut ProjectHistoryV4,
 ) -> Result<String, String> {
-    let Some((label, restored)) = history.redo(project.clone()) else {
+    let old_history = history.clone();
+    let Some((label, _epoch, restored)) = apply_redo_preserving_media(project, history) else {
+        *history = old_history;
         return Err("다시 실행할 작업 이력이 없습니다".to_string());
     };
-    restored
-        .validate()
-        .map_err(|e| format!("redo snapshot failed validation: {e}"))?;
+    if let Err(e) = restored.validate() {
+        *history = old_history;
+        return Err(format!("redo snapshot failed validation: {e}"));
+    }
     *project = restored;
     save_v4_workspace_pair(root, project, history)?;
     Ok(label)

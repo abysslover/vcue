@@ -8,7 +8,7 @@
 use crate::v4_live_gpu_lock::{canonical_ws_key, open_lock_file, OsFileLock};
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
 use crate::v4_workspace_merge_ops::{merge_external_disk_history, merge_external_disk_project};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
@@ -175,15 +175,23 @@ pub fn save_v4_workspace_pair_merging_disk_with_report(
 
     if let Some(exp) = expected_disk_sha {
         if current_disk_sha.as_deref() != Some(exp) && project_path.is_file() {
+            let disk_proj = ProjectV4::load(&project_path).map_err(|e| {
+                format!(
+                    "refusing to overwrite modified {} that could not be loaded: {e}",
+                    PROJECT_V4_FILENAME
+                )
+            })?;
+            disk_proj.validate().map_err(|e| {
+                format!(
+                    "refusing to overwrite modified {} that failed validation: {e}",
+                    PROJECT_V4_FILENAME
+                )
+            })?;
             if let Ok(disk_hist) = ProjectHistoryV4::load(&history_path) {
                 merge_external_disk_history(&disk_hist, history);
             }
-            if let Ok(disk_proj) = ProjectV4::load(&project_path) {
-                if disk_proj.validate().is_ok() {
-                    merge_external_disk_project(base_project, &disk_proj, project, history);
-                    merged_disk_proj = Some(disk_proj);
-                }
-            }
+            merge_external_disk_project(base_project, &disk_proj, project, history);
+            merged_disk_proj = Some(disk_proj);
         }
     }
 
@@ -192,6 +200,163 @@ pub fn save_v4_workspace_pair_merging_disk_with_report(
     let new_sha = workspace_project_sha256(root)
         .ok_or_else(|| format!("saved {} but failed to compute SHA-256", project_path.display()))?;
     Ok((new_sha, merged_disk_proj))
+}
+
+/// Returns `true` if `label` identifies a legacy automated batch/GPU registration undo entry
+/// that must be skipped during user Undo/Redo so background queue runs never undo generated takes.
+pub fn is_automated_registration_undo_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    trimmed.starts_with("배치 GPU 생성")
+        || trimmed.starts_with("Batch GPU")
+        || trimmed.starts_with("실시간 GPU 생성")
+        || trimmed.starts_with("구간 이어붙이기 등록")
+}
+
+/// Preserve all existing takes, repairs, first-frame candidates, and newly-registered shot
+/// take/keyframe selections when restoring a snapshot via Undo or Redo so history navigation
+/// never deletes produced or externally registered media from the project catalog (works across
+/// restarts, CLI, Desktop GUI, and Web Studio without relying on in-memory diff logs).
+pub fn preserve_media_on_history_restore(current: &ProjectV4, restored: &mut ProjectV4) {
+    let restored_orig_take_ids: BTreeSet<String> =
+        restored.takes.iter().map(|t| t.id.clone()).collect();
+    let valid_shots: BTreeSet<String> = restored.shots.iter().map(|s| s.id.clone()).collect();
+
+    let mut reinserted_takes: BTreeSet<String> = BTreeSet::new();
+    for cur_take in &current.takes {
+        if !restored_orig_take_ids.contains(&cur_take.id)
+            && valid_shots.contains(&cur_take.shot_id)
+            && restored.take(&cur_take.id).is_none()
+        {
+            restored.takes.push(cur_take.clone());
+            reinserted_takes.insert(cur_take.id.clone());
+        }
+    }
+
+    let take_ids: BTreeSet<String> = restored.takes.iter().map(|t| t.id.clone()).collect();
+    for cur_rep in &current.repairs {
+        if let Some(rep_mut) = restored.repair_mut(&cur_rep.id) {
+            for cid in &cur_rep.candidate_take_ids {
+                if take_ids.contains(cid) && !rep_mut.candidate_take_ids.iter().any(|x| x == cid) {
+                    rep_mut.candidate_take_ids.push(cid.clone());
+                }
+            }
+            continue;
+        }
+        let refs_ok = take_ids.contains(&cur_rep.base_take_id)
+            && cur_rep
+                .candidate_take_ids
+                .iter()
+                .all(|cid| take_ids.contains(cid))
+            && cur_rep
+                .chosen_take_id
+                .as_deref()
+                .is_none_or(|cid| take_ids.contains(cid));
+        if refs_ok {
+            restored.repairs.push(cur_rep.clone());
+        }
+    }
+
+    if !reinserted_takes.is_empty() {
+        loop {
+            let valid_takes: BTreeSet<String> =
+                restored.takes.iter().map(|t| t.id.clone()).collect();
+            let valid_repairs: BTreeSet<String> =
+                restored.repairs.iter().map(|r| r.id.clone()).collect();
+            let before = restored.takes.len();
+            restored.takes.retain(|t| {
+                !reinserted_takes.contains(&t.id)
+                    || (t
+                        .parent_take_id
+                        .as_deref()
+                        .is_none_or(|p| valid_takes.contains(p))
+                        && t
+                            .repair_id
+                            .as_deref()
+                            .is_none_or(|r| valid_repairs.contains(r)))
+            });
+            if restored.takes.len() == before {
+                break;
+            }
+        }
+    }
+
+    let take_shots: Vec<(String, String)> = restored
+        .takes
+        .iter()
+        .map(|t| (t.id.clone(), t.shot_id.clone()))
+        .collect();
+    let take_belongs = |tid: &str, sid: &str| {
+        take_shots.iter().any(|(id, s)| id == tid && s == sid)
+    };
+    for shot in &mut restored.shots {
+        let Some(cur_shot) = current.shot(&shot.id) else {
+            continue;
+        };
+        let orig_kf_ids: BTreeSet<String> =
+            shot.first_frames.iter().map(|k| k.id.clone()).collect();
+        for cur_kf in &cur_shot.first_frames {
+            if !orig_kf_ids.contains(&cur_kf.id) {
+                shot.first_frames.push(cur_kf.clone());
+            }
+        }
+        if let Some(cur_sel) = cur_shot.selected_take_id.as_deref() {
+            if !restored_orig_take_ids.contains(cur_sel) && take_belongs(cur_sel, &shot.id) {
+                shot.selected_take_id = Some(cur_sel.to_string());
+            }
+        }
+        if let Some(cur_app) = cur_shot.approved_take_id.as_deref() {
+            if !restored_orig_take_ids.contains(cur_app) && take_belongs(cur_app, &shot.id) {
+                shot.approved_take_id = Some(cur_app.to_string());
+            }
+        }
+        if let Some(cur_sel_kf) = cur_shot.selected_first_frame_id.as_deref() {
+            if !orig_kf_ids.contains(cur_sel_kf) && shot.first_frame(cur_sel_kf).is_some() {
+                shot.selected_first_frame_id = Some(cur_sel_kf.to_string());
+            }
+        }
+        if let Some(cur_app_kf) = cur_shot.approved_first_frame_id.as_deref() {
+            if !orig_kf_ids.contains(cur_app_kf) && shot.first_frame(cur_app_kf).is_some() {
+                shot.approved_first_frame_id = Some(cur_app_kf.to_string());
+            }
+        }
+    }
+}
+
+/// Pop the latest non-automated undo snapshot from `history`, skipping legacy automated
+/// batch/GPU registration entries, and preserve all takes/repairs/first-frames currently
+/// present in `current`.
+pub fn apply_undo_preserving_media(
+    current: &ProjectV4,
+    history: &mut ProjectHistoryV4,
+) -> Option<(String, u64, ProjectV4)> {
+    while history
+        .undo_stack
+        .last()
+        .is_some_and(|e| is_automated_registration_undo_label(&e.label))
+    {
+        history.undo_stack.pop();
+    }
+    let (label, epoch, mut restored) = history.undo_with_epoch(current.clone())?;
+    preserve_media_on_history_restore(current, &mut restored);
+    Some((label, epoch, restored))
+}
+
+/// Pop the latest non-automated redo snapshot from `history` and preserve all
+/// takes/repairs/first-frames currently present in `current`.
+pub fn apply_redo_preserving_media(
+    current: &ProjectV4,
+    history: &mut ProjectHistoryV4,
+) -> Option<(String, u64, ProjectV4)> {
+    while history
+        .redo_stack
+        .last()
+        .is_some_and(|e| is_automated_registration_undo_label(&e.label))
+    {
+        history.redo_stack.pop();
+    }
+    let (label, epoch, mut restored) = history.redo_with_epoch(current.clone())?;
+    preserve_media_on_history_restore(current, &mut restored);
+    Some((label, epoch, restored))
 }
 
 #[cfg(test)]

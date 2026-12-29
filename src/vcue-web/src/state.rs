@@ -298,14 +298,19 @@ impl WebStudioState {
         Ok(())
     }
 
-    pub(crate) fn reload_if_project_changed_on_disk(&mut self) {
+    pub(crate) fn try_reload_if_project_changed_on_disk(&mut self) -> Result<(), String> {
         if self.is_demo || !self.project_loaded {
-            return;
+            return Ok(());
         }
         let disk_sha = workspace_project_sha256(&self.workspace_dir);
         if disk_sha.is_some() && disk_sha != self.last_saved_project_sha {
-            let _ = self.reload_project_and_history_from_disk();
+            self.reload_project_and_history_from_disk()?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn reload_if_project_changed_on_disk(&mut self) {
+        let _ = self.try_reload_if_project_changed_on_disk();
     }
 
     pub fn persist_workspace(&mut self) -> Result<(), String> {
@@ -377,24 +382,28 @@ impl WebStudioState {
             self.project_rev = self.project_rev.saturating_add(1);
             project_changed = true;
             if p_sig != (0, 0, 0) {
-                if let Ok((p, mut h, hist_warn)) =
-                    load_v4_workspace_recovering_history(&self.workspace_dir)
-                {
-                    let mut errs = Vec::new();
-                    if let Some(w) = hist_warn {
-                        errs.push(w);
+                match load_v4_workspace_recovering_history(&self.workspace_dir) {
+                    Ok((p, mut h, hist_warn)) => {
+                        let mut errs = Vec::new();
+                        if let Some(w) = hist_warn { errs.push(w); }
+                        if let Some(note) = h.interrupted_job_note.take() {
+                            errs.push(self.i18n.tf("status.interrupted_job", &[("note", &note)]));
+                        }
+                        self.project = p;
+                        self.history = h;
+                        self.project_loaded = true;
+                        self.missing_project = false;
+                        self.base_load_errors = errs;
+                        self.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
+                        self.last_saved_project_snapshot = Some(self.project.clone());
+                        self.refresh_derived();
                     }
-                    if let Some(note) = h.interrupted_job_note.take() {
-                        errs.push(self.i18n.tf("status.interrupted_job", &[("note", &note)]));
+                    Err(e) => {
+                        let msg = format!("Failed to reload {PROJECT_V4_FILENAME}: {e}");
+                        self.base_load_errors = vec![msg.clone()];
+                        self.load_errors = vec![msg.clone()];
+                        self.status_message = self.i18n.tf("status.error", &[("message", &msg)]);
                     }
-                    self.project = p;
-                    self.history = h;
-                    self.project_loaded = true;
-                    self.missing_project = false;
-                    self.base_load_errors = errs;
-                    self.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
-                    self.last_saved_project_snapshot = Some(self.project.clone());
-                    self.refresh_derived();
                 }
             }
         }

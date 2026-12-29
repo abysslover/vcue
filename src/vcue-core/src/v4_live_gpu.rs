@@ -660,7 +660,6 @@ pub fn submit_single_live_gpu_job(
         })?
         .clone();
 
-    let pre_snapshot = project.clone();
     let prev_approved = shot_latest.approved_take_id.clone();
     let expected_frame_count = shot_latest.duration_frames;
     let frame_count_mismatch = probed.frame_count != expected_frame_count;
@@ -761,10 +760,6 @@ pub fn submit_single_live_gpu_job(
         None
     };
 
-    history.push_undo(
-        format!("실시간 GPU 생성: {} ({take_id})", shot_latest.id),
-        pre_snapshot,
-    );
     if let Err(e) = save_v4_workspace_pair_unlocked(workspace_dir, &project, &history) {
         let _ = fs::remove_file(&video_abs_path);
         clear_active_live_gpu_job(workspace_dir);
