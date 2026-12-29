@@ -34,7 +34,8 @@ pub use crate::v4_repair::{
     CandidateBuildReport, DetachedSpliceResult,
 };
 pub use crate::v4_workspace_merge::{
-    save_v4_workspace_pair_merging_disk, save_v4_workspace_pair_merging_disk_with_timeout,
+    save_v4_workspace_pair_merging_disk, save_v4_workspace_pair_merging_disk_with_report,
+    save_v4_workspace_pair_merging_disk_with_timeout,
     workspace_project_sha256,
 };
 use crate::v4_workspace_merge::WorkspaceLockGuard;

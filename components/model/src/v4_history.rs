@@ -37,7 +37,7 @@ impl SeamReviewProgress {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryEntry {
     pub label: String,
@@ -45,14 +45,29 @@ pub struct HistoryEntry {
     pub snapshot: Option<ProjectV4>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_file: Option<String>,
+    #[serde(skip)]
+    pub epoch: u64,
+}
+
+impl PartialEq for HistoryEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label
+            && self.snapshot == other.snapshot
+            && self.snapshot_file == other.snapshot_file
+    }
 }
 
 impl HistoryEntry {
     pub fn new(label: impl Into<String>, snapshot: ProjectV4) -> Self {
+        Self::new_with_epoch(label, snapshot, 0)
+    }
+
+    pub fn new_with_epoch(label: impl Into<String>, snapshot: ProjectV4, epoch: u64) -> Self {
         Self {
             label: label.into(),
             snapshot: Some(snapshot),
             snapshot_file: None,
+            epoch,
         }
     }
 
@@ -105,6 +120,8 @@ pub struct ProjectHistoryV4 {
     pub source_plan_path: Option<String>,
     #[serde(skip)]
     pub workspace_dir: Option<PathBuf>,
+    #[serde(skip)]
+    pub current_epoch: u64,
 }
 
 impl PartialEq for ProjectHistoryV4 {
@@ -248,6 +265,7 @@ impl ProjectHistoryV4 {
             interrupted_job_note: None,
             source_plan_path: None,
             workspace_dir: None,
+            current_epoch: 0,
         }
     }
 
@@ -507,7 +525,8 @@ impl ProjectHistoryV4 {
     /// Pushes a pre-mutation `ProjectV4` snapshot onto `undo_stack` (capped at 32 entries)
     /// and clears `redo_stack`.
     pub fn push_undo(&mut self, label: impl Into<String>, snapshot: ProjectV4) {
-        self.undo_stack.push(HistoryEntry::new(label, snapshot));
+        self.undo_stack
+            .push(HistoryEntry::new_with_epoch(label, snapshot, self.current_epoch));
         if self.undo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.undo_stack.len() - MAX_UNDO_ENTRIES;
             self.undo_stack.drain(0..excess);
@@ -515,32 +534,50 @@ impl ProjectHistoryV4 {
         self.redo_stack.clear();
     }
 
-    /// Pops the latest undo entry, pushing `current` onto `redo_stack`.
-    pub fn undo(&mut self, current: ProjectV4) -> Option<(String, ProjectV4)> {
+    /// Pops the latest undo entry with its recording `epoch`, pushing `current` onto `redo_stack`.
+    pub fn undo_with_epoch(&mut self, current: ProjectV4) -> Option<(String, u64, ProjectV4)> {
         let idx = self.undo_stack.len().checked_sub(1)?;
         let restored = self.undo_stack[idx].resolve_snapshot(self.workspace_dir.as_deref())?;
         let entry = self.undo_stack.pop()?;
-        self.redo_stack
-            .push(HistoryEntry::new(entry.label.clone(), current));
+        self.redo_stack.push(HistoryEntry::new_with_epoch(
+            entry.label.clone(),
+            current,
+            self.current_epoch,
+        ));
         if self.redo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.redo_stack.len() - MAX_UNDO_ENTRIES;
             self.redo_stack.drain(0..excess);
         }
-        Some((entry.label, restored))
+        Some((entry.label, entry.epoch, restored))
     }
 
-    /// Pops the latest redo entry, pushing `current` onto `undo_stack`.
-    pub fn redo(&mut self, current: ProjectV4) -> Option<(String, ProjectV4)> {
+    /// Pops the latest undo entry, pushing `current` onto `redo_stack`.
+    pub fn undo(&mut self, current: ProjectV4) -> Option<(String, ProjectV4)> {
+        self.undo_with_epoch(current)
+            .map(|(label, _epoch, restored)| (label, restored))
+    }
+
+    /// Pops the latest redo entry with its recording `epoch`, pushing `current` onto `undo_stack`.
+    pub fn redo_with_epoch(&mut self, current: ProjectV4) -> Option<(String, u64, ProjectV4)> {
         let idx = self.redo_stack.len().checked_sub(1)?;
         let restored = self.redo_stack[idx].resolve_snapshot(self.workspace_dir.as_deref())?;
         let entry = self.redo_stack.pop()?;
-        self.undo_stack
-            .push(HistoryEntry::new(entry.label.clone(), current));
+        self.undo_stack.push(HistoryEntry::new_with_epoch(
+            entry.label.clone(),
+            current,
+            self.current_epoch,
+        ));
         if self.undo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.undo_stack.len() - MAX_UNDO_ENTRIES;
             self.undo_stack.drain(0..excess);
         }
-        Some((entry.label, restored))
+        Some((entry.label, entry.epoch, restored))
+    }
+
+    /// Pops the latest redo entry, pushing `current` onto `undo_stack`.
+    pub fn redo(&mut self, current: ProjectV4) -> Option<(String, ProjectV4)> {
+        self.redo_with_epoch(current)
+            .map(|(label, _epoch, restored)| (label, restored))
     }
 
     /// Enforces mandatory seam-check review (and warning acknowledgement on failed seams)

@@ -136,6 +136,27 @@ pub fn save_v4_workspace_pair_merging_disk_with_timeout(
     history: &mut ProjectHistoryV4,
     lock_timeout: Duration,
 ) -> Result<String, String> {
+    save_v4_workspace_pair_merging_disk_with_report(
+        root,
+        base_project,
+        expected_disk_sha,
+        project,
+        history,
+        lock_timeout,
+    )
+    .map(|(sha, _)| sha)
+}
+
+/// Same 3-way disk-aware merge save, additionally returning the external on-disk `ProjectV4`
+/// whenever the file diverged from `expected_disk_sha` and was merged into `project`.
+pub fn save_v4_workspace_pair_merging_disk_with_report(
+    root: &Path,
+    base_project: Option<&ProjectV4>,
+    expected_disk_sha: Option<&str>,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    lock_timeout: Duration,
+) -> Result<(String, Option<ProjectV4>), String> {
     if history.schema != SCHEMA_HISTORY_V4 {
         return Err(format!(
             "refusing to save invalid history schema '{}', expected '{}'",
@@ -150,6 +171,7 @@ pub fn save_v4_workspace_pair_merging_disk_with_timeout(
     let project_path = root.join(PROJECT_V4_FILENAME);
     let history_path = root.join(HISTORY_V4_FILENAME);
     let current_disk_sha = workspace_project_sha256(root);
+    let mut merged_disk_proj = None;
 
     if let Some(exp) = expected_disk_sha {
         if current_disk_sha.as_deref() != Some(exp) && project_path.is_file() {
@@ -159,6 +181,7 @@ pub fn save_v4_workspace_pair_merging_disk_with_timeout(
             if let Ok(disk_proj) = ProjectV4::load(&project_path) {
                 if disk_proj.validate().is_ok() {
                     merge_external_disk_project(base_project, &disk_proj, project, history);
+                    merged_disk_proj = Some(disk_proj);
                 }
             }
         }
@@ -166,8 +189,9 @@ pub fn save_v4_workspace_pair_merging_disk_with_timeout(
 
     save_v4_workspace_pair_unlocked(root, project, history)?;
 
-    workspace_project_sha256(root)
-        .ok_or_else(|| format!("saved {} but failed to compute SHA-256", project_path.display()))
+    let new_sha = workspace_project_sha256(root)
+        .ok_or_else(|| format!("saved {} but failed to compute SHA-256", project_path.display()))?;
+    Ok((new_sha, merged_disk_proj))
 }
 
 #[cfg(test)]

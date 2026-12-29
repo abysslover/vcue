@@ -104,6 +104,13 @@ impl VcueApp {
     }
 }
 
+/// Shared `WindowEvent::CloseRequested` handler: flushes pending saves up to 5 s and ONLY
+/// exits when `ForceQuit` returns `true`, so failed saves keep the window open with the error
+/// notice visible instead of silently dropping unsaved changes.
+pub fn handle_close_requested(state: &mut WorkbenchState) -> bool {
+    state.apply_action(Action::ForceQuit)
+}
+
 impl ApplicationHandler for VcueApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -174,8 +181,11 @@ impl ApplicationHandler for VcueApp {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                self.state.apply_action(Action::ForceQuit);
-                event_loop.exit();
+                if handle_close_requested(&mut self.state) {
+                    event_loop.exit();
+                } else if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
             }
             WindowEvent::Resized(_) => {
                 if let Some(w) = &self.window {

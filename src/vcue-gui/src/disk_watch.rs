@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use vcue_core::{
     load_remarks, load_v4_workspace_recovering_history, merge_external_disk_history,
-    merge_external_disk_project, save_v4_workspace_pair_merging_disk_with_timeout,
+    merge_external_disk_project, save_v4_workspace_pair_merging_disk_with_report,
     workspace_project_sha256, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
@@ -63,7 +63,7 @@ pub(crate) enum UndoRedoError {
     Failed(String),
 }
 
-fn is_lock_busy_err(err: &str) -> bool {
+pub(crate) fn is_lock_busy_err(err: &str) -> bool {
     err.contains("timed out") || err.contains("workspace lock") || err.contains("WouldBlock")
 }
 
@@ -467,8 +467,9 @@ impl WorkbenchState {
 
         self.history.selected_shot_id = prev_shot_id.clone();
         self.history.playhead_frame = self.playhead_frame;
+        let merge_base = self.v0.last_saved_project_snapshot.clone();
 
-        let new_sha = match save_v4_workspace_pair_merging_disk_with_timeout(
+        let (new_sha, merged_disk_proj) = match save_v4_workspace_pair_merging_disk_with_report(
             &self.workspace_dir,
             self.v0.last_saved_project_snapshot.as_ref(),
             self.v0.last_saved_project_sha.as_deref(),
@@ -476,10 +477,10 @@ impl WorkbenchState {
             &mut self.history,
             timeout,
         ) {
-            Ok(sha) => {
+            Ok(res) => {
                 self.async_ui.pending_workspace_save = false;
                 self.async_ui.next_save_retry_at = None;
-                sha
+                res
             }
             Err(e) if is_lock_busy_err(&e) => {
                 self.async_ui.pending_workspace_save = true;
@@ -489,6 +490,11 @@ impl WorkbenchState {
             }
             Err(e) => return Err(e),
         };
+        if let (Some(base), Some(disk_proj)) = (merge_base, merged_disk_proj) {
+            if base != disk_proj {
+                self.record_external_diff_for_history(base, disk_proj);
+            }
+        }
         self.v0.last_saved_project_sha = Some(new_sha);
         self.v0.last_saved_project_snapshot = Some(self.project.clone());
         self.v0.project_disk_stamp =
@@ -528,55 +534,6 @@ impl WorkbenchState {
             }
         }
         Ok(())
-    }
-
-    /// Perform persistent Undo via 3-way disk-aware merge save (preserving any external takes
-    /// added after the last snapshot and deferring save instead of failing when lock is busy).
-    pub(crate) fn undo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
-        let old_project = self.project.clone();
-        let old_history = self.history.clone();
-        let Some((label, restored)) = self.history.undo(old_project.clone()) else {
-            return Err(UndoRedoError::Empty);
-        };
-        if let Err(e) = restored.validate() {
-            self.history = old_history;
-            return Err(UndoRedoError::Failed(format!(
-                "undo snapshot failed validation: {e}"
-            )));
-        }
-        self.project = restored;
-        match self.persist_workspace_or_defer() {
-            Ok(outcome) => Ok((label, outcome)),
-            Err(e) => {
-                self.project = old_project;
-                self.history = old_history;
-                Err(UndoRedoError::Failed(e))
-            }
-        }
-    }
-
-    /// Perform persistent Redo via 3-way disk-aware merge save (deferring on lock contention).
-    pub(crate) fn redo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
-        let old_project = self.project.clone();
-        let old_history = self.history.clone();
-        let Some((label, restored)) = self.history.redo(old_project.clone()) else {
-            return Err(UndoRedoError::Empty);
-        };
-        if let Err(e) = restored.validate() {
-            self.history = old_history;
-            return Err(UndoRedoError::Failed(format!(
-                "redo snapshot failed validation: {e}"
-            )));
-        }
-        self.project = restored;
-        match self.persist_workspace_or_defer() {
-            Ok(outcome) => Ok((label, outcome)),
-            Err(e) => {
-                self.project = old_project;
-                self.history = old_history;
-                Err(UndoRedoError::Failed(e))
-            }
-        }
     }
 
     /// Record the current on-disk stamp of `vcue_remarks.json` after an internal load or save.
@@ -673,7 +630,19 @@ impl WorkbenchState {
         };
 
         let saved_shot_id = self.current_shot().map(|s| s.id.clone());
+        let saved_selected_take_id = self.current_shot().and_then(|s| s.selected_take_id.clone());
         let saved_compare_take_id = self.compare_take_id.clone();
+        let default_compare_take_id = saved_selected_take_id.or_else(|| {
+            saved_shot_id.as_deref().and_then(|sid| {
+                self.project
+                    .takes
+                    .iter()
+                    .find(|t| t.shot_id == sid)
+                    .map(|t| t.id.clone())
+            })
+        });
+        let was_explicit_preview = saved_compare_take_id.is_some()
+            && saved_compare_take_id != default_compare_take_id;
         let saved_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
         let saved_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let saved_playhead = self.playhead_frame;
@@ -685,23 +654,36 @@ impl WorkbenchState {
         let audio_changed = self.project.lines != new_project.lines
             || self.project.chapter.bgm_regions != new_project.chapter.bgm_regions;
 
+        let prev_base = self.v0.last_saved_project_snapshot.clone();
         let had_pending_save = self.async_ui.pending_workspace_save;
+        let disk_changed_from_base = prev_base.as_ref().is_some_and(|b| b != &new_project);
         if had_pending_save {
             // Preserve pending local mutations via 3-way merge against external disk state!
-            let base = self.v0.last_saved_project_snapshot.clone();
             merge_external_disk_history(&new_history, &mut self.history);
             merge_external_disk_project(
-                base.as_ref(),
+                prev_base.as_ref(),
                 &new_project,
                 &mut self.project,
                 &mut self.history,
             );
+            if let Some(base) = prev_base {
+                if base != new_project {
+                    self.record_external_diff_for_history(base, new_project.clone());
+                }
+            }
             self.v0.project_disk_stamp = new_stamp;
             self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
             self.v0.last_saved_project_snapshot = Some(new_project);
         } else {
-            self.project = new_project;
-            self.history = new_history;
+            let mut incoming_history = new_history;
+            self.transfer_history_epochs_on_reload(&mut incoming_history, disk_changed_from_base);
+            self.project = new_project.clone();
+            self.history = incoming_history;
+            if let Some(base) = prev_base {
+                if base != new_project {
+                    self.record_external_diff_for_history(base, new_project);
+                }
+            }
             self.v0.project_disk_stamp = new_stamp;
             self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
             self.v0.last_saved_project_snapshot = Some(self.project.clone());
@@ -735,13 +717,17 @@ impl WorkbenchState {
         // Never run full-workspace SHA-256 on the UI thread during hot-reload: fast impact now + async worker.
         self.refresh_change_impact_async();
         self.sync_shot_context_inner(Some(preserved_frame), false);
-        // P2-3: preserve the take the user was actively previewing across external disk saves.
-        if let (Some(prev_cid), Some(cur_shot)) = (saved_compare_take_id, self.current_shot()) {
-            if self.project.take(&prev_cid).is_some_and(|t| t.shot_id == cur_shot.id)
-                && self.compare_take_id.as_deref() != Some(prev_cid.as_str())
-            {
-                self.compare_take_id = Some(prev_cid);
-                self.request_proxy_frame_async(self.playhead_frame);
+        // P2-3: preserve the take the user was actively previewing across external disk saves,
+        // ONLY when explicitly previewing a take different from the shot's selected take (never
+        // revive the previous selected take when an external queue updates `selected_take_id`).
+        if was_explicit_preview {
+            if let (Some(prev_cid), Some(cur_shot)) = (saved_compare_take_id, self.current_shot()) {
+                if self.project.take(&prev_cid).is_some_and(|t| t.shot_id == cur_shot.id)
+                    && self.compare_take_id.as_deref() != Some(prev_cid.as_str())
+                {
+                    self.compare_take_id = Some(prev_cid);
+                    self.request_proxy_frame_async(self.playhead_frame);
+                }
             }
         }
 

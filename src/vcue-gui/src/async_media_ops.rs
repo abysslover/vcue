@@ -1,19 +1,20 @@
 //! Non-blocking media, hash-cache, change-impact, and first-frame operations on `WorkbenchState`.
 //! Split from `bg_poll.rs` so every GUI module stays cleanly under the 800-line limit.
 
+use crate::async_media::ExternalDiskDiff;
 use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
 use crate::bg_worker::{
     PrefetchDone, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES,
 };
-use crate::disk_watch::{PersistOutcome, UndoRedoError, QUIT_FLUSH_LOCK_TIMEOUT};
+use crate::disk_watch::{is_lock_busy_err, PersistOutcome, UndoRedoError, QUIT_FLUSH_LOCK_TIMEOUT};
 use crate::state::WorkbenchState;
 use crate::workspace::resolve_workspace_path;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use vcue_core::validate_chapter_line_timings;
-use vcue_model::Take;
+use vcue_core::{merge_external_disk_project, validate_chapter_line_timings};
+use vcue_model::{ProjectHistoryV4, ProjectV4, Take};
 use vcue_splice::{FrameRingBuffer, ProxyFrameWindow};
 
 const MAX_PROXY_CACHE_TAKES: usize = 4;
@@ -46,7 +47,7 @@ impl WorkbenchState {
     pub(crate) fn persist_workspace_or_defer(&mut self) -> Result<PersistOutcome, String> {
         match self.persist_workspace() {
             Ok(()) => Ok(PersistOutcome::Saved),
-            Err(_) if self.async_ui.pending_workspace_save => {
+            Err(e) if is_lock_busy_err(&e) => {
                 self.dirty = true;
                 self.auto_saved_note = self.i18n.t("status.save_waiting_lock").to_string();
                 Ok(PersistOutcome::DeferredWaitingLock)
@@ -71,10 +72,145 @@ impl WorkbenchState {
             .is_ok()
         {
             self.dirty = false;
-            self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+            let saved_lbl = self.i18n.t("status.autosaved").to_string();
+            let waiting_lbl = self.i18n.t("status.save_waiting_lock").to_string();
+            self.auto_saved_note = saved_lbl.clone();
+            if self.status_line == waiting_lbl || self.status_line.contains(&waiting_lbl) {
+                self.status_line = saved_lbl;
+            }
             return true;
         }
         false
+    }
+
+    pub(crate) fn transfer_history_epochs_on_reload(
+        &self,
+        incoming: &mut ProjectHistoryV4,
+        will_record_diff: bool,
+    ) {
+        let cur = self.history.current_epoch;
+        let fresh_epoch = if will_record_diff {
+            cur.saturating_add(1)
+        } else {
+            cur
+        };
+        incoming.current_epoch = cur;
+        for (i, entry) in incoming.undo_stack.iter_mut().enumerate() {
+            if let Some(old) = self.history.undo_stack.get(i) {
+                if old.label == entry.label {
+                    entry.epoch = old.epoch;
+                    continue;
+                }
+            }
+            entry.epoch = fresh_epoch;
+        }
+        for (i, entry) in incoming.redo_stack.iter_mut().enumerate() {
+            if let Some(old) = self.history.redo_stack.get(i) {
+                if old.label == entry.label {
+                    entry.epoch = old.epoch;
+                    continue;
+                }
+            }
+            entry.epoch = fresh_epoch;
+        }
+    }
+
+    pub(crate) fn record_external_diff_for_history(&mut self, base: ProjectV4, disk: ProjectV4) {
+        self.history.current_epoch = self.history.current_epoch.saturating_add(1);
+        let epoch = self.history.current_epoch;
+        self.async_ui
+            .external_diff_log
+            .push(ExternalDiskDiff { epoch, base, disk });
+        self.prune_external_diff_log();
+    }
+
+    pub(crate) fn prune_external_diff_log(&mut self) {
+        let min_epoch = self
+            .history
+            .undo_stack
+            .iter()
+            .chain(self.history.redo_stack.iter())
+            .map(|e| e.epoch)
+            .min();
+        match min_epoch {
+            None => self.async_ui.external_diff_log.clear(),
+            Some(min_ep) => self.async_ui.external_diff_log.retain(|d| d.epoch > min_ep),
+        }
+    }
+
+    fn rebase_snapshot_with_external_diffs(&mut self, entry_epoch: u64, snapshot: &mut ProjectV4) {
+        let diffs: Vec<(ProjectV4, ProjectV4)> = self
+            .async_ui
+            .external_diff_log
+            .iter()
+            .filter(|d| d.epoch > entry_epoch)
+            .map(|d| (d.base.clone(), d.disk.clone()))
+            .collect();
+        for (base, disk) in &diffs {
+            merge_external_disk_project(Some(base), disk, snapshot, &mut self.history);
+        }
+    }
+
+    /// Perform persistent Undo via 3-way disk-aware merge save, preserving any externally added
+    /// takes/repairs/selections that arrived after this undo snapshot was recorded.
+    pub(crate) fn undo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
+        let old_project = self.project.clone();
+        let old_history = self.history.clone();
+        let Some((label, entry_epoch, mut restored)) =
+            self.history.undo_with_epoch(old_project.clone())
+        else {
+            return Err(UndoRedoError::Empty);
+        };
+        self.rebase_snapshot_with_external_diffs(entry_epoch, &mut restored);
+        if let Err(e) = restored.validate() {
+            self.history = old_history;
+            return Err(UndoRedoError::Failed(format!(
+                "undo snapshot failed validation: {e}"
+            )));
+        }
+        self.project = restored;
+        match self.persist_workspace_or_defer() {
+            Ok(outcome) => {
+                self.prune_external_diff_log();
+                Ok((label, outcome))
+            }
+            Err(e) => {
+                self.project = old_project;
+                self.history = old_history;
+                Err(UndoRedoError::Failed(e))
+            }
+        }
+    }
+
+    /// Perform persistent Redo via 3-way disk-aware merge save, preserving any externally added
+    /// takes/repairs/selections that arrived after this redo snapshot was recorded.
+    pub(crate) fn redo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
+        let old_project = self.project.clone();
+        let old_history = self.history.clone();
+        let Some((label, entry_epoch, mut restored)) =
+            self.history.redo_with_epoch(old_project.clone())
+        else {
+            return Err(UndoRedoError::Empty);
+        };
+        self.rebase_snapshot_with_external_diffs(entry_epoch, &mut restored);
+        if let Err(e) = restored.validate() {
+            self.history = old_history;
+            return Err(UndoRedoError::Failed(format!(
+                "redo snapshot failed validation: {e}"
+            )));
+        }
+        self.project = restored;
+        match self.persist_workspace_or_defer() {
+            Ok(outcome) => {
+                self.prune_external_diff_log();
+                Ok((label, outcome))
+            }
+            Err(e) => {
+                self.project = old_project;
+                self.history = old_history;
+                Err(UndoRedoError::Failed(e))
+            }
+        }
     }
 
     /// Best-effort single non-blocking save attempt (used in `Drop` without stalling shutdown).

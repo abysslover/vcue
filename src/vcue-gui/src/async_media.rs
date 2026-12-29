@@ -17,6 +17,16 @@ use std::time::{Duration, Instant};
 use vcue_model::{ChangeImpactReport, FileRef, ProjectV4};
 use vcue_splice::RgbFrame;
 
+/// Recorded external disk transition (`base -> disk`) tagged with a monotonic history `epoch`
+/// so subsequent Undo/Redo operations preserve externally added takes/repairs/selections in O(1)
+/// during hot-reload (no eager reading of `work/history/snap_*.json` on the UI thread).
+#[derive(Debug, Clone)]
+pub(crate) struct ExternalDiskDiff {
+    pub epoch: u64,
+    pub base: ProjectV4,
+    pub disk: ProjectV4,
+}
+
 /// Bundled non-blocking UI worker state kept on `WorkbenchState` so `state.rs` stays lean.
 pub(crate) struct AsyncUiState {
     pub impact_worker: ChangeImpactWorker,
@@ -27,6 +37,7 @@ pub(crate) struct AsyncUiState {
     pub pending_workspace_save: bool,
     pub next_save_retry_at: Option<Instant>,
     pub audio_player_dirty: bool,
+    pub external_diff_log: Vec<ExternalDiskDiff>,
 }
 
 impl AsyncUiState {
@@ -40,6 +51,7 @@ impl AsyncUiState {
             pending_workspace_save: false,
             next_save_retry_at: None,
             audio_player_dirty: false,
+            external_diff_log: Vec::new(),
         }
     }
 
