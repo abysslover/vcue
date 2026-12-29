@@ -282,6 +282,16 @@ impl WorkbenchState {
                 }
                 Some(Action::SelectCompareTake(remap_compare(i)?))
             }
+            Action::SelectTake(ref tid) | Action::PreviewShotTake(ref tid) => {
+                if !selected_shot_ok() {
+                    return None;
+                }
+                let sid = self.current_shot().map(|s| s.id.as_str())?;
+                self.project
+                    .take(tid)
+                    .filter(|t| t.shot_id == sid)
+                    .map(|_| action)
+            }
             Action::SelectFirstFrame(i) => {
                 if !selected_shot_ok() {
                     return None;

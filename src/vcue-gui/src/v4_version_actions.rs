@@ -1,0 +1,301 @@
+//! Per-shot version list model and non-blocking preview / undoable selection actions.
+//!
+//! - Lists every `Take` for the active shot in newest-first order (by on-disk file mtime,
+//!   breaking ties by descending project order). Since `Take` has no `created_at` field, the
+//!   timestamp explicitly declares itself as file modification time, or `"모름"` / `"Unknown"`
+//!   when unavailable.
+//! - Clicking a version row (`Action::PreviewShotTake`) previews/plays it non-blockingly without
+//!   mutating `selected_take_id`, `approved_take_id`, or workspace files.
+//! - Clicking the dedicated `"이 버전 선택"` button (`Action::SelectTake`) updates
+//!   `selected_take_id` with an undo snapshot while strictly preserving `approved_take_id`.
+
+use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
+use crate::paint_remarks::unix_to_local_ymdhm;
+use crate::state::WorkbenchState;
+use crate::workspace::resolve_workspace_path;
+use std::fs;
+use std::time::UNIX_EPOCH;
+use vcue_model::{QualityTier, Take, TakeOrigin};
+
+/// User-facing origin classification for a shot take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotVersionOrigin {
+    Imported,
+    VcueGenerated,
+    BatchQueue,
+    Repair,
+}
+
+impl ShotVersionOrigin {
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Imported => "video.versions.origin_imported",
+            Self::VcueGenerated => "video.versions.origin_vcue",
+            Self::BatchQueue => "video.versions.origin_queue",
+            Self::Repair => "video.versions.origin_repair",
+        }
+    }
+}
+
+/// View-model entry for one take in the per-shot version list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShotVersionEntry {
+    pub take_id: String,
+    pub project_index: usize,
+    pub file_mtime_secs: Option<i64>,
+    pub file_mtime_nanos: Option<u128>,
+    pub time_label: String,
+    pub origin: ShotVersionOrigin,
+    pub origin_label: String,
+    pub seed: Option<u64>,
+    pub seed_label: String,
+    pub quality_tier: Option<QualityTier>,
+    pub tier_label: String,
+    pub is_selected: bool,
+    pub is_approved: bool,
+    pub is_previewing: bool,
+}
+
+/// Classify a `Take` into one of the four studio origins:
+/// Imported (`가져옴`), VCUE Generated (`VCUE 생성`), Batch Queue (`대기열`), or Repair (`수리`).
+pub fn classify_take_origin(take: &Take) -> ShotVersionOrigin {
+    if take.origin == TakeOrigin::Repaired || take.repair_id.is_some() {
+        return ShotVersionOrigin::Repair;
+    }
+    match take.origin {
+        TakeOrigin::Imported => ShotVersionOrigin::Imported,
+        TakeOrigin::Repaired => ShotVersionOrigin::Repair,
+        TakeOrigin::Generated => {
+            if take.id.contains("_batch_") || take.video.path.contains("_batch_") {
+                ShotVersionOrigin::BatchQueue
+            } else {
+                ShotVersionOrigin::VcueGenerated
+            }
+        }
+    }
+}
+
+fn format_local_mtime(secs: i64) -> Option<String> {
+    let (yr, mo, da, hh, mm) = unix_to_local_ymdhm(secs)?;
+    Some(format!("{yr:04}-{mo:02}-{da:02} {hh:02}:{mm:02}"))
+}
+
+impl WorkbenchState {
+    /// Return every take belonging to the currently selected shot in newest-first order.
+    /// Reads only file metadata (`stat`), never media payload bytes.
+    pub fn shot_version_entries(&self) -> Vec<ShotVersionEntry> {
+        let Some(shot) = self.current_shot() else {
+            return Vec::new();
+        };
+        let active_preview_id = self.active_preview_take().map(|t| t.id.as_str());
+        let mut rows = Vec::new();
+
+        for (idx, take) in self.project.takes.iter().enumerate() {
+            if take.shot_id != shot.id {
+                continue;
+            }
+            let (file_mtime_secs, file_mtime_nanos) = if self.is_demo {
+                (None, None)
+            } else {
+                let abs = resolve_workspace_path(&self.workspace_dir, &take.video.path);
+                fs::metadata(&abs)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| (Some(d.as_secs() as i64), Some(d.as_nanos())))
+                    .unwrap_or((None, None))
+            };
+            let time_label = match file_mtime_secs.and_then(format_local_mtime) {
+                Some(ts) => self
+                    .i18n
+                    .tf("video.versions.time_mtime_fmt", &[("time", &ts)]),
+                None => self.i18n.t("video.versions.time_unknown").to_string(),
+            };
+            let origin = classify_take_origin(take);
+            let origin_label = self.i18n.t(origin.i18n_key()).to_string();
+            let seed = take.recipe.as_ref().map(|r| r.seed);
+            let seed_label = match seed {
+                Some(s) => {
+                    let s_str = s.to_string();
+                    self.i18n
+                        .tf("video.versions.seed_fmt", &[("seed", &s_str)])
+                }
+                None => self.i18n.t("video.versions.seed_none").to_string(),
+            };
+            let tier_text = match take.quality_tier {
+                Some(tier) => self.tier_label(tier),
+                None => self.i18n.t("video.tier_none"),
+            };
+            let tier_label = self
+                .i18n
+                .tf("video.versions.tier_fmt", &[("tier", tier_text)]);
+            let is_selected = shot.selected_take_id.as_deref() == Some(take.id.as_str());
+            let is_approved = shot.approved_take_id.as_deref() == Some(take.id.as_str());
+            let is_previewing = active_preview_id == Some(take.id.as_str());
+
+            rows.push(ShotVersionEntry {
+                take_id: take.id.clone(),
+                project_index: idx,
+                file_mtime_secs,
+                file_mtime_nanos,
+                time_label,
+                origin,
+                origin_label,
+                seed,
+                seed_label,
+                quality_tier: take.quality_tier,
+                tier_label,
+                is_selected,
+                is_approved,
+                is_previewing,
+            });
+        }
+
+        // Newest-first: files with newer mtime first, then later-added project takes first.
+        rows.sort_by(|a, b| {
+            b.file_mtime_nanos
+                .cmp(&a.file_mtime_nanos)
+                .then_with(|| b.project_index.cmp(&a.project_index))
+        });
+        rows
+    }
+
+    /// Preview/play a take on the current shot ONLY: never mutates `selected_take_id`,
+    /// `approved_take_id`, `dirty`, or on-disk project files. Uses async hash + decode so the
+    /// window thread never blocks or reads media payload bytes.
+    pub(crate) fn action_preview_shot_take(&mut self, take_id: &str) {
+        let Some(shot) = self.current_shot().cloned() else {
+            return;
+        };
+        let Some(take) = self
+            .project
+            .take(take_id)
+            .filter(|t| t.shot_id == shot.id)
+            .cloned()
+        else {
+            return;
+        };
+        let max_f = take
+            .frame_count
+            .max(1)
+            .min(shot.duration_frames.max(1))
+            .saturating_sub(1);
+        let keep_frame = self.playhead_frame.min(max_f);
+        self.save_current_proxy_to_cache();
+        self.compare_take_id = Some(take.id.clone());
+        self.playhead_frame = keep_frame;
+        self.history.playhead_frame = keep_frame;
+        self.sync_clock.seek_frame(keep_frame as u64);
+        self.clear_seam_loop();
+        self.proxy_prefetcher.reset();
+        self.request_proxy_frame_async(keep_frame);
+        if self.status_line == TAMPERED_CANDIDATE_MSG {
+            self.playing = false;
+            self.audio_player.pause();
+            return;
+        }
+        self.request_selected_shot_first_frames_async();
+        self.record_review_position();
+
+        // Start playback on the previewed version without blocking on audio mix rebuilds.
+        self.playing = true;
+        self.review.review_frame_accum = 0.0;
+        if self.review.review_speed.is_realtime()
+            && !self.audio_muted
+            && self.audio_player.has_loaded_audio()
+        {
+            let _ = self.audio_player.play_from_frame(keep_frame);
+        }
+
+        let frame_s = keep_frame.to_string();
+        self.status_line = if self.is_proxy_loading() {
+            let loading = self.i18n.t("video.loading_preview").to_string();
+            self.i18n.tf(
+                "video.versions.status_preview_loading",
+                &[("id", &take.id), ("loading", &loading), ("frame", &frame_s)],
+            )
+        } else {
+            self.i18n.tf(
+                "video.versions.status_preview",
+                &[("id", &take.id), ("frame", &frame_s)],
+            )
+        };
+    }
+
+    /// Select a take as `shot.selected_take_id` via the dedicated `"이 버전 선택"` action:
+    /// - Pushes an undo snapshot so `Ctrl+Z` / `Action::Undo` restores the prior selection.
+    /// - Strictly preserves `shot.approved_take_id` unchanged.
+    /// - Preserves `playhead_frame` (clamped only if the new take is shorter).
+    /// - Uses async hash + decode + impact refresh so the UI thread stays responsive.
+    pub(crate) fn action_select_shot_version(&mut self, take_id: &str) {
+        let Some(shot) = self.current_shot().cloned() else {
+            return;
+        };
+        let Some(take) = self
+            .project
+            .take(take_id)
+            .filter(|t| t.shot_id == shot.id)
+            .cloned()
+        else {
+            self.status_line = format!("Take '{take_id}' not found for shot '{}'", shot.id);
+            return;
+        };
+        let max_f = take
+            .frame_count
+            .max(1)
+            .min(shot.duration_frames.max(1))
+            .saturating_sub(1);
+        let keep_frame = self.playhead_frame.min(max_f);
+        let selection_changed = shot.selected_take_id.as_deref() != Some(take.id.as_str());
+
+        if selection_changed {
+            let undo_label = self.i18n.tf(
+                "video.versions.undo_select_fmt",
+                &[("shot", &shot.id), ("id", &take.id)],
+            );
+            self.history.push_undo(undo_label, self.project.clone());
+            if let Some(s) = self.project.shot_mut(&shot.id) {
+                s.selected_take_id = Some(take.id.clone());
+            }
+        }
+
+        self.save_current_proxy_to_cache();
+        self.compare_take_id = Some(take.id.clone());
+        self.playhead_frame = keep_frame;
+        self.history.playhead_frame = keep_frame;
+        self.sync_clock.seek_frame(keep_frame as u64);
+        self.clear_seam_loop();
+        self.proxy_prefetcher.reset();
+        self.request_proxy_frame_async(keep_frame);
+        let tampered = self.status_line == TAMPERED_CANDIDATE_MSG;
+        self.request_selected_shot_first_frames_async();
+        self.record_review_position();
+        self.refresh_tier_summary();
+
+        if selection_changed {
+            self.note_non_text_mutation();
+            self.refresh_change_impact_async();
+            self.dirty = true;
+            let _ = self.persist_workspace();
+        }
+        if tampered {
+            self.playing = false;
+            self.audio_player.pause();
+            return;
+        }
+        let frame_s = keep_frame.to_string();
+        self.status_line = self.i18n.tf(
+            "video.versions.status_selected",
+            &[("id", &take.id), ("frame", &frame_s)],
+        );
+    }
+
+    pub(crate) fn action_scroll_shot_versions(&mut self, delta: i32) {
+        let count = self.shot_version_entries().len();
+        let max_sc = count.saturating_sub(1);
+        self.review.version_scroll =
+            (self.review.version_scroll as isize + delta as isize).clamp(0, max_sc as isize)
+                as usize;
+    }
+}

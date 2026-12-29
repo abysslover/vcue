@@ -558,7 +558,7 @@ fn parse_rfc3339_utc_unix(iso: &str) -> Option<i64> {
 }
 
 #[cfg(unix)]
-fn unix_to_local_mdhm(unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn unix_to_local_ymdhm(unix_secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
     #[repr(C)]
     struct Tm {
         tm_sec: i32,
@@ -594,6 +594,7 @@ fn unix_to_local_mdhm(unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
         None
     } else {
         Some((
+            out.tm_year + 1900,
             (out.tm_mon + 1).max(1) as u32,
             out.tm_mday.max(1) as u32,
             out.tm_hour.max(0) as u32,
@@ -603,8 +604,12 @@ fn unix_to_local_mdhm(unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
 }
 
 #[cfg(not(unix))]
-fn unix_to_local_mdhm(_unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn unix_to_local_ymdhm(_unix_secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
     None
+}
+
+fn unix_to_local_mdhm(unix_secs: i64) -> Option<(u32, u32, u32, u32)> {
+    unix_to_local_ymdhm(unix_secs).map(|(_, mo, da, hh, mm)| (mo, da, hh, mm))
 }
 
 /// Format an RFC3339 UTC timestamp in the user's local timezone as `MM-DD HH:MM` (V17 #7).

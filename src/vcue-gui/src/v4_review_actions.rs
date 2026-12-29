@@ -2,7 +2,6 @@
 //! frame stepping, cross-shot lookahead prefetching, first-frame fallback cache,
 //! clipboard reference copy/jump, and position persistence for `WorkbenchState`.
 
-use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
 use crate::bg_worker::PREFETCH_CHUNK_FRAMES;
 use crate::state::{SeamLoopMode, WorkbenchState};
 use crate::workspace::{
@@ -31,6 +30,7 @@ pub struct ReviewPlayerState {
     pub last_copied_ref: String,
     pub review_saved_positions: BTreeMap<String, u32>,
     pub strip_scroll: usize,
+    pub version_scroll: usize,
     pub(crate) fallback_first_frame_shot_id: Option<String>,
     pub(crate) fallback_first_frame: Option<RgbFrame>,
     pub(crate) audio_wav_cache_gen: BTreeMap<String, u64>,
@@ -51,6 +51,7 @@ impl ReviewPlayerState {
         self.last_copied_ref.clear();
         self.review_saved_positions.clear();
         self.strip_scroll = 0;
+        self.version_scroll = 0;
         self.fallback_first_frame_shot_id = None;
         self.fallback_first_frame = None;
         self.audio_wav_cache_gen.clear();
@@ -252,7 +253,15 @@ impl WorkbenchState {
                 true
             }
             Action::SelectTake(take_id) => {
-                self.action_select_take_preserving_position(&take_id);
+                self.action_select_shot_version(&take_id);
+                true
+            }
+            Action::PreviewShotTake(take_id) => {
+                self.action_preview_shot_take(&take_id);
+                true
+            }
+            Action::ScrollShotVersions(delta) => {
+                self.action_scroll_shot_versions(delta);
                 true
             }
             _ => false,
@@ -746,51 +755,5 @@ impl WorkbenchState {
         self.status_line = self
             .i18n
             .tf("video.review.copied", &[("ref", &formatted)]);
-    }
-
-    /// Select a take on the current shot while strictly preserving `playhead_frame`
-    /// (clamped only if the new take is shorter).
-    fn action_select_take_preserving_position(&mut self, take_id: &str) {
-        let Some(shot) = self.current_shot().cloned() else {
-            return;
-        };
-        let Some(take) = self
-            .project
-            .take(take_id)
-            .filter(|t| t.shot_id == shot.id)
-            .cloned()
-        else {
-            self.status_line = format!("Take '{take_id}' not found for shot '{}'", shot.id);
-            return;
-        };
-        let max_f = take
-            .frame_count
-            .max(1)
-            .min(shot.duration_frames.max(1))
-            .saturating_sub(1);
-        let keep_frame = self.playhead_frame.min(max_f);
-        if let Some(s) = self.project.shot_mut(&shot.id) {
-            s.selected_take_id = Some(take.id.clone());
-        }
-        self.save_current_proxy_to_cache();
-        self.compare_take_id = Some(take.id.clone());
-        self.playhead_frame = keep_frame;
-        self.history.playhead_frame = keep_frame;
-        self.sync_clock.seek_frame(keep_frame as u64);
-        self.clear_seam_loop();
-        self.proxy_prefetcher.reset();
-        self.request_proxy_frame_async(keep_frame);
-        if self.status_line == TAMPERED_CANDIDATE_MSG {
-            return;
-        }
-        self.request_selected_shot_first_frames_async();
-        self.record_review_position();
-        self.refresh_tier_summary();
-        self.dirty = true;
-        let _ = self.persist_workspace();
-        self.status_line = format!(
-            "Selected take '{}' on '{}' (kept frame #{keep_frame})",
-            take.id, shot.id
-        );
     }
 }

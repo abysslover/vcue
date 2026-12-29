@@ -11,6 +11,7 @@ use crate::paint_video_first_frame::{paint_first_frame_strip, FIRST_FRAME_STRIP_
 use crate::paint_video_review::{
     paint_review_frame_hud, paint_review_shot_strip, paint_review_viewport,
 };
+use crate::paint_video_versions::paint_shot_versions_panel;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
@@ -87,11 +88,24 @@ fn paint_preview_and_timeline(
     paint_first_frame_strip(state, controls, fs, swash, buf, width, height, ff_rect);
     y += FIRST_FRAME_STRIP_H + 5.0;
 
-    // 5. Continuous Review Viewport (proxy frame -> first-frame PNG -> slate card)
+    // 5. Continuous Review Viewport + Always-Visible Per-Shot Version List (outside Repair drawer)
     let bottom_controls_h = 198.0;
     let preview_bottom = (bounds[3] - bottom_controls_h).max(y + 130.0);
-    let preview_rect: Rect = [lx, y, lx + lw, preview_bottom];
-    paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
+    if lw >= 600.0 {
+        let ver_gap = 8.0;
+        let ver_w = (lw * 0.37).clamp(285.0, 390.0);
+        let vp_right = (lx + lw - ver_w - ver_gap).max(lx + 260.0);
+        let preview_rect: Rect = [lx, y, vp_right, preview_bottom];
+        let versions_rect: Rect = [vp_right + ver_gap, y, lx + lw, preview_bottom];
+        paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
+        paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
+    } else {
+        let split_h = ((preview_bottom - y) * 0.54).max(96.0);
+        let preview_rect: Rect = [lx, y, lx + lw, y + split_h];
+        let versions_rect: Rect = [lx, y + split_h + 6.0, lx + lw, preview_bottom];
+        paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
+        paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
+    }
 
     // 6. Proportional Full-Chapter Scrub Bar (with cross-shot range highlight)
     y = preview_bottom + 6.0;

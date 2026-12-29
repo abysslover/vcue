@@ -81,6 +81,8 @@ pub enum Action {
     AdjustVoiceTrackGainDb(i32),
     AdjustMusicTrackGainDb(i32),
     SelectTake(String),
+    PreviewShotTake(String),
+    ScrollShotVersions(i32),
     MarkHere,
     NudgeDefectStart(i32),
     NudgeDefectEnd(i32),

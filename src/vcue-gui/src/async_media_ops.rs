@@ -307,6 +307,8 @@ impl WorkbenchState {
                     if active_matches {
                         self.clear_proxy_for_take(&take_id);
                         self.async_ui.proxy_loading_take_id = None;
+                        self.playing = false;
+                        self.audio_player.pause();
                         self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
                         changed = true;
                     }

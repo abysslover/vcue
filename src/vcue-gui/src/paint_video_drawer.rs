@@ -231,19 +231,19 @@ pub(crate) fn paint_repair_drawer(
 
     let take_ids = state.compare_take_ids();
     let cur_tid = state.compare_take_id.as_deref().unwrap_or("");
-    let bw = 74.0;
     let mut cx = rx;
     for (idx, tid) in take_ids.iter().enumerate() {
-        if cx + bw > rx + rw {
-            cx = rx;
-            y += 28.0;
-        }
         let lbl = if idx == 0 {
             i18n.t("video.take_base_short").to_string()
         } else {
             let ns = idx.to_string();
             i18n.tf("video.take_cand_short", &[("n", &ns)])
         };
+        let bw = (controls.width(fs, &lbl) + 14.0).ceil().max(74.0);
+        if cx > rx && cx + bw > rx + rw {
+            cx = rx;
+            y += 28.0;
+        }
         let active = tid == cur_tid;
         controls.button(
             fs, swash, buf, width, height,

@@ -33,6 +33,7 @@ mod paint_video_controls;
 mod paint_video_drawer;
 mod paint_video_first_frame;
 mod paint_video_review;
+mod paint_video_versions;
 mod paint_welcome;
 pub mod state;
 mod state_types;
@@ -50,6 +51,7 @@ mod v4_repair_actions;
 pub mod v4_review_actions;
 mod v4_text_input;
 mod v4_tier_actions;
+pub mod v4_version_actions;
 pub mod window;
 mod workspace;
 
@@ -63,6 +65,7 @@ pub use state::{
     V0MainState, WorkbenchState, WorkbenchTab,
 };
 pub use v4_review_actions::ReviewPlayerState;
+pub use v4_version_actions::{classify_take_origin, ShotVersionEntry, ShotVersionOrigin};
 pub use window::run_native_window;
 
 use cosmic_text::{FontSystem, SwashCache};

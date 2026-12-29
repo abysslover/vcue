@@ -449,9 +449,10 @@ impl WorkbenchState {
         self.request_selected_shot_first_frames_async();
         self.record_review_position();
         let label = if idx == 0 {
-            format!("원본 ({tid})")
+            self.i18n.tf("video.take_base", &[("id", &tid)])
         } else {
-            format!("후보 {idx} ({tid})")
+            let ns = idx.to_string();
+            self.i18n.tf("video.take_cand", &[("n", &ns), ("id", &tid)])
         };
         self.status_line = if self.is_proxy_loading() {
             format!(

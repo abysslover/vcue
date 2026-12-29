@@ -588,15 +588,26 @@ pub(crate) fn paint_review_viewport(
     );
 
     // Bottom-left overlay pills inside viewport (Take tag + local 0-based frame + seam status)
-    let take_ids = state.compare_take_ids();
     let cur_tid = state.compare_take_id.as_deref().unwrap_or("");
-    let take_tag = match take_ids.iter().position(|id| id == cur_tid) {
-        Some(0) => i18n.tf("video.take_base", &[("id", cur_tid)]),
-        Some(n) => {
-            let ns = n.to_string();
-            i18n.tf("video.take_cand", &[("n", &ns), ("id", cur_tid)])
-        }
-        None => i18n.t("plan.badge.missing_take").to_string(),
+    let is_selected_take = state
+        .current_shot()
+        .and_then(|s| s.selected_take_id.as_deref())
+        == Some(cur_tid);
+    let cand_pos = state.active_repair_for_shot().and_then(|r| {
+        r.candidate_take_ids
+            .iter()
+            .position(|id| id == cur_tid)
+            .map(|p| p + 1)
+    });
+    let take_tag = if cur_tid.is_empty() || state.project.take(cur_tid).is_none() {
+        i18n.t("plan.badge.missing_take").to_string()
+    } else if is_selected_take {
+        i18n.tf("video.take_base", &[("id", cur_tid)])
+    } else if let Some(n) = cand_pos {
+        let ns = n.to_string();
+        i18n.tf("video.take_cand", &[("n", &ns), ("id", cur_tid)])
+    } else {
+        i18n.tf("video.take_preview", &[("id", cur_tid)])
     };
     let mut ox = preview_rect[0] + 10.0;
     let oy = preview_rect[3] - 26.0;
