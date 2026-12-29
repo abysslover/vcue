@@ -3,8 +3,8 @@
 
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::render_batch_queue::{
-    dry_run_render_batch_queue, load_render_batch_job_files, run_render_batch_queue,
-    RenderBatchQueueConfig,
+    discard_batch_active_checkpoint, dry_run_render_batch_queue, inspect_batch_active_checkpoint,
+    load_render_batch_job_files, run_render_batch_queue, RenderBatchQueueConfig,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -79,6 +79,8 @@ const ALLOWED_RENDER_BATCH_QUEUE_KEYS: &[&str] = &[
     "pause_ms",
     "retry_delay_ms",
     "max_wait_secs",
+    "discard_active",
+    "confirm_single_click",
 ];
 
 pub(crate) fn cmd_render_batch_queue(
@@ -98,6 +100,65 @@ pub(crate) fn cmd_render_batch_queue(
             }
         }
     }
+
+    let discard_active = args
+        .get("discard_active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if discard_active {
+        let confirmed = args
+            .get("confirm_single_click")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !confirmed {
+            return CommandOutcome::err(
+                "render-batch-queue",
+                2,
+                opts.dry_run,
+                "discard active batch checkpoint refused: explicit --confirm-single-click flag is required",
+            );
+        }
+        let machine = args
+            .get("machine")
+            .or_else(|| args.get("node"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("gpu1");
+        if opts.dry_run {
+            let had_active = inspect_batch_active_checkpoint(root, machine).unwrap_or(false);
+            return CommandOutcome::ok(
+                "render-batch-queue",
+                true,
+                json!({
+                    "status": "dry_run",
+                    "discard_active": true,
+                    "machine": machine,
+                    "had_active_job": had_active,
+                }),
+                format!(
+                    "render-batch-queue --discard-active (dry-run): machine={machine} had_active_job={had_active}"
+                ),
+            );
+        }
+        return match discard_batch_active_checkpoint(root, machine, confirmed) {
+            Ok(discarded) => CommandOutcome::ok(
+                "render-batch-queue",
+                false,
+                json!({
+                    "status": "ok",
+                    "discard_active": true,
+                    "machine": machine,
+                    "discarded": discarded,
+                }),
+                format!(
+                    "render-batch-queue --discard-active: machine={machine} discarded={discarded}"
+                ),
+            ),
+            Err(e) => CommandOutcome::err("render-batch-queue", 1, false, e),
+        };
+    }
+
     let job_files = match collect_job_files(args) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),

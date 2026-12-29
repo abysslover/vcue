@@ -14,13 +14,17 @@
 
 pub use crate::render_batch_prepare::load_render_batch_job_files;
 use crate::render_batch_prepare::{
-    persist_validated_output_file, register_output_in_project, validate_and_prepare_job,
-    validate_per_job_gpu_gates, validate_policy_batch_limit,
+    job_waits_for_queued_output, persist_validated_output_file, register_output_in_project,
+    validate_and_prepare_job, validate_per_job_gpu_gates, validate_policy_batch_limit,
+    PersistBatchOutput,
+};
+pub use crate::render_batch_resume::{
+    discard_batch_active_checkpoint, inspect_batch_active_checkpoint,
 };
 use crate::render_batch_resume::{
     active_checkpoint_path, build_recipe_for_batch, clear_checkpoint, try_resume_active_checkpoint,
-    write_checkpoint, BatchActiveCheckpoint, STAGE_OUTPUT_WRITTEN_PENDING_REGISTER,
-    STAGE_SUBMISSION_CONFIRMED, STAGE_SUBMISSION_UNCERTAIN,
+    write_checkpoint, BatchActiveCheckpoint, BATCH_DISCARD_HINT,
+    STAGE_OUTPUT_WRITTEN_PENDING_REGISTER, STAGE_SUBMISSION_CONFIRMED, STAGE_SUBMISSION_UNCERTAIN,
 };
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_live_gpu_lock::mint_fresh_prompt_id;
@@ -279,6 +283,7 @@ pub fn run_render_batch_queue(
 
         let mut q: VecDeque<(RenderBatchJob, u32)> =
             portion.into_iter().map(|j| (j, 0u32)).collect();
+        let mut consecutive_deferrals = 0usize;
 
         while let Some((job, tries)) = q.pop_front() {
             if cancel.load(Ordering::SeqCst) {
@@ -291,8 +296,24 @@ pub fn run_render_batch_queue(
             let out_abs = resolve_workspace_path(workspace_dir, &job.out);
             if out_abs.is_file() {
                 skipped_existing += 1;
+                consecutive_deferrals = 0;
                 continue;
             }
+
+            // If this job depends on an earlier job's output that is still queued for retry in
+            // this portion, defer it behind that job instead of failing permanently.
+            let queued_outs: BTreeSet<PathBuf> = q
+                .iter()
+                .map(|(j, _)| normalize_lexical_path(&resolve_workspace_path(workspace_dir, &j.out)))
+                .collect();
+            if consecutive_deferrals <= q.len()
+                && job_waits_for_queued_output(workspace_dir, &job, &queued_outs)
+            {
+                q.push_back((job, tries));
+                consecutive_deferrals += 1;
+                continue;
+            }
+            consecutive_deferrals = 0;
 
             let t0 = Instant::now();
             let res = run_one_batch_job(workspace_dir, &job, cfg, &ckpt_path, &cancel);
@@ -334,7 +355,7 @@ pub fn run_render_batch_queue(
                         }),
                     );
                     return Err(format!(
-                        "batch queue stopped fail-closed on uncertain state for '{}' (checkpoint preserved; rerun to resume): {err_msg}",
+                        "batch queue stopped fail-closed on uncertain state for '{}' (checkpoint preserved; {BATCH_DISCARD_HINT}): {err_msg}",
                         job.out
                     ));
                 }
@@ -352,7 +373,7 @@ pub fn run_render_batch_queue(
                     );
                     failed.push(job.out);
                     return Err(format!(
-                        "batch job output saved but shot registration failed (checkpoint preserved for register-only retry): {err_msg}"
+                        "batch job output saved but shot registration failed (checkpoint preserved for register-only retry; {BATCH_DISCARD_HINT}): {err_msg}"
                     ));
                 }
                 Err(BatchJobError::Permanent(err_msg)) => {
@@ -557,14 +578,28 @@ fn run_one_batch_job(
         Err(LivePollError::Uncertain(m)) => return Err(BatchJobError::Uncertain(m)),
     };
 
-    let (written_abs, probed) = persist_validated_output_file(
+    let (written_abs, probed) = match persist_validated_output_file(
         workspace_dir,
         &job.out,
         &out.bytes,
         prep.expected_media,
         cancel,
     )
-    .map_err(BatchJobError::Retryable)?;
+    .map_err(BatchJobError::Retryable)?
+    {
+        PersistBatchOutput::WrittenOrIdentical { out_abs, probed } => (out_abs, probed),
+        PersistBatchOutput::CollidedPreserved {
+            out_abs,
+            preserved_path,
+        } => {
+            clear_checkpoint(ckpt_path);
+            return Err(BatchJobError::Permanent(format!(
+                "output '{}' appeared with different contents while batch render ran (original file untouched); generated file preserved at '{}'",
+                out_abs.display(),
+                preserved_path.display()
+            )));
+        }
+    };
 
     if let Some(ref sid) = job.shot_id {
         ckpt.stage = STAGE_OUTPUT_WRITTEN_PENDING_REGISTER.to_string();

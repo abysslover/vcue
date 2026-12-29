@@ -92,7 +92,7 @@ pub fn partition_jobs_into_portions(
 pub fn gpu_machine_lock_path(machine: &str) -> JobResult<PathBuf> {
     let tmpdir = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()).ok_or_else(|| {
         JobError::Task(
-            "TMPDIR environment variable must be set for GPU machine lock (refusing fallback)"
+            "TMPDIR environment variable must be set to the same TMPDIR used by the batch queue (set TMPDIR and restart VCUE) / 대기열과 같은 TMPDIR 환경 변수를 설정하고 다시 실행하십시오"
                 .to_string(),
         )
     })?;

@@ -3,10 +3,11 @@
 
 use crate::render_batch_prepare::{
     persist_validated_output_file, register_output_in_project, validate_and_prepare_job,
+    PersistBatchOutput,
 };
 use crate::render_batch_queue::RenderBatchQueueConfig;
 use crate::still_image_correction::normalize_lexical_path;
-use crate::v4_live_gpu_lock::validate_live_media_file;
+use crate::v4_live_gpu_lock::{validate_live_media_file, WorkspaceLiveLock};
 use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -18,6 +19,7 @@ use vcue_model::{load_json, save_json_atomic, FileRef, Recipe, RoleBoundInput};
 pub(crate) const STAGE_SUBMISSION_UNCERTAIN: &str = "submission_uncertain";
 pub(crate) const STAGE_SUBMISSION_CONFIRMED: &str = "submission_confirmed";
 pub(crate) const STAGE_OUTPUT_WRITTEN_PENDING_REGISTER: &str = "output_written_pending_register";
+pub(crate) const BATCH_DISCARD_HINT: &str = "run with the original job list or clear the checkpoint with: vcue render-batch-queue --discard-active --confirm-single-click";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BatchActiveCheckpoint {
@@ -43,6 +45,33 @@ pub(crate) fn active_checkpoint_path(workspace_dir: &Path, machine: &str) -> Pat
     workspace_dir
         .join("work")
         .join(format!("render_batch_active_{clean}.json"))
+}
+
+/// Returns `true` if `work/render_batch_active_<machine>.json` currently exists.
+pub fn inspect_batch_active_checkpoint(workspace_dir: &Path, machine: &str) -> Result<bool, String> {
+    Ok(active_checkpoint_path(workspace_dir, machine).is_file())
+}
+
+/// Explicitly discards `work/render_batch_active_<machine>.json` ONLY when
+/// `explicit_user_confirmed == true`. Never removes any already-created output files.
+pub fn discard_batch_active_checkpoint(
+    workspace_dir: &Path,
+    machine: &str,
+    explicit_user_confirmed: bool,
+) -> Result<bool, String> {
+    if !explicit_user_confirmed {
+        return Err(
+            "discard active batch checkpoint refused: explicit --confirm-single-click flag is required"
+                .to_string(),
+        );
+    }
+    let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let path = active_checkpoint_path(workspace_dir, machine);
+    let existed = path.is_file();
+    if existed {
+        clear_checkpoint(&path);
+    }
+    Ok(existed)
 }
 
 pub(crate) fn read_checkpoint(path: &Path) -> Result<Option<BatchActiveCheckpoint>, String> {
@@ -105,23 +134,24 @@ fn verify_checkpoint_matches_job_list(
         })
         .ok_or_else(|| {
             format!(
-                "active batch checkpoint for '{}' (prompt_id='{}') is not present in the current job list; refusing to write stale output",
+                "active batch checkpoint for '{}' (prompt_id='{}') is not present in the current job list; refusing to write stale output ({BATCH_DISCARD_HINT})",
                 active.out, active.prompt_id
             )
         })?;
     if !matched.make.eq_ignore_ascii_case(&active.make) || matched.shot_id != active.shot_id {
         return Err(format!(
-            "active batch checkpoint for '{}' (make='{}', shot_id={:?}) does not match current job list (make='{}', shot_id={:?}); refusing to write stale output",
+            "active batch checkpoint for '{}' (make='{}', shot_id={:?}) does not match current job list (make='{}', shot_id={:?}); refusing to write stale output ({BATCH_DISCARD_HINT})",
             active.out, active.make, active.shot_id, matched.make, matched.shot_id
         ));
     }
-    let prep = validate_and_prepare_job(workspace_dir, matched, None, None, allow_existing_out)?;
+    let prep = validate_and_prepare_job(workspace_dir, matched, None, None, allow_existing_out)
+        .map_err(|e| format!("{e} ({BATCH_DISCARD_HINT})"))?;
     if prep.workflow_sha != active.workflow_sha
         || prep.seed != active.seed
         || prep.prompt != active.prompt
     {
         return Err(format!(
-            "active batch checkpoint for '{}' (seed={}, workflow_sha={}) does not match current job list (seed={}, workflow_sha={}); refusing to save stale output to '{}'",
+            "active batch checkpoint for '{}' (seed={}, workflow_sha={}) does not match current job list (seed={}, workflow_sha={}); refusing to save stale output to '{}' ({BATCH_DISCARD_HINT})",
             active.out, active.seed, active.workflow_sha, prep.seed, prep.workflow_sha, active.out
         ));
     }
@@ -167,7 +197,8 @@ pub(crate) fn try_resume_active_checkpoint(
                 sid,
                 active.tier.as_deref(),
                 recipe,
-            )?;
+            )
+            .map_err(|e| format!("{e} ({BATCH_DISCARD_HINT})"))?;
         }
         clear_checkpoint(ckpt_path);
         return Ok(Some(active.out));
@@ -186,7 +217,7 @@ pub(crate) fn try_resume_active_checkpoint(
     let queue = LiveComfyAdapter::get_queue(endpoint, endpoint, cfg.timeouts, cancel).map_err(
         |e| {
             format!(
-                "fail-closed: batch resume check GET /queue failed for '{}': {e}; keeping checkpoint",
+                "fail-closed: batch resume check GET /queue failed for '{}': {e}; keeping checkpoint ({BATCH_DISCARD_HINT})",
                 active.prompt_id
             )
         },
@@ -205,7 +236,7 @@ pub(crate) fn try_resume_active_checkpoint(
         )
         .map_err(|e| {
             format!(
-                "fail-closed: batch resume check GET /history failed for '{}': {e}; keeping checkpoint",
+                "fail-closed: batch resume check GET /history failed for '{}': {e}; keeping checkpoint ({BATCH_DISCARD_HINT})",
                 active.prompt_id
             )
         })?;
@@ -215,7 +246,7 @@ pub(crate) fn try_resume_active_checkpoint(
     if !confirmed_present {
         if active.stage == STAGE_SUBMISSION_UNCERTAIN {
             return Err(format!(
-                "fail-closed: active batch checkpoint '{}' for '{}' is in '{}' state and not yet visible in /queue or /history; keeping checkpoint",
+                "fail-closed: active batch checkpoint '{}' for '{}' is in '{}' state and not yet visible in /queue or /history; keeping checkpoint ({BATCH_DISCARD_HINT})",
                 active.prompt_id, active.out, active.stage
             ));
         }
@@ -250,16 +281,31 @@ pub(crate) fn try_resume_active_checkpoint(
             }
             return Err(message);
         }
-        Err(LivePollError::Uncertain(m)) => return Err(m),
+        Err(LivePollError::Uncertain(m)) => {
+            return Err(format!("{m} ({BATCH_DISCARD_HINT})"));
+        }
     };
 
-    let (written_abs, probed) = persist_validated_output_file(
+    let (written_abs, probed) = match persist_validated_output_file(
         workspace_dir,
         &active.out,
         &out.bytes,
         expected_media,
         cancel,
-    )?;
+    )? {
+        PersistBatchOutput::WrittenOrIdentical { out_abs, probed } => (out_abs, probed),
+        PersistBatchOutput::CollidedPreserved {
+            out_abs,
+            preserved_path,
+        } => {
+            clear_checkpoint(ckpt_path);
+            return Err(format!(
+                "output '{}' appeared with different contents while batch render ran (original file untouched); generated file preserved at '{}'",
+                out_abs.display(),
+                preserved_path.display()
+            ));
+        }
+    };
 
     if let Some(ref sid) = active.shot_id {
         active.stage = STAGE_OUTPUT_WRITTEN_PENDING_REGISTER.to_string();
@@ -280,7 +326,8 @@ pub(crate) fn try_resume_active_checkpoint(
             sid,
             active.tier.as_deref(),
             recipe,
-        )?;
+        )
+        .map_err(|e| format!("{e} ({BATCH_DISCARD_HINT})"))?;
     }
     clear_checkpoint(ckpt_path);
     Ok(Some(active.out))
