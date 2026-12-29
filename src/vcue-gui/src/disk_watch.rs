@@ -415,16 +415,17 @@ impl WorkbenchState {
     /// commits/merges via `Action::BlurTextInput`, and remaps the action onto post-merge indices.
     /// Returns `None` (with a localized status message) if the target was deleted externally.
     pub fn resolve_click_with_blur(&mut self, action: Action) -> Option<Action> {
-        if !matches!(action, Action::FocusTextInput(_)) && self.focused_text_input.is_some() {
+        let same_focus = matches!(
+            (&action, self.focused_text_input),
+            (Action::FocusTextInput(next), Some(cur)) if *next == cur
+        );
+        if self.focused_text_input.is_some() && !same_focus {
             let snap = self.capture_pre_blur_snapshot();
             self.apply_action(Action::BlurTextInput);
             match self.remap_action_after_blur(action, &snap) {
                 Some(remapped) => Some(remapped),
                 None => {
-                    self.status_line = self
-                        .i18n
-                        .t("status.target_removed_external")
-                        .to_string();
+                    self.status_line = self.i18n.t("status.target_removed_external").to_string();
                     None
                 }
             }

@@ -223,6 +223,7 @@
   "status.ready": "준비 완료",
   "status.saved": "저장됨",
   "status.autosaved": "자동 저장됨",
+  "status.unsaved": "저장 안 됨",
   "status.loading": "불러오는 중...",
   "status.language_changed": "언어가 {label}(으)로 변경되었습니다",
   "status.theme_changed": "테마: {theme}",

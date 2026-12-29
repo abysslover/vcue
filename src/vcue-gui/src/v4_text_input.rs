@@ -158,7 +158,17 @@ impl WorkbenchState {
         self.focused_text_input.is_some() || self.ime_preedit.is_some()
     }
 
+    fn mark_text_dirty(&mut self) {
+        self.dirty = true;
+        if !self.is_demo && self.project_loaded {
+            self.auto_saved_note = self.i18n.t("status.unsaved").to_string();
+        }
+    }
+
     pub(crate) fn action_focus_text_input(&mut self, target: TextInputTarget) {
+        if self.focused_text_input.is_some_and(|cur| cur != target) {
+            self.action_blur_text_input();
+        }
         self.focused_text_input = Some(target);
         self.ime_preedit = None;
         self.text_edit_session_gen = None;
@@ -197,10 +207,29 @@ impl WorkbenchState {
             was,
             Some(TextInputTarget::ReviewJumpInput | TextInputTarget::RemarkInput)
         ) {
+            if !self.is_demo && self.project_loaded && self.dirty {
+                let _ = self.persist_workspace_or_defer();
+                self.refresh_change_impact_async();
+            }
             return;
         }
         if was.is_some() && !self.is_demo && self.project_loaded && self.dirty {
-            let _ = self.persist_workspace();
+            match self.persist_workspace_or_defer() {
+                Ok(crate::disk_watch::PersistOutcome::Saved) => {
+                    self.dirty = false;
+                    self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+                }
+                Ok(crate::disk_watch::PersistOutcome::DeferredWaitingLock) => {
+                    self.dirty = true;
+                    self.auto_saved_note = self.i18n.t("status.save_waiting_lock").to_string();
+                }
+                Err(e) => {
+                    self.dirty = true;
+                    self.auto_saved_note = self.i18n.t("status.unsaved").to_string();
+                    self.status_line = e;
+                    return;
+                }
+            }
             self.refresh_change_impact_async();
         }
         if was.is_some() {
@@ -236,7 +265,7 @@ impl WorkbenchState {
                         next_text.push_str(&text);
                         if update_line_text_safely(line, next_text) {
                             cleared_tts = had_tts;
-                            self.dirty = true;
+                            self.mark_text_dirty();
                         }
                     }
                     self.refresh_change_impact_async();
@@ -251,7 +280,7 @@ impl WorkbenchState {
                     self.ensure_text_edit_undo(format!("Edit speaker: {lid}"));
                     if let Some(line) = self.project.lines.get_mut(self.selected_line) {
                         line.speaker.push_str(&text);
-                        self.dirty = true;
+                        self.mark_text_dirty();
                     }
                 }
             }
@@ -260,7 +289,7 @@ impl WorkbenchState {
                     self.ensure_text_edit_undo(format!("Edit shot title: {sid}"));
                     if let Some(shot) = self.project.shot_mut(&sid) {
                         shot.title.push_str(&text);
-                        self.dirty = true;
+                        self.mark_text_dirty();
                     }
                 }
             }
@@ -269,7 +298,7 @@ impl WorkbenchState {
                     self.ensure_text_edit_undo(format!("Edit shot prompt: {sid}"));
                     if let Some(shot) = self.project.shot_mut(&sid) {
                         shot.direction.push_str(&text);
-                        self.dirty = true;
+                        self.mark_text_dirty();
                     }
                 }
             }
@@ -279,13 +308,13 @@ impl WorkbenchState {
                     self.ensure_text_edit_undo(format!("Edit character: {sid}"));
                     if let Some(sh) = self.project.sheets.get_mut(self.selected_sheet) {
                         sh.character_id.push_str(&text);
-                        self.dirty = true;
+                        self.mark_text_dirty();
                     }
                 }
             }
             TextInputTarget::RepairInstruction => {
                 self.repair_instruction.push_str(&text);
-                self.dirty = true;
+                self.mark_text_dirty();
             }
             TextInputTarget::BlenderBinPath => {
                 self.blocking_ui.blender_bin_input.push_str(&text);
@@ -324,7 +353,7 @@ impl WorkbenchState {
                         next_text.pop();
                         if update_line_text_safely(line, next_text) {
                             cleared_tts = had_tts;
-                            self.dirty = true;
+                            self.mark_text_dirty();
                         }
                     }
                     self.refresh_change_impact_async();
@@ -341,7 +370,7 @@ impl WorkbenchState {
                     self.ensure_text_edit_undo(format!("Edit speaker: {lid}"));
                     if let Some(line) = self.project.lines.get_mut(self.selected_line) {
                         line.speaker.pop();
-                        self.dirty = true;
+                        self.mark_text_dirty();
                     }
                 }
             }
@@ -351,7 +380,7 @@ impl WorkbenchState {
                         self.ensure_text_edit_undo(format!("Edit shot title: {sid}"));
                         if let Some(shot) = self.project.shot_mut(&sid) {
                             shot.title.pop();
-                            self.dirty = true;
+                            self.mark_text_dirty();
                         }
                     }
                 }
@@ -366,7 +395,7 @@ impl WorkbenchState {
                         self.ensure_text_edit_undo(format!("Edit shot prompt: {sid}"));
                         if let Some(shot) = self.project.shot_mut(&sid) {
                             shot.direction.pop();
-                            self.dirty = true;
+                            self.mark_text_dirty();
                         }
                     }
                 }
@@ -381,13 +410,13 @@ impl WorkbenchState {
                     self.ensure_text_edit_undo(format!("Edit character: {sid}"));
                     if let Some(sh) = self.project.sheets.get_mut(self.selected_sheet) {
                         sh.character_id.pop();
-                        self.dirty = true;
+                        self.mark_text_dirty();
                     }
                 }
             }
             TextInputTarget::RepairInstruction => {
                 self.repair_instruction.pop();
-                self.dirty = true;
+                self.mark_text_dirty();
             }
             TextInputTarget::BlenderBinPath => {
                 self.blocking_ui.blender_bin_input.pop();

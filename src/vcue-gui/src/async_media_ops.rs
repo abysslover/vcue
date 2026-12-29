@@ -208,7 +208,10 @@ impl WorkbenchState {
 
     /// Best-effort single non-blocking save attempt (used in `Drop` without stalling shutdown).
     pub(crate) fn try_flush_pending_workspace_save_nonblocking(&mut self) {
-        if !self.async_ui.pending_workspace_save || self.is_demo || !self.project_loaded {
+        if (!self.async_ui.pending_workspace_save && !self.dirty)
+            || self.is_demo
+            || !self.project_loaded
+        {
             return;
         }
         if self
@@ -221,7 +224,10 @@ impl WorkbenchState {
 
     /// Wait up to 5 seconds to flush a pending deferred save before closing the window.
     pub(crate) fn flush_pending_workspace_save_blocking(&mut self) -> Result<(), String> {
-        if !self.async_ui.pending_workspace_save || self.is_demo || !self.project_loaded {
+        if (!self.async_ui.pending_workspace_save && !self.dirty)
+            || self.is_demo
+            || !self.project_loaded
+        {
             return Ok(());
         }
         self.persist_workspace_merging_disk_with_timeout(QUIT_FLUSH_LOCK_TIMEOUT)?;

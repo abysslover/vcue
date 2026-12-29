@@ -38,7 +38,7 @@ impl WorkbenchState {
         self.history.playhead_frame = self.playhead_frame;
         self.async_ui.history_save_worker.cancel_pending_and_wait();
         let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
-        if self.history.save_atomic(&hist_path).is_ok() {
+        if self.history.save_atomic(&hist_path).is_ok() && !self.dirty {
             self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
         }
     }
@@ -55,7 +55,9 @@ impl WorkbenchState {
         self.async_ui
             .history_save_worker
             .request(hist_path, self.history.clone());
-        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+        if !self.dirty {
+            self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+        }
     }
 
     /// Fast atomic-rename history write (no blocking `fsync` on the UI thread) used when
@@ -595,7 +597,13 @@ impl WorkbenchState {
     }
 
     fn action_quit(&mut self, force: bool) -> bool {
-        if self.async_ui.pending_workspace_save && !self.is_demo && self.project_loaded {
+        if self.focused_text_input.is_some() {
+            self.action_blur_text_input();
+        }
+        if (self.async_ui.pending_workspace_save || self.dirty)
+            && !self.is_demo
+            && self.project_loaded
+        {
             if let Err(e) = self.flush_pending_workspace_save_blocking() {
                 let short_err: String = if crate::disk_watch::is_lock_busy_err(&e) {
                     self.i18n.t("status.quit_lock_busy").to_string()

@@ -223,6 +223,7 @@
   "status.ready": "Ready",
   "status.saved": "Saved",
   "status.autosaved": "Auto-saved",
+  "status.unsaved": "Unsaved",
   "status.loading": "Loading...",
   "status.language_changed": "Language switched to {label}",
   "status.theme_changed": "Theme: {theme}",
