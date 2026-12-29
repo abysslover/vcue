@@ -298,6 +298,9 @@ pub struct V0MainState {
     pub(crate) disk_save_error: Option<String>,
     pub sheet_list_scroll: usize,
     pub sheet_list_max_scroll: std::cell::Cell<usize>,
+    pub plan_visible_slots: std::cell::Cell<usize>,
+    pub plan_effective_scroll: std::cell::Cell<usize>,
+    pub plan_reveal_selected: std::cell::Cell<bool>,
     pub sheet_lightbox: Option<(usize, usize)>,
     pub lightbox_frame: Option<((usize, usize), RgbFrame)>,
     pub show_shot_chars: bool,
@@ -334,6 +337,9 @@ impl V0MainState {
         self.disk_save_error = None;
         self.sheet_list_scroll = 0;
         self.sheet_list_max_scroll.set(0);
+        self.plan_visible_slots.set(0);
+        self.plan_effective_scroll.set(0);
+        self.plan_reveal_selected.set(false);
         self.sheet_lightbox = None;
         self.lightbox_frame = None;
         self.show_shot_chars = false;

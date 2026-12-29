@@ -2,7 +2,7 @@
 //! and 1-revolution seam-loop verification, atomic pair persistence (`vcue_core`), persistent
 //! undo/redo, demo-only change-impact simulation, and `Q` quit protection.
 
-use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
+use crate::state::{SeamLoopMode, WorkbenchState};
 use crate::workspace::{load_real_jobs, scan_candidate_videos};
 use vcue_core::{update_line_text_safely, ReviewLoopMode};
 use vcue_gui_primitives::controls::{Action, FilePickerKind};
@@ -269,45 +269,7 @@ impl WorkbenchState {
             self.pending_quit_confirm = false;
         }
         match action {
-            Action::SelectTab(idx) => {
-                if matches!(self.active_tab, WorkbenchTab::Main | WorkbenchTab::Video) {
-                    self.record_review_position();
-                }
-                self.active_tab = WorkbenchTab::from_index(idx);
-                if !self.supports_video_expand() {
-                    self.v0.video_expanded = false;
-                }
-                if self.active_tab != WorkbenchTab::Main && self.v0.chapter_audio_loaded {
-                    self.audio_player.clear_source();
-                    self.v0.chapter_audio_loaded = false;
-                    self.async_ui.audio_player_dirty = true;
-                    if self.playing {
-                        self.ensure_and_play_active_review_audio();
-                    }
-                }
-                if self.active_tab == WorkbenchTab::Main {
-                    self.on_select_main_tab();
-                    if self.playing && self.wants_continuous_chapter_audio() && !self.v0.chapter_audio_loaded {
-                        self.ensure_and_play_active_review_audio();
-                    }
-                } else if self.active_tab == WorkbenchTab::Characters {
-                    self.refresh_selected_sheet_views();
-                } else if self.active_tab == WorkbenchTab::Blocking {
-                    self.refresh_blocking_eval();
-                    self.ensure_blender_probed();
-                } else if self.active_tab == WorkbenchTab::Video {
-                    self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-                    self.request_proxy_frame_async(self.playhead_frame);
-                    self.request_selected_shot_first_frames_async();
-                    self.refresh_review_fallback_first_frame();
-                    self.refresh_v0_blocking_fallback();
-                } else if matches!(self.active_tab, WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export) {
-                    self.refresh_change_impact_async();
-                    if matches!(self.active_tab, WorkbenchTab::Sound | WorkbenchTab::Export) { self.ensure_audio_caches_loaded(); }
-                }
-                let tab_lbl = self.i18n.t(self.active_tab.label_key()).to_string();
-                self.status_line = self.i18n.tf("status.tab_switched", &[("tab", &tab_lbl)]);
-            }
+            Action::SelectTab(idx) => self.action_select_tab(idx),
             Action::ToggleDiagnostics => {
                 self.show_diagnostics = !self.show_diagnostics;
                 if self.show_diagnostics && !self.is_demo {
@@ -322,6 +284,7 @@ impl WorkbenchState {
             Action::SelectShot(idx) | Action::SelectSegment(idx) => {
                 if idx < self.project.chapter.shot_ids.len() {
                     self.selected_shot = idx;
+                    self.sync_plan_scroll_on_select_shot(idx);
                     self.clear_stale_review_range_for_shot(idx);
                     self.sync_shot_context(Some(0));
                     self.persist_history_async();
@@ -578,6 +541,7 @@ impl WorkbenchState {
             }
         } else {
             self.audio_player.pause();
+            self.record_review_position();
             let f_s = self.playhead_frame.to_string();
             self.status_line = self.i18n.tf("status.paused_at_fmt", &[("frame", &f_s)]);
         }

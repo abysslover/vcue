@@ -537,6 +537,7 @@ impl WorkbenchState {
             "",
         );
         self.selected_shot = new_idx;
+        self.sync_plan_scroll_to_selected();
         let title = self
             .current_shot()
             .map(|s| s.title.clone())
@@ -563,6 +564,7 @@ impl WorkbenchState {
                 let max_idx = self.project.chapter.shot_ids.len().saturating_sub(1);
                 self.selected_shot = self.selected_shot.min(max_idx);
                 self.shot_scroll = self.shot_scroll.min(max_idx);
+                self.v0.plan_effective_scroll.set(self.shot_scroll);
                 self.refresh_tier_summary();
                 self.dirty = true;
                 let _ = self.persist_workspace();
@@ -712,9 +714,19 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_scroll_shot_list(&mut self, delta: i32) {
-        let max_sc = self.project.chapter.shot_ids.len().saturating_sub(1);
+        if self.v0.plan_reveal_selected.replace(false) {
+            self.shot_scroll = self.v0.plan_effective_scroll.get();
+        }
+        let len = self.project.chapter.shot_ids.len();
+        let visible = self.v0.plan_visible_slots.get();
+        let max_sc = if visible > 0 && len > visible {
+            len - visible
+        } else {
+            len.saturating_sub(1)
+        };
         self.shot_scroll =
             (self.shot_scroll as isize + delta as isize).clamp(0, max_sc as isize) as usize;
+        self.v0.plan_effective_scroll.set(self.shot_scroll);
     }
 
     pub(crate) fn action_scroll_line_list(&mut self, delta: i32) {

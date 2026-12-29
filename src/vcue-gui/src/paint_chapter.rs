@@ -5,6 +5,7 @@
 use crate::paint::paint_panel;
 use crate::paint_chapter_detail::paint_chapter_shot_inspector;
 use crate::state::WorkbenchState;
+use crate::tab_sync::compute_plan_shot_scroll;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect},
@@ -154,15 +155,23 @@ pub(crate) fn paint_chapter_tab(
         );
     }
 
-    // Scrollable shot cards (crisp 68px cards fit 7-8 shots cleanly before scroll)
+    // Scrollable shot cards (crisp 68px cards fit 6-8 shots cleanly before scroll)
     let list_top = bar_y + 14.0;
     let card_h = 68.0;
     let card_gap = 6.0;
     let list_bottom = left[3] - 34.0;
-    let visible_slots = (((list_bottom - list_top) / (card_h + card_gap)).floor() as usize).max(1);
+    let avail_h = (list_bottom - list_top).max(0.0);
+    let visible_slots = if avail_h >= card_h {
+        1 + ((avail_h - card_h) / (card_h + card_gap)).floor() as usize
+    } else {
+        1
+    };
+    state.v0.plan_visible_slots.set(visible_slots);
     let mut y = list_top;
+    let mut rendered_start = 0usize;
 
     if spans.is_empty() {
+        state.v0.plan_effective_scroll.set(0);
         controls.text_wrapped(
             fs,
             swash,
@@ -179,15 +188,26 @@ pub(crate) fn paint_chapter_tab(
             color_from_argb(TEXT_MUTED),
         );
     } else {
-        let start = state.shot_scroll.min(spans.len().saturating_sub(1));
-        for (idx, span) in spans.iter().enumerate().skip(start) {
-            if y + card_h > list_bottom {
+        let selected_pos = state
+            .current_shot()
+            .and_then(|cs| spans.iter().position(|s| s.shot_id == cs.id))
+            .unwrap_or_else(|| state.selected_shot.min(spans.len().saturating_sub(1)));
+        let start = if state.v0.plan_reveal_selected.get() {
+            compute_plan_shot_scroll(selected_pos, spans.len(), visible_slots)
+        } else {
+            state.shot_scroll.min(spans.len().saturating_sub(1))
+        };
+        rendered_start = start;
+        state.v0.plan_effective_scroll.set(start);
+
+        for (slot, (idx, span)) in spans.iter().enumerate().skip(start).enumerate() {
+            if slot >= visible_slots || y + card_h > list_bottom + 0.5 {
                 break;
             }
             let Some(shot) = state.project.shot(&span.shot_id) else {
                 continue;
             };
-            let selected = idx == state.selected_shot;
+            let selected = idx == selected_pos;
             let card: Rect = [left[0] + 10.0, y, left[2] - 10.0, y + card_h];
             rect(
                 buf,
@@ -197,7 +217,7 @@ pub(crate) fn paint_chapter_tab(
                 card[1] as i32,
                 (card[2] - card[0]) as i32,
                 card_h as i32,
-                if selected { 0xFF21_2D3D } else { SURFACE_ALT },
+                if selected { 0xFF1F_334D } else { SURFACE_ALT },
             );
             rect_border(
                 buf,
@@ -217,9 +237,9 @@ pub(crate) fn paint_chapter_tab(
                     height,
                     card[0] as i32,
                     card[1] as i32,
-                    4,
+                    5,
                     card_h as i32,
-                    ACCENT_BLUE,
+                    0xFF38_BDF8,
                 );
             }
 
@@ -228,13 +248,29 @@ pub(crate) fn paint_chapter_tab(
 
             let secs = span.duration_frames as f64 / fps as f64;
             let dur_tag = format!("{secs:.1}s ({}f)", span.duration_frames);
+            let mut title_x = card[0] + 12.0;
+            if selected {
+                let now_w = controls.pill(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    card[0] + 10.0,
+                    card[1] + 5.0,
+                    i18n.t("plan.badge.current"),
+                    0xFF38_BDF8,
+                    color_from_argb(0xFF0A_0D12),
+                );
+                title_x = card[0] + 10.0 + now_w + 6.0;
+            }
             controls.text_styled(
                 fs,
                 swash,
                 buf,
                 width,
                 height,
-                card[0] + 12.0,
+                title_x,
                 card[1] + 7.0,
                 (card[2] - 126.0) as i32,
                 &format!("#{}. {}", idx + 1, shot.title),
@@ -417,7 +453,10 @@ pub(crate) fn paint_chapter_tab(
             color_from_argb(TEXT_PRIMARY),
             Action::ScrollShotList(1),
         );
-        let pos_txt = format!("{} / {}", (state.shot_scroll + 1).min(spans.len()), spans.len());
+        let cur_n = (state.selected_shot + 1).min(spans.len());
+        let first_n = (rendered_start + 1).min(spans.len());
+        let last_n = (rendered_start + visible_slots).min(spans.len());
+        let pos_txt = format!("#{cur_n} ({first_n}-{last_n}/{})", spans.len());
         controls.text_styled(
             fs,
             swash,

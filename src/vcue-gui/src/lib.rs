@@ -42,6 +42,7 @@ mod paint_video_versions;
 mod paint_welcome;
 pub mod state;
 mod state_types;
+mod tab_sync;
 mod v0_main_actions;
 mod v4_actions;
 mod v4_bgm_actions;

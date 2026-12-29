@@ -1,0 +1,250 @@
+//! Tab-switch synchronization between `0. Watch` (`WorkbenchTab::Main`), `5. Video`,
+//! and `1. Plan` (`WorkbenchTab::Chapter`).
+//!
+//! When playback in Watch is stopped (or stopped automatically by switching to `1. Plan`),
+//! resolves the exact shot at the current Watch playhead via `chapter_timeline()`, selects it,
+//! and positions `shot_scroll` so the current shot card is cleanly visible in `1. Plan`.
+
+use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
+use crate::workspace::scan_candidate_videos;
+use vcue_audio::AudioSinkBackend;
+
+/// Fallback visible shot-card count used before `paint_chapter_tab` measures the viewport.
+pub(crate) const DEFAULT_PLAN_VISIBLE_SLOTS: usize = 6;
+
+/// Compute the 0-based `shot_scroll` offset that frames `selected_shot` cleanly inside a
+/// viewport showing `visible_slots` shot cards out of `total_shots`, clamped to valid bounds.
+pub(crate) fn compute_plan_shot_scroll(
+    selected_shot: usize,
+    total_shots: usize,
+    visible_slots: usize,
+) -> usize {
+    if total_shots == 0 {
+        return 0;
+    }
+    let sel = selected_shot.min(total_shots - 1);
+    let slots = visible_slots.max(1);
+    if total_shots <= slots {
+        return 0;
+    }
+    let max_scroll = total_shots.saturating_sub(slots);
+    let lead = slots.saturating_sub(1) / 2;
+    sel.saturating_sub(lead).min(max_scroll)
+}
+
+impl WorkbenchState {
+    /// Switch active workbench tab, syncing Watch -> Plan shot position and scroll cleanly.
+    pub(crate) fn action_select_tab(&mut self, idx: usize) {
+        let prev_tab = self.active_tab;
+        let next_tab = WorkbenchTab::from_index(idx);
+
+        if next_tab == WorkbenchTab::Chapter {
+            if matches!(prev_tab, WorkbenchTab::Main | WorkbenchTab::Video) || self.playing {
+                self.stop_watch_playback_and_resolve_shot();
+            } else {
+                self.clamp_selected_shot_to_timeline();
+            }
+        } else if matches!(prev_tab, WorkbenchTab::Main | WorkbenchTab::Video) {
+            self.record_review_position();
+        }
+
+        self.active_tab = next_tab;
+        if !self.supports_video_expand() {
+            self.v0.video_expanded = false;
+        }
+        if self.active_tab != WorkbenchTab::Main && self.v0.chapter_audio_loaded {
+            self.audio_player.clear_source();
+            self.v0.chapter_audio_loaded = false;
+            self.async_ui.audio_player_dirty = true;
+            if self.playing {
+                self.ensure_and_play_active_review_audio();
+            }
+        }
+
+        if self.active_tab == WorkbenchTab::Main {
+            self.on_select_main_tab();
+            if self.playing
+                && self.wants_continuous_chapter_audio()
+                && !self.v0.chapter_audio_loaded
+            {
+                self.ensure_and_play_active_review_audio();
+            }
+        } else if self.active_tab == WorkbenchTab::Characters {
+            self.refresh_selected_sheet_views();
+        } else if self.active_tab == WorkbenchTab::Blocking {
+            self.refresh_blocking_eval();
+            self.ensure_blender_probed();
+        } else if self.active_tab == WorkbenchTab::Video {
+            self.candidate_files = scan_candidate_videos(&self.workspace_dir);
+            self.request_proxy_frame_async(self.playhead_frame);
+            self.request_selected_shot_first_frames_async();
+            self.refresh_review_fallback_first_frame();
+            self.refresh_v0_blocking_fallback();
+        } else if matches!(
+            self.active_tab,
+            WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export
+        ) {
+            if self.active_tab == WorkbenchTab::Chapter {
+                self.sync_plan_scroll_to_selected();
+            }
+            self.refresh_change_impact_async();
+            if matches!(self.active_tab, WorkbenchTab::Sound | WorkbenchTab::Export) {
+                self.ensure_audio_caches_loaded();
+            }
+        }
+
+        let tab_lbl = self.i18n.t(self.active_tab.label_key()).to_string();
+        self.status_line = self.i18n.tf("status.tab_switched", &[("tab", &tab_lbl)]);
+    }
+
+    /// Stop active Watch/Review playback cleanly at the exact current shot/frame and resolve
+    /// `(selected_shot, playhead_frame)` through `chapter_timeline()`.
+    pub(crate) fn stop_watch_playback_and_resolve_shot(&mut self) {
+        let was_playing = self.playing;
+        let tl = self.chapter_timeline();
+
+        if tl.is_empty() {
+            if was_playing {
+                self.playing = false;
+                self.audio_player.pause();
+                self.review.review_frame_accum = 0.0;
+                self.clear_seam_loop();
+            }
+            self.selected_shot = 0;
+            self.playhead_frame = 0;
+            self.shot_scroll = 0;
+            self.v0.plan_effective_scroll.set(0);
+            self.v0.plan_reveal_selected.set(false);
+            return;
+        }
+
+        let mut target_global = if self.selected_shot < self.project.chapter.shot_ids.len() {
+            tl.global_of(self.selected_shot, self.playhead_frame)
+        } else {
+            tl.clamp_global(self.sync_clock.video_frame as u32)
+        };
+
+        if was_playing && self.seam_loop == SeamLoopMode::None {
+            let audio_master = self.review.review_speed.is_realtime()
+                && self.audio_player.has_loaded_audio()
+                && !self.audio_muted
+                && self.audio_player.state().is_playing
+                && self.audio_player.state().backend != AudioSinkBackend::NullHeadless;
+            if audio_master {
+                if let Some(af) = self.audio_player.audio_clock_frame() {
+                    let candidate = if self.v0.chapter_audio_loaded {
+                        af
+                    } else {
+                        let shot_start = tl
+                            .span(self.selected_shot)
+                            .map(|s| s.global_start)
+                            .unwrap_or(0);
+                        shot_start.saturating_add(af)
+                    };
+                    let (lo, hi) = self.review.review_loop_mode.bounds(&tl, self.selected_shot);
+                    target_global = candidate.clamp(lo, hi);
+                }
+            }
+        }
+
+        if was_playing {
+            self.playing = false;
+            self.audio_player.pause();
+            self.review.review_frame_accum = 0.0;
+            self.clear_seam_loop();
+            self.trim_active_proxy_after_seam_loop();
+        }
+
+        if let Some((shot_idx, local_frame, span)) = tl.locate_global_clamped(target_global) {
+            let shot_changed = shot_idx != self.selected_shot;
+            self.selected_shot = shot_idx;
+            self.playhead_frame = local_frame;
+            self.history.selected_shot_id = Some(span.shot_id.clone());
+            self.history.playhead_frame = local_frame;
+            self.sync_clock
+                .seek_frame(tl.global_of(shot_idx, local_frame) as u64);
+            if shot_changed {
+                self.compare_take_id = self.current_shot().and_then(|shot| {
+                    shot.selected_take_id.clone().or_else(|| {
+                        self.project
+                            .takes
+                            .iter()
+                            .find(|t| t.shot_id == shot.id)
+                            .map(|t| t.id.clone())
+                    })
+                });
+                self.sync_v0_script_autoscroll();
+            }
+        }
+        self.record_review_position();
+    }
+
+    fn clamp_selected_shot_to_timeline(&mut self) {
+        let len = self.project.chapter.shot_ids.len();
+        if len == 0 {
+            self.selected_shot = 0;
+            self.playhead_frame = 0;
+        } else if self.selected_shot >= len {
+            self.selected_shot = len - 1;
+            self.playhead_frame = self
+                .playhead_frame
+                .min(self.current_shot_frames().saturating_sub(1));
+        }
+    }
+
+    /// Scroll `1. Plan` shot list so `self.selected_shot` is cleanly visible inside the viewport.
+    pub(crate) fn sync_plan_scroll_to_selected(&mut self) {
+        let total = self.project.computed_shot_spans().len();
+        if total == 0 {
+            self.selected_shot = 0;
+            self.shot_scroll = 0;
+            self.v0.plan_effective_scroll.set(0);
+            self.v0.plan_reveal_selected.set(false);
+            return;
+        }
+        self.selected_shot = self.selected_shot.min(total - 1);
+        let measured = self.v0.plan_visible_slots.get();
+        let slots = if measured > 0 {
+            measured
+        } else {
+            DEFAULT_PLAN_VISIBLE_SLOTS
+        };
+        let target = compute_plan_shot_scroll(self.selected_shot, total, slots);
+        self.shot_scroll = target;
+        self.v0.plan_effective_scroll.set(target);
+        self.v0.plan_reveal_selected.set(true);
+    }
+
+    /// Keep `1. Plan` scroll stable when clicking an already-visible shot card, and reveal
+    /// the shot only if selected programmatically while scrolled out of view.
+    pub(crate) fn sync_plan_scroll_on_select_shot(&mut self, idx: usize) {
+        if self.active_tab != WorkbenchTab::Chapter {
+            return;
+        }
+        let total = self.project.computed_shot_spans().len();
+        if total == 0 {
+            self.shot_scroll = 0;
+            self.v0.plan_effective_scroll.set(0);
+            self.v0.plan_reveal_selected.set(false);
+            return;
+        }
+        if self.v0.plan_reveal_selected.replace(false) {
+            self.shot_scroll = self.v0.plan_effective_scroll.get();
+        }
+        let measured = self.v0.plan_visible_slots.get();
+        let slots = if measured > 0 {
+            measured
+        } else {
+            DEFAULT_PLAN_VISIBLE_SLOTS
+        };
+        let cur_start = self.shot_scroll.min(total.saturating_sub(1));
+        if idx < cur_start || idx >= cur_start.saturating_add(slots) {
+            let target = compute_plan_shot_scroll(idx, total, slots);
+            self.shot_scroll = target;
+            self.v0.plan_effective_scroll.set(target);
+        } else {
+            self.shot_scroll = cur_start;
+            self.v0.plan_effective_scroll.set(cur_start);
+        }
+    }
+}

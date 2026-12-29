@@ -68,12 +68,17 @@ pub(crate) fn paint_chapter_shot_inspector(
         Some(i18n.tf("plan.editing_shot_badge_fmt", &[("n", &n)]))
     };
 
-    // 1. Editable Shot Title
+    // 1. Editable Shot Title + right-aligned current shot locator (`#N/Total | shot_id`)
     let title_badge = editing_shot_badge(TextInputTarget::ShotTitle);
     let title_hdr = match &title_badge {
         Some(b) => format!("{} ({b})", i18n.t("plan.shot_title")),
         None => i18n.t("plan.shot_title").to_string(),
     };
+    let total_shots = state.project.chapter.shot_ids.len().max(1);
+    let cur_shot_num = (state.selected_shot + 1).min(total_shots);
+    let loc_txt = format!("#{cur_shot_num}/{total_shots} | {}", shot.id);
+    let loc_w = (controls.width(fs, &loc_txt) * 0.84 + 6.0).min((rw * 0.55).max(80.0));
+    let loc_x = (rx + rw - loc_w).max(rx + 90.0);
     controls.text_styled(
         fs,
         swash,
@@ -82,11 +87,25 @@ pub(crate) fn paint_chapter_shot_inspector(
         height,
         rx,
         ry,
-        (rx + rw) as i32,
+        (loc_x - 6.0) as i32,
         &title_hdr,
         true,
         82,
         color_from_argb(if title_badge.is_some() { ACCENT_AMBER } else { TEXT_MUTED }),
+    );
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        loc_x,
+        ry,
+        (rx + rw) as i32,
+        &loc_txt,
+        true,
+        80,
+        color_from_argb(0xFF38_BDF8),
     );
     ry += 18.0;
     let editing_title = state.focused_text_input == Some(TextInputTarget::ShotTitle);
