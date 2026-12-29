@@ -5,7 +5,7 @@ use crate::cmd_helpers::{
     run_audio_from_timeline, run_audio_self_test, run_audio_wav, sample_timeline,
 };
 use crate::import_director::{import_director_episode, validate_episode_id};
-use crate::registry::{all_commands, find_command, format_help_text};
+use crate::registry::{all_commands, find_command, format_command_help_text, format_help_text};
 use crate::v4_cli::{
     cmd_bgm_label, cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_import_voice,
     cmd_init_sample, cmd_v4_export, cmd_v4_status,
@@ -741,7 +741,16 @@ pub fn run_cli_outcome(raw_args: &[String]) -> CommandOutcome {
 /// Parse CLI arguments and execute the matching `vcue-core` command.
 pub fn run_cli(raw_args: &[String]) -> i32 {
     if raw_args.is_empty() || raw_args.iter().any(|a| a == "--help" || a == "-h" || a == "help") {
-        print!("{}", format_help_text());
+        let help_cmd = if raw_args.first().map(String::as_str) == Some("help") {
+            raw_args.get(1).and_then(|c| find_command(c))
+        } else {
+            raw_args.first().and_then(|c| find_command(c))
+        };
+        if let Some(spec) = help_cmd {
+            print!("{}", format_command_help_text(&spec));
+        } else {
+            print!("{}", format_help_text());
+        }
         return 0;
     }
     if raw_args.iter().any(|a| a == "--version" || a == "-V") {

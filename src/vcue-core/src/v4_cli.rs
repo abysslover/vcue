@@ -1,12 +1,14 @@
 //! CLI command handlers for v0.0.4 sample generation, status inspection, and chapter export.
 
-use crate::cmd_helpers::is_flag_true;
+use crate::cmd_helpers::{is_flag_true, parse_bool_flag};
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::v4_bgm_ops::rename_chapter_bgm_candidate;
 use crate::v4_plan_import::create_project_from_markdown_plan;
 use crate::v4_sample::create_gen09_sample_project;
 use crate::v4_subtitles::export_v4_subtitles_srt_for_part;
-use crate::v4_take_import::{import_take_for_shot_with_options, import_takes_from_dir_with_options};
+use crate::v4_take_import::{
+    import_take_for_shot_with_config, import_takes_from_dir_with_config, TakeImportOptions,
+};
 use crate::v4_voice_import::{import_voice_for_line, import_voices_from_dir};
 use crate::v4_workflow::{export_v4_chapter_for_part, load_v4_workspace, ExportMode};
 use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
@@ -381,6 +383,10 @@ pub(crate) fn cmd_import_take(
     let dir_opt = args.get("dir").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     let approve = is_flag_true(args, "approve");
     let changed_only = is_flag_true(args, "changed_only");
+    let keep_selection = match parse_bool_flag(args, "keep_selection", "--keep-selection") {
+        Ok(b) => b,
+        Err(msg) => return CommandOutcome::err("import-take", 2, opts.dry_run, msg),
+    };
 
     if dir_opt.is_some() && (shot_opt.is_some() || video_opt.is_some()) {
         return CommandOutcome::err(
@@ -391,9 +397,18 @@ pub(crate) fn cmd_import_take(
         );
     }
 
+    if approve && keep_selection {
+        return CommandOutcome::err(
+            "import-take",
+            2,
+            opts.dry_run,
+            "cannot combine --approve with --keep-selection",
+        );
+    }
+
     if opts.dry_run {
         let mode = if dir_opt.is_some() { "dir" } else { "shot" };
-        let data = json!({
+        let mut data = json!({
             "status": "dry_run",
             "mode": mode,
             "root": root.display().to_string(),
@@ -403,33 +418,57 @@ pub(crate) fn cmd_import_take(
             "approve": approve,
             "changed_only": changed_only,
         });
-        let human = format!(
-            "import-take (dry-run): mode={mode} root={} shot={} video={} dir={} approve={approve} changed_only={changed_only}",
-            root.display(),
-            shot_opt.unwrap_or("<unset>"),
-            video_opt.unwrap_or("<unset>"),
-            dir_opt.unwrap_or("<unset>")
-        );
+        let human = if keep_selection {
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("keep_selection".to_string(), json!(true));
+            }
+            format!(
+                "import-take (dry-run): mode={mode} root={} shot={} video={} dir={} approve={approve} changed_only={changed_only} keep_selection=true (keeps current selection and approval; shots with no selected take remain unselected)",
+                root.display(),
+                shot_opt.unwrap_or("<unset>"),
+                video_opt.unwrap_or("<unset>"),
+                dir_opt.unwrap_or("<unset>")
+            )
+        } else {
+            format!(
+                "import-take (dry-run): mode={mode} root={} shot={} video={} dir={} approve={approve} changed_only={changed_only}",
+                root.display(),
+                shot_opt.unwrap_or("<unset>"),
+                video_opt.unwrap_or("<unset>"),
+                dir_opt.unwrap_or("<unset>")
+            )
+        };
         return CommandOutcome::ok("import-take", true, data, human);
     }
 
+    let cfg = TakeImportOptions {
+        approve,
+        changed_only,
+        keep_selection,
+    };
+
     if let Some(dir_str) = dir_opt {
-        return match import_takes_from_dir_with_options(root, Path::new(dir_str), approve, changed_only) {
+        return match import_takes_from_dir_with_config(root, Path::new(dir_str), cfg) {
             Ok(summary) => {
+                let keep_suffix = if keep_selection {
+                    ", keep_selection=true"
+                } else {
+                    ""
+                };
                 let human = format!(
-                    "import-take: imported {} shot(s) from {} (unchanged={}, skipped={}, remarks_fixed={}, approve={approve})",
+                    "import-take: imported {} shot(s) from {} (unchanged={}, skipped={}, remarks_fixed={}, approve={approve}{keep_suffix})",
                     summary.imported.len(),
                     dir_str,
                     summary.unchanged_shots.len(),
                     summary.skipped_files.len(),
                     summary.total_remarks_marked_fixed
                 );
-                CommandOutcome::ok(
-                    "import-take",
-                    false,
-                    json!({ "status": "ok", "summary": summary }),
-                    human,
-                )
+                let data = if keep_selection {
+                    json!({ "status": "ok", "keep_selection": true, "summary": summary })
+                } else {
+                    json!({ "status": "ok", "summary": summary })
+                };
+                CommandOutcome::ok("import-take", false, data, human)
             }
             Err(e) => CommandOutcome::err("import-take", 1, false, e),
         };
@@ -452,10 +491,15 @@ pub(crate) fn cmd_import_take(
         );
     };
 
-    match import_take_for_shot_with_options(root, shot_id, Path::new(video_str), approve, changed_only) {
+    match import_take_for_shot_with_config(root, shot_id, Path::new(video_str), cfg) {
         Ok(Some(item)) => {
+            let keep_suffix = if keep_selection {
+                ", keep_selection=true"
+            } else {
+                ""
+            };
             let human = format!(
-                "import-take: shot={} take={} ({}f, planned={}f, approve={}, remarks_fixed={}) -> {}",
+                "import-take: shot={} take={} ({}f, planned={}f, approve={}, remarks_fixed={}{keep_suffix}) -> {}",
                 item.shot_id,
                 item.take_id,
                 item.frame_count,
@@ -471,12 +515,19 @@ pub(crate) fn cmd_import_take(
                 human,
             )
         }
-        Ok(None) => CommandOutcome::ok(
-            "import-take",
-            false,
-            json!({ "status": "ok", "unchanged": true, "shot_id": shot_id }),
-            format!("import-take: shot={shot_id} unchanged (skipped)"),
-        ),
+        Ok(None) => {
+            let data = if keep_selection {
+                json!({ "status": "ok", "unchanged": true, "shot_id": shot_id, "keep_selection": true })
+            } else {
+                json!({ "status": "ok", "unchanged": true, "shot_id": shot_id })
+            };
+            CommandOutcome::ok(
+                "import-take",
+                false,
+                data,
+                format!("import-take: shot={shot_id} unchanged (skipped)"),
+            )
+        }
         Err(e) => CommandOutcome::err("import-take", 1, false, e),
     }
 }

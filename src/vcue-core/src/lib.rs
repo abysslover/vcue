@@ -71,7 +71,9 @@ pub mod voice_silence_warn;
 
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
-pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
+pub use registry::{
+    all_commands, find_command, format_command_help_text, format_help_text, CommandSpec,
+};
 pub use render_batch_io::{
     APPROVED_FIRST_FRAME_SELECTION_KEPT_NOTE, APPROVED_TAKE_SELECTION_KEPT_NOTE,
 };
@@ -165,8 +167,9 @@ pub use v4_remarks_ops::{
 };
 pub use v4_select_take::{select_shot_take, SelectTakeReport};
 pub use v4_take_import::{
-    import_take_for_shot, import_take_for_shot_with_options, import_takes_from_dir,
-    import_takes_from_dir_with_options, TakeImportItem, TakeImportSummary,
+    import_take_for_shot, import_take_for_shot_with_config, import_take_for_shot_with_options,
+    import_takes_from_dir, import_takes_from_dir_with_config, import_takes_from_dir_with_options,
+    TakeImportItem, TakeImportOptions, TakeImportSummary,
 };
 pub use v4_voice_import::{
     import_voice_for_line, import_voices_from_dir, VoiceImportItem, VoiceImportSummary,

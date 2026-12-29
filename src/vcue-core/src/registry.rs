@@ -119,8 +119,8 @@ pub fn all_commands() -> Vec<CommandSpec> {
         ),
         spec(
             "import-take",
-            "Import one shot MP4 or a directory of <shot_id>.mp4 takes non-destructively with undo history",
-            "vcue import-take --root <dir> (--shot <id> --video <file.mp4> | --dir <folder>) [--approve] [--changed-only] [--json] [--dry-run]",
+            "Import one shot MP4 or a directory of <shot_id>.mp4 takes non-destructively with undo history (--keep-selection appends without changing selection/approval; shots without a selected take stay unselected)",
+            "vcue import-take --root <dir> (--shot <id> --video <file.mp4> | --dir <folder>) [--approve | --keep-selection] [--changed-only] [--json] [--dry-run]",
             &["vcue-model", "vcue-splice"],
         ),
         spec(
@@ -230,6 +230,29 @@ pub fn all_commands() -> Vec<CommandSpec> {
 
 pub fn find_command(id: &str) -> Option<CommandSpec> {
     all_commands().into_iter().find(|c| c.id == id)
+}
+
+pub fn format_command_help_text(spec: &CommandSpec) -> String {
+    let mut out = format!(
+        "vcue {} - {}\n{}\n\nUsage:\n  {}\n",
+        env!("CARGO_PKG_VERSION"),
+        spec.id,
+        spec.summary,
+        spec.usage
+    );
+    if spec.id == "import-take" {
+        out.push_str("\nOptions:\n");
+        out.push_str("  --shot <id> --video <file.mp4>  Import a single MP4 take for one shot\n");
+        out.push_str("  --dir <folder>                  Bulk-import matching <shot_id>.mp4 clips from a directory\n");
+        out.push_str("  --approve                       Select and approve the newly imported take (cannot combine with --keep-selection)\n");
+        out.push_str("  --keep-selection                Append take(s) without changing each shot's selected or approved take;\n");
+        out.push_str("                                  shots with no selected take remain unselected (None).\n");
+        out.push_str("                                  Cannot be combined with --approve.\n");
+        out.push_str("  --changed-only                  Skip shots whose existing take already matches the incoming SHA-256\n");
+        out.push_str("  --dry-run                       Print the planned import options without modifying any files\n");
+        out.push_str("  --json                          Print structured JSON output\n");
+    }
+    out
 }
 
 pub fn format_help_text() -> String {

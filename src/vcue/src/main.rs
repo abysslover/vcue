@@ -530,6 +530,19 @@ mod tests {
         );
         assert_eq!(
             parse_launch_mode(&sv(&[
+                "import-take",
+                "--root",
+                "dir",
+                "--shot",
+                "sh_01",
+                "--video",
+                "clip.mp4",
+                "--keep-selection"
+            ])),
+            None
+        );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
                 "import-voice",
                 "--root",
                 "dir",

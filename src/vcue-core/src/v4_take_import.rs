@@ -18,6 +18,17 @@ use std::path::{Path, PathBuf};
 use vcue_model::{sha256_file, FileRef, ProjectHistoryV4, ProjectV4, Take, TakeOrigin};
 use vcue_splice::{find_ffmpeg_bin, probe_video_info};
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TakeImportOptions {
+    pub approve: bool,
+    pub changed_only: bool,
+    pub keep_selection: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeImportItem {
     pub shot_id: String,
@@ -27,6 +38,8 @@ pub struct TakeImportItem {
     pub planned_duration_frames: u32,
     pub approved: bool,
     pub remarks_marked_fixed: usize,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_selection: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +57,7 @@ struct StagedTakeFile {
     video_ref: FileRef,
     frame_count: u32,
     approve: bool,
+    keep_selection: bool,
 }
 
 /// Atomically reserve a collision-free destination `.mp4` path in `media/takes/` using OS
@@ -56,6 +70,7 @@ fn stage_take_file_unlocked(
     src_video: &Path,
     seq_hint: &mut u64,
     approve: bool,
+    keep_selection: bool,
 ) -> Result<StagedTakeFile, String> {
     if !src_video.is_file() {
         return Err(format!("source video file not found: {}", src_video.display()));
@@ -115,6 +130,7 @@ fn stage_take_file_unlocked(
         video_ref,
         frame_count,
         approve,
+        keep_selection,
     })
 }
 
@@ -179,10 +195,12 @@ fn commit_staged_takes_locked(
             ));
         }
 
-        if let Some(shot_mut) = project.shot_mut(&shot_snapshot.id) {
-            shot_mut.selected_take_id = Some(take_id.clone());
-            if st.approve {
-                shot_mut.approved_take_id = Some(take_id.clone());
+        if !st.keep_selection {
+            if let Some(shot_mut) = project.shot_mut(&shot_snapshot.id) {
+                shot_mut.selected_take_id = Some(take_id.clone());
+                if st.approve {
+                    shot_mut.approved_take_id = Some(take_id.clone());
+                }
             }
         }
 
@@ -192,8 +210,9 @@ fn commit_staged_takes_locked(
             video_rel_path: rel_path,
             frame_count: st.frame_count,
             planned_duration_frames: shot_snapshot.duration_frames,
-            approved: st.approve,
+            approved: if st.keep_selection { false } else { st.approve },
             remarks_marked_fixed: 0,
+            keep_selection: st.keep_selection,
         });
     }
 
@@ -207,6 +226,7 @@ fn is_take_unchanged_for_shot(
     project: &ProjectV4,
     shot_id: &str,
     src_video: &Path,
+    keep_selection: bool,
 ) -> Result<bool, String> {
     if !src_video.is_file() {
         return Err(format!("source video file not found: {}", src_video.display()));
@@ -214,6 +234,18 @@ fn is_take_unchanged_for_shot(
     let Some(shot) = project.shot(shot_id) else {
         return Err(format!("shot '{shot_id}' not found in project"));
     };
+    if keep_selection {
+        let has_any_take = project.takes.iter().any(|t| t.shot_id == shot.id);
+        if !has_any_take {
+            return Ok(false);
+        }
+        let src_sha = sha256_file(src_video)
+            .map_err(|e| format!("hash source video '{}': {e}", src_video.display()))?;
+        return Ok(project
+            .takes
+            .iter()
+            .any(|t| t.shot_id == shot.id && t.video.sha256 == src_sha));
+    }
     let Some(sel_id) = shot.selected_take_id.as_deref() else {
         return Ok(false);
     };
@@ -225,27 +257,42 @@ fn is_take_unchanged_for_shot(
     Ok(sel_take.video.sha256 == src_sha)
 }
 
-/// Import a single MP4 take for `shot_id` with optional `changed_only` SHA-256 skip.
-/// Returns `Ok(None)` when `changed_only == true` and the shot's selected take already matches.
-pub fn import_take_for_shot_with_options(
+/// Import a single MP4 take for `shot_id` with full [`TakeImportOptions`].
+///
+/// When `cfg.keep_selection` is `true`, the new take is appended to the project without changing
+/// `shot.selected_take_id` or `shot.approved_take_id` (shots with `selected_take_id == None` stay
+/// unselected). Combining `cfg.approve` with `cfg.keep_selection` is rejected without touching disk.
+pub fn import_take_for_shot_with_config(
     root: &Path,
     shot_id: &str,
     src_video: &Path,
-    approve: bool,
-    changed_only: bool,
+    cfg: TakeImportOptions,
 ) -> Result<Option<TakeImportItem>, String> {
+    if cfg.approve && cfg.keep_selection {
+        return Err("cannot combine --approve with --keep-selection".to_string());
+    }
     let (project, history) = load_v4_workspace(root)?;
     let shot_canon = project
         .shot(shot_id)
         .map(|s| s.id.clone())
         .ok_or_else(|| format!("shot '{shot_id}' not found in project"))?;
-    if changed_only && is_take_unchanged_for_shot(&project, &shot_canon, src_video)? {
+    if cfg.changed_only
+        && is_take_unchanged_for_shot(&project, &shot_canon, src_video, cfg.keep_selection)?
+    {
         return Ok(None);
     }
 
     let ffmpeg = find_ffmpeg_bin().map_err(|e| format!("locate ffmpeg: {e}"))?;
     let mut seq_hint = history.next_asset_seq.max(1);
-    let staged = stage_take_file_unlocked(root, &ffmpeg, &shot_canon, src_video, &mut seq_hint, approve)?;
+    let staged = stage_take_file_unlocked(
+        root,
+        &ffmpeg,
+        &shot_canon,
+        src_video,
+        &mut seq_hint,
+        cfg.approve,
+        cfg.keep_selection,
+    )?;
 
     let mut warnings = Vec::new();
     let mut items = commit_staged_takes_locked(
@@ -258,6 +305,27 @@ pub fn import_take_for_shot_with_options(
     // V16: importing a new take moves prior video remarks to "Prior Version" automatically
     // without falsely stamping `fixed_watch_again = true` on unverified remarks.
     Ok(items.pop())
+}
+
+/// Import a single MP4 take for `shot_id` with optional `changed_only` SHA-256 skip.
+/// Returns `Ok(None)` when `changed_only == true` and the shot's selected take already matches.
+pub fn import_take_for_shot_with_options(
+    root: &Path,
+    shot_id: &str,
+    src_video: &Path,
+    approve: bool,
+    changed_only: bool,
+) -> Result<Option<TakeImportItem>, String> {
+    import_take_for_shot_with_config(
+        root,
+        shot_id,
+        src_video,
+        TakeImportOptions {
+            approve,
+            changed_only,
+            keep_selection: false,
+        },
+    )
 }
 
 /// Import a single MP4 take for `shot_id`, preserving `shot.duration_frames`.
@@ -282,14 +350,20 @@ fn match_shot_id_for_stem(project: &ProjectV4, stem: &str) -> Option<String> {
         .map(|s| s.id.clone())
 }
 
-/// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`,
-/// optionally skipping shots whose currently selected take already matches the incoming SHA-256.
-pub fn import_takes_from_dir_with_options(
+/// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`
+/// using full [`TakeImportOptions`].
+///
+/// When `cfg.keep_selection` is `true`, each shot's `selected_take_id` and `approved_take_id`
+/// remain untouched (shots with `selected_take_id == None` stay unselected). Combining
+/// `cfg.approve` with `cfg.keep_selection` is rejected before touching disk.
+pub fn import_takes_from_dir_with_config(
     root: &Path,
     film_dir: &Path,
-    approve: bool,
-    changed_only: bool,
+    cfg: TakeImportOptions,
 ) -> Result<TakeImportSummary, String> {
+    if cfg.approve && cfg.keep_selection {
+        return Err("cannot combine --approve with --keep-selection".to_string());
+    }
     if !film_dir.is_dir() {
         return Err(format!("take import directory not found: {}", film_dir.display()));
     }
@@ -331,7 +405,9 @@ pub fn import_takes_from_dir_with_options(
             continue;
         };
 
-        if changed_only && is_take_unchanged_for_shot(&project, &shot_id, path)? {
+        if cfg.changed_only
+            && is_take_unchanged_for_shot(&project, &shot_id, path, cfg.keep_selection)?
+        {
             unchanged_shots.push(shot_id);
             continue;
         }
@@ -351,7 +427,8 @@ pub fn import_takes_from_dir_with_options(
             &shot_id,
             path,
             &mut seq_hint,
-            approve,
+            cfg.approve,
+            cfg.keep_selection,
         )?);
     }
 
@@ -383,6 +460,25 @@ pub fn import_takes_from_dir_with_options(
         warnings,
         total_remarks_marked_fixed: 0,
     })
+}
+
+/// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`,
+/// optionally skipping shots whose currently selected take already matches the incoming SHA-256.
+pub fn import_takes_from_dir_with_options(
+    root: &Path,
+    film_dir: &Path,
+    approve: bool,
+    changed_only: bool,
+) -> Result<TakeImportSummary, String> {
+    import_takes_from_dir_with_config(
+        root,
+        film_dir,
+        TakeImportOptions {
+            approve,
+            changed_only,
+            keep_selection: false,
+        },
+    )
 }
 
 /// Bulk-import every `<shot_id>.mp4` clip in `film_dir` matching a shot in `vcue_project.json`.
