@@ -303,6 +303,9 @@ pub struct V0MainState {
     pub show_shot_chars: bool,
     pub video_expanded: bool,
     pub last_video_viewport_rect: std::cell::Cell<Option<vcue_gui_primitives::controls::Rect>>,
+    pub review_jump_visible: std::cell::Cell<Option<bool>>,
+    pub expanded_notice_rendered: std::cell::Cell<bool>,
+    pub last_audio_error: Option<String>,
 }
 
 impl V0MainState {
@@ -333,5 +336,8 @@ impl V0MainState {
         self.show_shot_chars = false;
         self.video_expanded = false;
         self.last_video_viewport_rect.set(None);
+        self.review_jump_visible.set(None);
+        self.expanded_notice_rendered.set(false);
+        self.last_audio_error = None;
     }
 }

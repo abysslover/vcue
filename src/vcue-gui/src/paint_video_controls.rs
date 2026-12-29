@@ -209,42 +209,46 @@ pub(crate) fn paint_review_control_bars(
     }
     bx += 5.0;
 
-    let jump_w = 196.0;
-    let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
-    let jump_rect: Rect = [bx, y, bx + jump_w, y + row_h];
-    rect(
-        buf, width, height, jump_rect[0] as i32, jump_rect[1] as i32, jump_w as i32,
-        row_h as i32, if focused { 0xFF18_2234 } else { 0xFF0F_141E },
-    );
-    rect_border(
-        buf, width, height, jump_rect[0] as i32, jump_rect[1] as i32, jump_w as i32,
-        row_h as i32, if focused { 2 } else { 1 }, if focused { ACCENT_BLUE } else { BORDER },
-    );
-    let (jump_cur, jump_sel) = state.text_cursor_for_paint(
-        TextInputTarget::ReviewJumpInput,
-        &state.review.review_jump_input,
-    );
-    controls.paint_editable_text(
-        fs, swash, buf, width, height,
-        TextFieldPaint {
-            target: TextInputTarget::ReviewJumpInput, box_rect: jump_rect, pad_x: 7.0, pad_y: 6.0,
-            raw_text: &state.review.review_jump_input, unfocused_override: None,
-            placeholder: i18n.t("video.review.jump_placeholder"), focused_prefix: None, focused,
-            cursor_byte: jump_cur, affinity_before: state.text_cursor.affinity_before, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
-            bold: false, size_pct: 82, multiline: false, text_ink: color_from_argb(TEXT_PRIMARY),
-            placeholder_ink: color_from_argb(TEXT_MUTED), caret_color: ACCENT_BLUE,
-            selection_bg: 0xFF26_4F78, register_hit: true,
-        },
-    );
-    bx += jump_w + 3.0;
-
     let go_w = 46.0;
-    controls.button(
-        fs, swash, buf, width, height, [bx, y, bx + go_w, y + row_h],
-        i18n.t("video.review.jump_btn"), ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
-        Action::ApplyReviewJump,
-    );
-    bx += go_w + 6.0;
+    let avail_jump_w = right_edge - bx - go_w - 3.0;
+    if avail_jump_w >= 68.0 {
+        let jump_w = avail_jump_w.min(196.0);
+        let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
+        let jump_rect: Rect = [bx, y, bx + jump_w, y + row_h];
+        rect(
+            buf, width, height, jump_rect[0] as i32, jump_rect[1] as i32, jump_w as i32,
+            row_h as i32, if focused { 0xFF18_2234 } else { 0xFF0F_141E },
+        );
+        rect_border(
+            buf, width, height, jump_rect[0] as i32, jump_rect[1] as i32, jump_w as i32,
+            row_h as i32, if focused { 2 } else { 1 }, if focused { ACCENT_BLUE } else { BORDER },
+        );
+        let (jump_cur, jump_sel) = state.text_cursor_for_paint(
+            TextInputTarget::ReviewJumpInput,
+            &state.review.review_jump_input,
+        );
+        controls.paint_editable_text(
+            fs, swash, buf, width, height,
+            TextFieldPaint {
+                target: TextInputTarget::ReviewJumpInput, box_rect: jump_rect, pad_x: 7.0, pad_y: 6.0,
+                raw_text: &state.review.review_jump_input, unfocused_override: None,
+                placeholder: i18n.t("video.review.jump_placeholder"), focused_prefix: None, focused,
+                cursor_byte: jump_cur, affinity_before: state.text_cursor.affinity_before, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
+                bold: false, size_pct: 82, multiline: false, text_ink: color_from_argb(TEXT_PRIMARY),
+                placeholder_ink: color_from_argb(TEXT_MUTED), caret_color: ACCENT_BLUE,
+                selection_bg: 0xFF26_4F78, register_hit: true,
+            },
+        );
+        state.v0.review_jump_visible.set(Some(true));
+        bx += jump_w + 3.0;
+
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + go_w, y + row_h],
+            i18n.t("video.review.jump_btn"), ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
+            Action::ApplyReviewJump,
+        );
+        bx += go_w + 6.0;
+    }
 
     let copy_w = 88.0;
     if bx + copy_w <= right_edge {

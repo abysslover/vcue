@@ -769,7 +769,9 @@ impl WorkbenchState {
             changed = true;
         }
         if let Some(err) = self.audio_player.take_last_error() {
-            self.status_line = format!("Audio error: {err}");
+            let msg = format!("Audio error: {err}");
+            self.v0.last_audio_error = Some(msg.clone());
+            self.status_line = msg;
             changed = true;
         }
         if let Some(err) = self.async_ui.history_save_worker.take_last_error() {

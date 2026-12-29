@@ -5,6 +5,7 @@
 //! aspect ratio, displays a small shot+frame HUD overlay, and keeps Space / frame step /
 //! range loop / remark submission (with shot+frame context) directly usable.
 
+use crate::paint::{paint_load_errors_banner, paint_save_error_banner};
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_remarks::{paint_remarks_bar, paint_remarks_drawer_overlay, REMARKS_BAR_HEIGHT};
 use crate::paint_video_anchors::paint_file_picker_overlay;
@@ -15,8 +16,8 @@ use vcue_core::{clean_user_facing_direction, ChapterTimeline, PlaybackSpeed};
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect},
     pixels::{blit_rgb_scaled, color_from_argb, rect, rect_border},
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, SURFACE, SURFACE_ALT, TEXT_MUTED,
-    TEXT_PRIMARY,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_PURPLE, BORDER, STATUS_FAIL, SURFACE, SURFACE_ALT,
+    TEXT_MUTED, TEXT_PRIMARY,
 };
 
 /// Compute the largest aspect-ratio-preserving rect centered inside `outer`.
@@ -82,7 +83,57 @@ pub(crate) fn paint_expanded_video_mode(
     let bar_y1 = remarks_y0 - 4.0;
     let bar_y0 = bar_y1 - bar_h;
     let right_x = (width as f32 - pad).max(pad + 160.0);
-    let outer: Rect = [pad, pad, right_x, (bar_y0 - 6.0).max(pad + 120.0)];
+
+    // P2-1: Only render error / quit-confirmation banners when actually present so normal
+    // playback stays completely unobstructed while urgent warnings are never hidden.
+    let mut top_y = pad;
+    let max_banner_bottom = (bar_y0 - 120.0).max(top_y + 52.0);
+    if !state.load_errors.is_empty() {
+        let bh = paint_load_errors_banner(
+            state,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [pad, top_y, right_x, max_banner_bottom.max(top_y + 52.0)],
+        );
+        top_y += bh + 6.0;
+        state.v0.expanded_notice_rendered.set(true);
+    }
+    if let Some(save_err) = state.disk_save_error().filter(|_| !state.is_demo) {
+        let bh = paint_save_error_banner(
+            state,
+            save_err,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [pad, top_y, right_x, max_banner_bottom.max(top_y + 64.0)],
+        );
+        top_y += bh + 6.0;
+        state.v0.expanded_notice_rendered.set(true);
+    }
+    if let Some((notice_text, is_fail)) = state.expanded_urgent_notice() {
+        let nh = paint_expanded_urgent_notice(
+            notice_text,
+            is_fail,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [pad, top_y, right_x, (bar_y0 - 80.0).max(top_y + 30.0)],
+        );
+        top_y += nh + 6.0;
+        state.v0.expanded_notice_rendered.set(true);
+    }
+
+    let outer: Rect = [pad, top_y, right_x, (bar_y0 - 6.0).max(top_y + 100.0)];
 
     paint_expanded_viewport(state, controls, fs, swash, buf, width, height, outer);
     paint_expanded_control_bar(
@@ -116,6 +167,77 @@ pub(crate) fn paint_expanded_video_mode(
     if state.show_diagnostics {
         paint_diagnostics_overlay(state, controls, fs, swash, buf, width, height);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_expanded_urgent_notice(
+    text: &str,
+    is_fail: bool,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) -> f32 {
+    let inner_w = (bounds[2] - bounds[0] - 28.0).max(120.0);
+    let (_, th) = controls.measure_wrapped(fs, text, true, 86, inner_w);
+    let max_h = (bounds[3] - bounds[1]).max(30.0);
+    let total_h = (th + 14.0).clamp(30.0, max_h);
+    let r: Rect = [bounds[0], bounds[1], bounds[2], bounds[1] + total_h];
+    let (bg, stripe) = if is_fail {
+        (0xFF34_161A, STATUS_FAIL)
+    } else {
+        (0xFF2B_1D12, ACCENT_AMBER)
+    };
+    rect(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        (r[2] - r[0]) as i32,
+        (r[3] - r[1]) as i32,
+        bg,
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        (r[2] - r[0]) as i32,
+        (r[3] - r[1]) as i32,
+        1,
+        stripe,
+    );
+    rect(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        5,
+        (r[3] - r[1]) as i32,
+        stripe,
+    );
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        r[0] + 14.0,
+        r[1] + 6.0,
+        inner_w,
+        r[3] - 4.0,
+        text,
+        true,
+        86,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    total_h
 }
 
 #[allow(clippy::too_many_arguments)]

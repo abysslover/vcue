@@ -171,6 +171,21 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_focus_text_input(&mut self, target: TextInputTarget) {
+        // P2-2: Never focus a text input that is not rendered on screen (e.g. ReviewJumpInput
+        // in expanded video mode or on a narrow window where the box did not fit).
+        if self.is_video_expanded()
+            && !matches!(
+                target,
+                TextInputTarget::RemarkInput | TextInputTarget::LicoSessionInput
+            )
+        {
+            return;
+        }
+        if target == TextInputTarget::ReviewJumpInput
+            && self.v0.review_jump_visible.get() == Some(false)
+        {
+            return;
+        }
         let prev = self.focused_text_input;
         if prev.is_some_and(|cur| cur != target) {
             self.commit_active_ime_preedit_before_transition();

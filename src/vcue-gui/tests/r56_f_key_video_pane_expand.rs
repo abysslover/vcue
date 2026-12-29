@@ -14,8 +14,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vcue_core::{save_v4_workspace_pair, ReviewLoopMode};
-use vcue_gui::{map_non_text_shortcut_key, render_to_buffer, WorkbenchState, WorkbenchTab};
-use vcue_gui_primitives::controls::{Action, Controls, Rect, TextInputTarget};
+use vcue_gui::{
+    map_mouse_wheel_action, map_non_text_shortcut_key, render_to_buffer, WorkbenchState,
+    WorkbenchTab,
+};
+use vcue_gui_primitives::controls::{Action, Controls, FilePickerKind, Rect, TextInputTarget};
 use vcue_model::{
     Chapter, FileRef, ProjectHistoryV4, ProjectV4, QualityTier, Shot, Take, TakeOrigin,
     SCHEMA_PROJECT_V4,
@@ -168,6 +171,7 @@ fn r56_f_key_maps_to_toggle_video_expand_and_never_maximizes_window() {
             Key::Character("f"),
             PhysicalKey::Code(KeyCode::KeyF),
             WorkbenchTab::Main,
+            false,
             24,
             false,
             false
@@ -179,6 +183,7 @@ fn r56_f_key_maps_to_toggle_video_expand_and_never_maximizes_window() {
             Key::Character("F"),
             PhysicalKey::Code(KeyCode::KeyF),
             WorkbenchTab::Video,
+            true,
             24,
             false,
             false
@@ -191,6 +196,7 @@ fn r56_f_key_maps_to_toggle_video_expand_and_never_maximizes_window() {
             Key::Character("ㄹ"),
             PhysicalKey::Code(KeyCode::KeyF),
             WorkbenchTab::Main,
+            false,
             24,
             false,
             false
@@ -203,6 +209,7 @@ fn r56_f_key_maps_to_toggle_video_expand_and_never_maximizes_window() {
             Key::Character("f"),
             PhysicalKey::Code(KeyCode::KeyF),
             WorkbenchTab::Main,
+            false,
             24,
             true,
             false
@@ -214,6 +221,7 @@ fn r56_f_key_maps_to_toggle_video_expand_and_never_maximizes_window() {
             Key::Character("f"),
             PhysicalKey::Code(KeyCode::KeyF),
             WorkbenchTab::Main,
+            false,
             24,
             false,
             true
@@ -479,6 +487,252 @@ fn r56_expanded_mode_transport_range_loop_remark_and_text_input_f_key() {
     // Next Esc exits expanded mode.
     state.apply_action(Action::CancelActive);
     assert!(!state.is_video_expanded());
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn r56_p2_1_expanded_renders_load_save_quit_and_audio_notices_and_preserves_on_restore() {
+    let ws = temp_ws("p2_1_notices");
+    build_two_shot_workspace(&ws);
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("en"));
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(state.is_video_expanded());
+
+    // Healthy expanded view renders NO extra banners.
+    let (_, vp_clean) = render_once(&state, 1366, 840);
+    let vp_clean = vp_clean.expect("clean expanded viewport");
+    assert!(
+        !state.v0.expanded_notice_rendered.get(),
+        "healthy expanded mode must not paint unnecessary notice banners"
+    );
+
+    // 1. Load errors banner renders in expanded mode.
+    state.load_errors.push("missing shot audio".to_string());
+    let (_, vp_load_err) = render_once(&state, 1366, 840);
+    let vp_load_err = vp_load_err.expect("load err viewport");
+    assert!(state.v0.expanded_notice_rendered.get());
+    assert!(
+        vp_load_err[1] > vp_clean[1] + 40.0,
+        "load error banner must be drawn above expanded viewport: clean={vp_clean:?}, err={vp_load_err:?}"
+    );
+    state.load_errors.clear();
+
+    // 2. Audio error renders in expanded mode AND survives F / Esc restore untouched.
+    let audio_err = "Audio error: pw-cat failed; pacat failed".to_string();
+    state.v0.last_audio_error = Some(audio_err.clone());
+    state.status_line = audio_err.clone();
+    let (_, vp_audio_err) = render_once(&state, 1366, 840);
+    let vp_audio_err = vp_audio_err.expect("audio err viewport");
+    assert!(state.v0.expanded_notice_rendered.get());
+    assert_eq!(state.expanded_urgent_notice().map(|(s, _)| s), Some(audio_err.as_str()));
+    assert!(
+        vp_audio_err[1] > vp_clean[1] + 20.0,
+        "audio error notice must be painted in expanded mode"
+    );
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(!state.is_video_expanded());
+    assert_eq!(
+        state.status_line, audio_err,
+        "restoring via F must NOT overwrite an active audio error"
+    );
+    state.apply_action(Action::ToggleVideoExpand);
+    state.apply_action(Action::CancelActive);
+    assert!(!state.is_video_expanded());
+    assert_eq!(
+        state.status_line, audio_err,
+        "restoring via Esc must NOT overwrite an active audio error"
+    );
+    state.v0.last_audio_error = None;
+    state.status_line = "Ready".to_string();
+
+    // 3. Save failure (read-only workspace) + Retry Save button + Quit confirmation in expanded mode.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let orig_mode = fs::metadata(&ws).expect("ws meta").permissions().mode();
+        let mut ro = fs::metadata(&ws).expect("ws meta").permissions();
+        ro.set_mode(0o555);
+        fs::set_permissions(&ws, ro).expect("chmod 0555");
+
+        state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
+        state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
+        state.apply_action(Action::CommitText(" edited".to_string()));
+        state.apply_action(Action::BlurTextInput);
+        state.apply_action(Action::SaveTimeline);
+        assert!(
+            state.disk_save_error().is_some(),
+            "read-only workspace save must trigger disk_save_error"
+        );
+
+        state.apply_action(Action::SelectTab(WorkbenchTab::Main as usize));
+        state.apply_action(Action::ToggleVideoExpand);
+        assert!(state.is_video_expanded());
+        let (ctrl_save_err, vp_save_err) = render_once(&state, 1366, 840);
+        let vp_save_err = vp_save_err.expect("save err viewport");
+        assert!(state.v0.expanded_notice_rendered.get());
+        assert!(vp_save_err[1] > vp_clean[1] + 50.0);
+        // Retry Save button (Action::SaveTimeline) must be painted & clickable in expanded mode!
+        let mut found_retry_btn = false;
+        for y in (12..100).step_by(6) {
+            if ctrl_save_err.hit_at(1366.0 - 50.0, y as f32) == Some(Action::SaveTimeline) {
+                found_retry_btn = true;
+                break;
+            }
+        }
+        assert!(
+            found_retry_btn,
+            "Save Error banner in expanded mode must expose clickable Retry Save button"
+        );
+
+        // First Q must NOT exit; it sets pending_quit_confirm and renders the quit notice in expanded mode!
+        let should_exit = state.apply_action(Action::Quit);
+        assert!(!should_exit, "first Q with failed save must ask confirmation");
+        assert!(state.pending_quit_confirm);
+        assert!(state.expanded_urgent_notice().is_some());
+        let (_, vp_quit_confirm) = render_once(&state, 1366, 840);
+        let vp_quit_confirm = vp_quit_confirm.expect("quit confirm viewport");
+        assert!(
+            vp_quit_confirm[1] > vp_save_err[1] + 20.0,
+            "Quit confirmation strip must render below save error banner in expanded mode"
+        );
+        let quit_status = state.status_line.clone();
+
+        // Toggling F to restore normal view must preserve pending_quit_confirm and status_line!
+        state.apply_action(Action::ToggleVideoExpand);
+        assert!(!state.is_video_expanded());
+        assert!(state.pending_quit_confirm);
+        assert_eq!(state.status_line, quit_status);
+
+        let mut rw = fs::metadata(&ws).expect("ws meta").permissions();
+        rw.set_mode(orig_mode);
+        let _ = fs::set_permissions(&ws, rw);
+    }
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn r56_p2_2_g_key_never_focuses_hidden_jump_input_in_expanded_or_narrow_window() {
+    let ws = temp_ws("p2_2_g_key");
+    build_two_shot_workspace(&ws);
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(state.is_video_expanded());
+
+    // 1. In expanded mode, G shortcut maps to None.
+    assert_eq!(
+        map_non_text_shortcut_key(
+            Key::Character("g"),
+            PhysicalKey::Code(KeyCode::KeyG),
+            WorkbenchTab::Main,
+            true,
+            24,
+            false,
+            false
+        ),
+        None
+    );
+    assert_eq!(
+        map_non_text_shortcut_key(
+            Key::Character("G"),
+            PhysicalKey::Code(KeyCode::KeyG),
+            WorkbenchTab::Video,
+            true,
+            24,
+            false,
+            false
+        ),
+        None
+    );
+
+    // 2. Even direct FocusTextInput(ReviewJumpInput) is ignored in expanded mode -> Space & F still work!
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
+    assert_eq!(state.focused_text_input, None);
+    assert!(!state.is_text_input_active());
+    state.apply_action(Action::TogglePlay);
+    assert!(state.playing, "Space must still play immediately after G in expanded mode");
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(!state.is_video_expanded(), "F must still restore immediately after G");
+
+    // 3. In normal mode on a very narrow window where ReviewJumpInput does not fit, G must not focus it!
+    let _ = render_once(&state, 560, 420);
+    assert_eq!(
+        state.v0.review_jump_visible.get(),
+        Some(false),
+        "560px narrow Watch view should omit ReviewJumpInput"
+    );
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
+    assert_eq!(
+        state.focused_text_input, None,
+        "invisible ReviewJumpInput on narrow window must never steal focus"
+    );
+
+    // Wide normal window paints ReviewJumpInput and allows focusing it.
+    let _ = render_once(&state, 1366, 840);
+    assert_eq!(state.v0.review_jump_visible.get(), Some(true));
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
+    assert_eq!(state.focused_text_input, Some(TextInputTarget::ReviewJumpInput));
+
+    // Entering expanded mode while ReviewJumpInput is focused blurs it automatically!
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(state.is_video_expanded());
+    assert_eq!(state.focused_text_input, None);
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn r56_p3_expanded_closes_hidden_lightbox_and_blocks_background_mouse_wheel() {
+    let ws = temp_ws("p3_lightbox_wheel");
+    build_two_shot_workspace(&ws);
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    // P3-1: Character lightbox open on Watch tab -> F closes it so FIRST Esc restores layout.
+    state.v0.sheet_lightbox = Some((0, 0));
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(state.is_video_expanded());
+    assert_eq!(
+        state.v0.sheet_lightbox, None,
+        "expanding video must close hidden sheet lightbox"
+    );
+    state.apply_action(Action::CancelActive);
+    assert!(
+        !state.is_video_expanded(),
+        "first Esc must immediately restore layout without being eaten by hidden lightbox"
+    );
+
+    // P3-2: Mouse wheel while expanded must NOT scroll hidden Watch script or Video shot strip/candidates.
+    state.apply_action(Action::ToggleVideoExpand);
+    assert_eq!(map_mouse_wheel_action(&state, 200.0, 1), None);
+    state.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    assert!(state.is_video_expanded());
+    assert_eq!(map_mouse_wheel_action(&state, 60.0, 1), None);
+    assert_eq!(map_mouse_wheel_action(&state, 300.0, 1), None);
+
+    // Remarks drawer and File Picker STILL receive wheel events while expanded.
+    state.apply_action(Action::ToggleRemarksDrawer);
+    assert_eq!(
+        map_mouse_wheel_action(&state, 300.0, 1),
+        Some(Action::ScrollRemarks(1))
+    );
+    state.apply_action(Action::ToggleRemarksDrawer);
+    state.apply_action(Action::OpenFilePicker(FilePickerKind::VideoMp4));
+    assert_eq!(
+        map_mouse_wheel_action(&state, 300.0, 1),
+        Some(Action::ScrollPicker(3))
+    );
+    state.apply_action(Action::CloseFilePicker);
+
+    // Restored normal mode resumes normal per-tab wheel behavior.
+    state.apply_action(Action::ToggleVideoExpand);
+    assert!(!state.is_video_expanded());
+    assert_eq!(
+        map_mouse_wheel_action(&state, 60.0, 1),
+        Some(Action::ScrollReviewStrip(4))
+    );
 
     let _ = fs::remove_dir_all(&ws);
 }

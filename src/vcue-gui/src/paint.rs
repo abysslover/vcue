@@ -38,6 +38,8 @@ pub fn render_to_buffer(
     buf.fill(theme::tone(BACKGROUND_COLOR));
     controls.begin(1.0, 14.0);
     state.v0.last_video_viewport_rect.set(None);
+    state.v0.review_jump_visible.set(Some(false));
+    state.v0.expanded_notice_rendered.set(false);
 
     if state.is_video_expanded() {
         paint_expanded_video_mode(state, controls, fs, swash, buf, width, height);
@@ -180,7 +182,7 @@ pub fn render_to_buffer(
 const BACKGROUND_COLOR: u32 = vcue_gui_primitives::BACKGROUND;
 
 #[allow(clippy::too_many_arguments)]
-fn paint_load_errors_banner(
+pub(crate) fn paint_load_errors_banner(
     state: &WorkbenchState,
     controls: &mut Controls,
     fs: &mut FontSystem,
@@ -271,7 +273,7 @@ fn paint_load_errors_banner(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_save_error_banner(
+pub(crate) fn paint_save_error_banner(
     state: &WorkbenchState,
     reason: &str,
     controls: &mut Controls,

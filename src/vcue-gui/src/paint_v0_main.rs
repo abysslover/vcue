@@ -45,7 +45,11 @@ pub(crate) fn paint_v0_main_tab(
     let top_y1 = (wave_y0 - 8.0).max(bounds[1] + 160.0);
 
     let gap_x = 10.0;
-    let left_w = ((total_w - gap_x) * 0.58).round().clamp(300.0, total_w - 260.0);
+    let max_left_w = (total_w - 260.0).max(160.0);
+    let min_left_w = 300.0f32.min(max_left_w);
+    let left_w = ((total_w - gap_x) * 0.58)
+        .round()
+        .clamp(min_left_w, max_left_w);
     let left_rect: Rect = [bounds[0], bounds[1], bounds[0] + left_w, top_y1];
     let right_rect: Rect = [left_rect[2] + gap_x, bounds[1], bounds[2], top_y1];
     let wave_rect: Rect = [bounds[0], wave_y0, bounds[2], bounds[3]];
@@ -674,61 +678,65 @@ fn paint_v0_controls_rows(
     );
     bx += copy_w + 4.0;
 
-    let jump_w = 112.0;
-    let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
-    let jump_rect: Rect = [bx, y1, bx + jump_w, y1 + row_h];
-    rect(
-        buf,
-        width,
-        height,
-        jump_rect[0] as i32,
-        jump_rect[1] as i32,
-        jump_w as i32,
-        row_h as i32,
-        if focused { 0xFF18_2234 } else { 0xFF0F_141E },
-    );
-    rect_border(
-        buf,
-        width,
-        height,
-        jump_rect[0] as i32,
-        jump_rect[1] as i32,
-        jump_w as i32,
-        row_h as i32,
-        if focused { 2 } else { 1 },
-        if focused { ACCENT_BLUE } else { BORDER },
-    );
-    let (jump_cur, jump_sel) =
-        state.text_cursor_for_paint(TextInputTarget::ReviewJumpInput, &state.review.review_jump_input);
-    controls.paint_editable_text(
-        fs, swash, buf, width, height,
-        TextFieldPaint {
-            target: TextInputTarget::ReviewJumpInput, box_rect: jump_rect, pad_x: 6.0, pad_y: 5.0,
-            raw_text: &state.review.review_jump_input, unfocused_override: None,
-            placeholder: i18n.t("video.review.jump_placeholder"), focused_prefix: None, focused,
-            cursor_byte: jump_cur, affinity_before: state.text_cursor.affinity_before, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
-            bold: false, size_pct: 78, multiline: false, text_ink: color_from_argb(TEXT_PRIMARY),
-            placeholder_ink: color_from_argb(TEXT_MUTED), caret_color: ACCENT_BLUE,
-            selection_bg: 0xFF26_4F78, register_hit: true,
-        },
-    );
-    bx += jump_w + 3.0;
-
     let go_lbl = i18n.t("video.review.jump_btn");
     let go_w = (controls.width(fs, go_lbl) + 12.0).clamp(38.0, 54.0);
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [bx, y1, bx + go_w, y1 + row_h],
-        go_lbl,
-        ACCENT_BLUE,
-        color_from_argb(TEXT_PRIMARY),
-        Action::ApplyReviewJump,
-    );
-    bx += go_w + 8.0;
+    let avail_jump_w = right_edge - bx - go_w - 3.0;
+    if avail_jump_w >= 68.0 {
+        let jump_w = avail_jump_w.min(112.0);
+        let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
+        let jump_rect: Rect = [bx, y1, bx + jump_w, y1 + row_h];
+        rect(
+            buf,
+            width,
+            height,
+            jump_rect[0] as i32,
+            jump_rect[1] as i32,
+            jump_w as i32,
+            row_h as i32,
+            if focused { 0xFF18_2234 } else { 0xFF0F_141E },
+        );
+        rect_border(
+            buf,
+            width,
+            height,
+            jump_rect[0] as i32,
+            jump_rect[1] as i32,
+            jump_w as i32,
+            row_h as i32,
+            if focused { 2 } else { 1 },
+            if focused { ACCENT_BLUE } else { BORDER },
+        );
+        let (jump_cur, jump_sel) =
+            state.text_cursor_for_paint(TextInputTarget::ReviewJumpInput, &state.review.review_jump_input);
+        controls.paint_editable_text(
+            fs, swash, buf, width, height,
+            TextFieldPaint {
+                target: TextInputTarget::ReviewJumpInput, box_rect: jump_rect, pad_x: 6.0, pad_y: 5.0,
+                raw_text: &state.review.review_jump_input, unfocused_override: None,
+                placeholder: i18n.t("video.review.jump_placeholder"), focused_prefix: None, focused,
+                cursor_byte: jump_cur, affinity_before: state.text_cursor.affinity_before, selection: jump_sel, ime_preedit: state.ime_preedit.as_deref(),
+                bold: false, size_pct: 78, multiline: false, text_ink: color_from_argb(TEXT_PRIMARY),
+                placeholder_ink: color_from_argb(TEXT_MUTED), caret_color: ACCENT_BLUE,
+                selection_bg: 0xFF26_4F78, register_hit: true,
+            },
+        );
+        state.v0.review_jump_visible.set(Some(true));
+        bx += jump_w + 3.0;
+
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, y1, bx + go_w, y1 + row_h],
+            go_lbl,
+            ACCENT_BLUE,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ApplyReviewJump,
+        );
+        bx += go_w + 8.0;
+    }
 
     let fps_f = state.project.chapter.fps.max(1) as f64;
     let cur_sec = (state.current_global_frame() as f64) / fps_f;

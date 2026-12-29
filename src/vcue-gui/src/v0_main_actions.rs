@@ -582,15 +582,33 @@ impl WorkbenchState {
             }
             Action::ToggleVideoExpand => {
                 if self.supports_video_expand() {
-                    self.v0.video_expanded = !self.v0.video_expanded;
-                    self.status_line = self
-                        .i18n
-                        .t(if self.v0.video_expanded {
-                            "status.video_expanded"
-                        } else {
-                            "status.video_restored"
-                        })
-                        .to_string();
+                    let next = !self.v0.video_expanded;
+                    self.v0.video_expanded = next;
+                    if next {
+                        // P3-1: Close hidden character lightbox so first Esc restores layout.
+                        self.v0.sheet_lightbox = None;
+                        self.v0.lightbox_frame = None;
+                        // P2-2: Never leave an unpainted text input focused in expanded mode.
+                        if let Some(target) = self.focused_text_input {
+                            if !matches!(
+                                target,
+                                vcue_gui_primitives::controls::TextInputTarget::RemarkInput
+                                    | vcue_gui_primitives::controls::TextInputTarget::LicoSessionInput
+                            ) {
+                                self.action_blur_text_input();
+                            }
+                        }
+                    }
+                    if !self.should_preserve_status_line() {
+                        self.status_line = self
+                            .i18n
+                            .t(if next {
+                                "status.video_expanded"
+                            } else {
+                                "status.video_restored"
+                            })
+                            .to_string();
+                    }
                 } else {
                     self.v0.video_expanded = false;
                 }
@@ -617,29 +635,58 @@ impl WorkbenchState {
         self.v0.last_video_viewport_rect.get()
     }
 
-    /// Handle `Esc` while the video pane is expanded: closes any top overlay first, then
-    /// restores the normal layout WITHOUT stopping playback, moving the playhead, changing
-    /// the selected shot, or stopping BGM.
+    /// True when an error or quit confirmation in `status_line` must not be overwritten by
+    /// routine expand/restore status messages.
+    pub(crate) fn should_preserve_status_line(&self) -> bool {
+        self.pending_quit_confirm
+            || (self.disk_save_error().is_some() && !self.is_demo)
+            || self.v0.last_audio_error.is_some()
+            || self.status_line.starts_with("Audio error:")
+    }
+
+    /// Urgent alert text to render inside expanded video mode (only when an error or quit
+    /// confirmation is active; returns `None` during normal healthy playback).
+    pub fn expanded_urgent_notice(&self) -> Option<(&str, bool)> {
+        if self.pending_quit_confirm {
+            return Some((self.status_line.as_str(), true));
+        }
+        if let Some(ref err) = self.v0.last_audio_error {
+            return Some((err.as_str(), true));
+        }
+        if self.status_line.starts_with("Audio error:") {
+            return Some((self.status_line.as_str(), true));
+        }
+        None
+    }
+
+    /// Handle `Esc` while the video pane is expanded: closes only overlays actually visible
+    /// in expanded mode first, then restores the normal layout WITHOUT stopping playback,
+    /// moving the playhead, changing the selected shot, stopping BGM, or overwriting active
+    /// error / quit-confirmation notices.
     pub(crate) fn handle_expanded_video_escape(&mut self) -> bool {
         if !self.is_video_expanded() {
             return false;
         }
-        if self.v0.sheet_lightbox.is_some() {
-            self.v0.sheet_lightbox = None;
-            self.v0.lightbox_frame = None;
-            self.status_line = self.i18n.t("status.ready").to_string();
-        } else if self.remarks.show_drawer {
+        if self.remarks.show_drawer {
             self.remarks.show_drawer = false;
-            self.status_line = self.i18n.t("status.ready").to_string();
+            if !self.should_preserve_status_line() {
+                self.status_line = self.i18n.t("status.ready").to_string();
+            }
         } else if self.file_picker.is_some() {
             self.file_picker = None;
-            self.status_line = self.i18n.t("status.picker_closed").to_string();
+            if !self.should_preserve_status_line() {
+                self.status_line = self.i18n.t("status.picker_closed").to_string();
+            }
         } else if self.show_diagnostics {
             self.show_diagnostics = false;
-            self.status_line = "Diagnostics closed (press Q to quit)".to_string();
+            if !self.should_preserve_status_line() {
+                self.status_line = "Diagnostics closed (press Q to quit)".to_string();
+            }
         } else {
             self.v0.video_expanded = false;
-            self.status_line = self.i18n.t("status.video_restored").to_string();
+            if !self.should_preserve_status_line() {
+                self.status_line = self.i18n.t("status.video_restored").to_string();
+            }
         }
         true
     }

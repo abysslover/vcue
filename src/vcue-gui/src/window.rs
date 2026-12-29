@@ -108,6 +108,11 @@ impl VcueApp {
             size.width as usize,
             size.height as usize,
         );
+        if self.state.focused_text_input == Some(TextInputTarget::ReviewJumpInput)
+            && self.state.v0.review_jump_visible.get() == Some(false)
+        {
+            self.state.apply_action(Action::BlurTextInput);
+        }
         let _ = buffer.present();
     }
 }
@@ -342,29 +347,7 @@ impl ApplicationHandler for VcueApp {
                 };
                 if dy.abs() > 0.01 {
                     let step = if dy > 0.0 { -1 } else { 1 };
-                    let act = if self.state.remarks.show_drawer {
-                        Some(Action::ScrollRemarks(step))
-                    } else if self.state.file_picker.is_some() {
-                        Some(Action::ScrollPicker(step * 3))
-                    } else if self.state.active_tab == WorkbenchTab::Main {
-                        Some(Action::ScrollV0Script(step * 2))
-                    } else if self.state.active_tab == WorkbenchTab::Chapter {
-                        Some(Action::ScrollShotList(step))
-                    } else if self.state.active_tab == WorkbenchTab::Characters {
-                        Some(Action::ScrollSheetList(step))
-                    } else if self.state.active_tab == WorkbenchTab::Blocking {
-                        Some(Action::ScrollBlockingShots(step))
-                    } else if self.state.active_tab == WorkbenchTab::Sound {
-                        Some(Action::ScrollLineList(step))
-                    } else if self.state.active_tab == WorkbenchTab::Video {
-                        if self.cursor_y < 130.0 {
-                            Some(Action::ScrollReviewStrip(step * 4))
-                        } else {
-                            Some(Action::ScrollCandidates(step))
-                        }
-                    } else {
-                        None
-                    };
+                    let act = map_mouse_wheel_action(&self.state, self.cursor_y, step);
                     if let Some(a) = act {
                         self.state.apply_action(a);
                         if let Some(w) = &self.window {
@@ -614,6 +597,7 @@ impl ApplicationHandler for VcueApp {
                     event.logical_key.as_ref(),
                     event.physical_key,
                     self.state.active_tab,
+                    self.state.is_video_expanded(),
                     self.state.project.chapter.fps,
                     ctrl,
                     alt,
@@ -637,6 +621,41 @@ impl ApplicationHandler for VcueApp {
     }
 }
 
+/// Map a mouse wheel step to a scroll `Action`.
+///
+/// While in expanded video mode (`is_video_expanded()`), ONLY visible overlays (the Remarks
+/// drawer and File Picker) receive scroll events so hidden background strips/lists never drift.
+pub fn map_mouse_wheel_action(
+    state: &WorkbenchState,
+    cursor_y: f32,
+    step: i32,
+) -> Option<Action> {
+    if state.remarks.show_drawer {
+        return Some(Action::ScrollRemarks(step));
+    }
+    if state.file_picker.is_some() {
+        return Some(Action::ScrollPicker(step * 3));
+    }
+    if state.is_video_expanded() {
+        return None;
+    }
+    match state.active_tab {
+        WorkbenchTab::Main => Some(Action::ScrollV0Script(step * 2)),
+        WorkbenchTab::Chapter => Some(Action::ScrollShotList(step)),
+        WorkbenchTab::Characters => Some(Action::ScrollSheetList(step)),
+        WorkbenchTab::Blocking => Some(Action::ScrollBlockingShots(step)),
+        WorkbenchTab::Sound => Some(Action::ScrollLineList(step)),
+        WorkbenchTab::Video => {
+            if cursor_y < 130.0 {
+                Some(Action::ScrollReviewStrip(step * 4))
+            } else {
+                Some(Action::ScrollCandidates(step))
+            }
+        }
+        WorkbenchTab::Export => None,
+    }
+}
+
 /// Map a non-text keyboard shortcut press to an `Action`.
 ///
 /// `F` toggles in-window video pane expansion (`Action::ToggleVideoExpand`) and NEVER
@@ -646,6 +665,7 @@ pub fn map_non_text_shortcut_key(
     logical_key: Key<&str>,
     physical_key: PhysicalKey,
     active_tab: WorkbenchTab,
+    video_expanded: bool,
     fps: u32,
     ctrl: bool,
     alt: bool,
@@ -679,7 +699,7 @@ pub fn map_non_text_shortcut_key(
             Some(Action::SetReviewRangeOut)
         }
         Key::Character("g") | Key::Character("G")
-            if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
+            if !video_expanded && matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
         {
             Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
         }
