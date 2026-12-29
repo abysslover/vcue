@@ -5,7 +5,7 @@ use crate::state::WorkbenchState;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
-use vcue_core::{set_remarks_lico_session, verify_lico_session, LicoSessionCheck};
+use vcue_core::{set_remarks_lico_session_no_fsync, verify_lico_session, LicoSessionCheck};
 use vcue_gui_primitives::controls::TextInputTarget;
 
 struct LicoVerifyRequest {
@@ -206,8 +206,9 @@ impl WorkbenchState {
                 self.remarks.lico_session_error = true;
             }
             LicoSessionCheck::Found { state, .. } => {
-                match set_remarks_lico_session(&self.workspace_dir, Some(&done.session)) {
-                    Ok(saved) => {
+                match set_remarks_lico_session_no_fsync(&self.workspace_dir, Some(&done.session)) {
+                    Ok((saved, sync_paths)) => {
+                        self.enqueue_remarks_fsync(sync_paths);
                         self.remarks.lico_session = saved.clone();
                         if !editing_lico {
                             self.remarks.lico_session_input = saved.clone().unwrap_or_default();
@@ -239,8 +240,9 @@ impl WorkbenchState {
                 }
             }
             LicoSessionCheck::Unverified(reason) => {
-                match set_remarks_lico_session(&self.workspace_dir, Some(&done.session)) {
-                    Ok(saved) => {
+                match set_remarks_lico_session_no_fsync(&self.workspace_dir, Some(&done.session)) {
+                    Ok((saved, sync_paths)) => {
+                        self.enqueue_remarks_fsync(sync_paths);
                         self.remarks.lico_session = saved.clone();
                         if !editing_lico {
                             self.remarks.lico_session_input = saved.clone().unwrap_or_default();

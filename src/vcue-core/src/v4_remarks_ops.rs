@@ -6,92 +6,15 @@
 //! Lico delivery threads, and CLI `--reply` calls never lose remarks.
 
 use crate::v4_lico_bridge::workspace_lico_request_id;
-use crate::v4_live_gpu_lock::{canonical_ws_key, open_lock_file, OsFileLock};
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use vcue_model::{
-    current_chapter_music_paths, current_shot_voice_paths, ProjectV4, RemarkAbout, RemarkContext,
-    RemarkEntry, RemarkStatus, RemarksStore, PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
+use crate::v4_remarks_lock::RemarksLockGuard;
+pub use crate::v4_remarks_lock::{
+    format_unix_secs_rfc3339, populate_remark_context_version, utc_now_rfc3339,
 };
-
-const REMARKS_LOCK_REL: &str = "work/.vcue_remarks.lock";
-const REMARKS_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-static UI_REMARKS_WAITERS: AtomicUsize = AtomicUsize::new(0);
-
-fn remarks_mutex_map() -> &'static Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> {
-    static MAP: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-struct UiWaiterBump;
-impl Drop for UiWaiterBump {
-    fn drop(&mut self) {
-        UI_REMARKS_WAITERS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-struct RemarksLockGuard {
-    _in_proc_guard: MutexGuard<'static, ()>,
-    _os_lock: OsFileLock,
-}
-
-impl RemarksLockGuard {
-    fn acquire(root: &Path, ui_priority: bool) -> Result<Self, String> {
-        let deadline = Instant::now() + REMARKS_LOCK_TIMEOUT;
-        let _ui_bump = if ui_priority {
-            UI_REMARKS_WAITERS.fetch_add(1, Ordering::AcqRel);
-            Some(UiWaiterBump)
-        } else {
-            let yield_until = Instant::now() + Duration::from_millis(80);
-            while UI_REMARKS_WAITERS.load(Ordering::Acquire) > 0 && Instant::now() < yield_until {
-                thread::sleep(Duration::from_millis(4));
-            }
-            None
-        };
-
-        let key = canonical_ws_key(root);
-        let mtx: Arc<Mutex<()>> = {
-            let mut map = remarks_mutex_map()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-        };
-        // Safety: Arc is kept alive permanently in the global OnceLock BTreeMap.
-        let leaked_ref: &'static Mutex<()> = unsafe { &*(Arc::as_ptr(&mtx)) };
-        let mut backoff = Duration::from_millis(3);
-        let in_proc_guard = loop {
-            match leaked_ref.try_lock() {
-                Ok(g) => break g,
-                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
-                Err(TryLockError::WouldBlock) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(format!(
-                            "timed out waiting for remarks lock {}",
-                            root.join(REMARKS_LOCK_REL).display()
-                        ));
-                    }
-                    let rem = deadline.saturating_duration_since(now);
-                    thread::sleep(backoff.min(rem));
-                    backoff = (backoff * 2).min(Duration::from_millis(25));
-                }
-            }
-        };
-        let lock_path = root.join(REMARKS_LOCK_REL);
-        let file = open_lock_file(&lock_path)?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let os_lock = OsFileLock::acquire_with_timeout(file, remaining)
-            .map_err(|e| format!("acquire remarks lock {}: {e}", lock_path.display()))?;
-        Ok(Self {
-            _in_proc_guard: in_proc_guard,
-            _os_lock: os_lock,
-        })
-    }
-}
+use std::path::{Path, PathBuf};
+use vcue_model::{
+    ProjectV4, RemarkAbout, RemarkContext, RemarkEntry, RemarkStatus, RemarksStore,
+    PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
+};
 
 fn with_remarks_store_mut<T, F>(
     workspace_dir: &Path,
@@ -101,45 +24,36 @@ fn with_remarks_store_mut<T, F>(
 where
     F: FnOnce(&mut RemarksStore) -> Result<(bool, T), String>,
 {
+    with_remarks_store_mut_with_fsync(workspace_dir, ui_priority, true, f).map(|(v, _)| v)
+}
+
+fn with_remarks_store_mut_with_fsync<T, F>(
+    workspace_dir: &Path,
+    ui_priority: bool,
+    fsync_inline: bool,
+    f: F,
+) -> Result<(T, Vec<PathBuf>), String>
+where
+    F: FnOnce(&mut RemarksStore) -> Result<(bool, T), String>,
+{
     let _lock = RemarksLockGuard::acquire(workspace_dir, ui_priority)?;
     let mut store = load_remarks(workspace_dir)?;
     let (changed, value) = f(&mut store)?;
+    let mut sync_paths = Vec::new();
     if changed {
         let path = workspace_dir.join(REMARKS_V1_FILENAME);
-        store
-            .save_atomic(&path)
-            .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
+        let res = if fsync_inline {
+            store.save_atomic(&path)
+        } else {
+            store.save_atomic_no_fsync(&path)
+        };
+        res.map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
+        if !fsync_inline {
+            sync_paths.push(path);
+            sync_paths.push(workspace_dir.to_path_buf());
+        }
     }
-    Ok(value)
-}
-
-/// Pure-std UTC RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) using Howard Hinnant's civil-from-days.
-pub fn utc_now_rfc3339() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format_unix_secs_rfc3339(secs)
-}
-
-pub fn format_unix_secs_rfc3339(unix_secs: u64) -> String {
-    let days = (unix_secs / 86_400) as i64;
-    let rem = unix_secs % 86_400;
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
-
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+    Ok((value, sync_paths))
 }
 
 /// Load `vcue_remarks.json` from `workspace_dir`, returning an empty store if missing.
@@ -149,62 +63,6 @@ pub fn load_remarks(workspace_dir: &Path) -> Result<RemarksStore, String> {
         return Ok(RemarksStore::new());
     }
     RemarksStore::load(&path).map_err(|e| format!("failed to load {REMARKS_V1_FILENAME}: {e}"))
-}
-
-/// Stamp current media version metadata (`take_id`, `video_path`, `audio_paths`, and any
-/// `referenced_takes` video paths) onto `ctx` from `project` for V16 version-scoped remarks.
-pub fn populate_remark_context_version(
-    project: &ProjectV4,
-    ctx: &mut RemarkContext,
-    about: RemarkAbout,
-) {
-    if let Some(ref mut refs) = ctx.referenced_takes {
-        for r in refs.iter_mut() {
-            if let Some(tk) = project.take(&r.take_id) {
-                if r.shot_id.is_none() {
-                    r.shot_id = Some(tk.shot_id.clone());
-                }
-                if r.video_path.is_none() {
-                    r.video_path = Some(tk.video.path.clone());
-                }
-            }
-        }
-        if ctx.take_id.is_none() {
-            if let Some(first) = refs.first() {
-                ctx.take_id = Some(first.take_id.clone());
-                if ctx.video_path.is_none() {
-                    ctx.video_path = first.video_path.clone();
-                }
-            }
-        }
-    }
-    if let Some(ref tid) = ctx.take_id {
-        if ctx.video_path.is_none() {
-            if let Some(tk) = project.take(tid) {
-                ctx.video_path = Some(tk.video.path.clone());
-            }
-        }
-    }
-    if let Some(ref sid) = ctx.shot_id {
-        if let Some(shot) = project.shot(sid) {
-            if ctx.take_id.is_none() {
-                if let Some(tid) = shot.selected_take_id.as_deref() {
-                    if let Some(tk) = project.take(tid) {
-                        ctx.take_id = Some(tk.id.clone());
-                        if ctx.video_path.is_none() {
-                            ctx.video_path = Some(tk.video.path.clone());
-                        }
-                    }
-                }
-            }
-            if about == RemarkAbout::Voice && ctx.audio_paths.is_none() {
-                ctx.audio_paths = Some(current_shot_voice_paths(project, sid));
-            }
-        }
-    }
-    if about == RemarkAbout::Music && ctx.audio_paths.is_none() {
-        ctx.audio_paths = Some(current_chapter_music_paths(project));
-    }
 }
 
 /// Reload latest `vcue_remarks.json` from disk, append a new remark with monotonic `seq` +
@@ -247,13 +105,66 @@ pub fn add_remark_with_about(
 pub fn add_remark_with_options(
     workspace_dir: &Path,
     text: &str,
-    mut context: RemarkContext,
+    context: RemarkContext,
     about: Option<RemarkAbout>,
     parent_remark_id: Option<String>,
     loaded_project: Option<&ProjectV4>,
     stamp_initial_lico_sending: bool,
     ui_priority: bool,
 ) -> Result<(RemarkEntry, RemarksStore), String> {
+    add_remark_with_options_impl(
+        workspace_dir,
+        text,
+        context,
+        about,
+        parent_remark_id,
+        loaded_project,
+        stamp_initial_lico_sending,
+        ui_priority,
+        true,
+    )
+    .map(|(entry, store, _)| (entry, store))
+}
+
+/// Interactive GUI variant of [`add_remark_with_options`] that atomically writes and renames
+/// `vcue_remarks.json` without blocking the calling thread on `fsync()`, returning the paths
+/// that should be synced by the background durability worker.
+#[allow(clippy::too_many_arguments)]
+pub fn add_remark_with_options_no_fsync(
+    workspace_dir: &Path,
+    text: &str,
+    context: RemarkContext,
+    about: Option<RemarkAbout>,
+    parent_remark_id: Option<String>,
+    loaded_project: Option<&ProjectV4>,
+    stamp_initial_lico_sending: bool,
+    ui_priority: bool,
+) -> Result<(RemarkEntry, RemarksStore, Vec<PathBuf>), String> {
+    add_remark_with_options_impl(
+        workspace_dir,
+        text,
+        context,
+        about,
+        parent_remark_id,
+        loaded_project,
+        stamp_initial_lico_sending,
+        ui_priority,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_remark_with_options_impl(
+    workspace_dir: &Path,
+    text: &str,
+    mut context: RemarkContext,
+    about: Option<RemarkAbout>,
+    parent_remark_id: Option<String>,
+    loaded_project: Option<&ProjectV4>,
+    stamp_initial_lico_sending: bool,
+    ui_priority: bool,
+    fsync_inline: bool,
+) -> Result<(RemarkEntry, RemarksStore, Vec<PathBuf>), String> {
     let clean_text = text.trim().replace('\u{00B7}', " ");
     if clean_text.is_empty() {
         return Err("remark text must not be empty".to_string());
@@ -281,53 +192,64 @@ pub fn add_remark_with_options(
         }
     }
 
-    with_remarks_store_mut(workspace_dir, ui_priority, |store| {
-        let max_seq = store.remarks.iter().map(|r| r.seq).max().unwrap_or(0);
-        let seq = store.next_seq.max(max_seq.saturating_add(1)).max(1);
-        let id = format!("rem_{seq:04}");
-        let active_sess = if stamp_initial_lico_sending {
-            store
-                .lico_session
-                .as_deref()
-                .and_then(normalize_lico_session_name)
-        } else {
-            None
-        };
-        let (lico_session, lico_status, lico_request_id, lico_retry_seq, lico_delivery_uncertain) =
-            if let Some(sess) = active_sess {
-                let req_id = workspace_lico_request_id(workspace_dir, &id, 0);
-                (
-                    Some(sess),
-                    Some("sending".to_string()),
-                    Some(req_id),
-                    Some(0),
-                    Some(true),
-                )
+    let ((entry, store), sync_paths) =
+        with_remarks_store_mut_with_fsync(workspace_dir, ui_priority, fsync_inline, |store| {
+            let max_seq = store.remarks.iter().map(|r| r.seq).max().unwrap_or(0);
+            let seq = store.next_seq.max(max_seq.saturating_add(1)).max(1);
+            let id = format!("rem_{seq:04}");
+            let active_sess = if stamp_initial_lico_sending {
+                store
+                    .lico_session
+                    .as_deref()
+                    .and_then(normalize_lico_session_name)
             } else {
-                (None, None, None, None, None)
+                None
             };
-        let entry = RemarkEntry {
-            id,
-            seq,
-            created_at: utc_now_rfc3339(),
-            text: clean_text,
-            context,
-            status: RemarkStatus::Open,
-            about: Some(eff_about),
-            parent_remark_id,
-            reply: None,
-            replied_at: None,
-            lico_session,
-            lico_status,
-            lico_error: None,
-            lico_request_id,
-            lico_retry_seq,
-            lico_delivery_uncertain,
-            fixed_watch_again: None,
-        };
-        store.next_seq = seq.saturating_add(1);
-        store.remarks.push(entry.clone());
-        Ok((true, (entry, store.clone())))
+            let (lico_session, lico_status, lico_request_id, lico_retry_seq, lico_delivery_uncertain) =
+                if let Some(sess) = active_sess {
+                    let req_id = workspace_lico_request_id(workspace_dir, &id, 0);
+                    (
+                        Some(sess),
+                        Some("sending".to_string()),
+                        Some(req_id),
+                        Some(0),
+                        Some(true),
+                    )
+                } else {
+                    (None, None, None, None, None)
+                };
+            let entry = RemarkEntry {
+                id,
+                seq,
+                created_at: utc_now_rfc3339(),
+                text: clean_text,
+                context,
+                status: RemarkStatus::Open,
+                about: Some(eff_about),
+                parent_remark_id,
+                reply: None,
+                replied_at: None,
+                lico_session,
+                lico_status,
+                lico_error: None,
+                lico_request_id,
+                lico_retry_seq,
+                lico_delivery_uncertain,
+                fixed_watch_again: None,
+            };
+            store.next_seq = seq.saturating_add(1);
+            store.remarks.push(entry.clone());
+            Ok((true, (entry, store.clone())))
+        })?;
+    Ok((entry, store, sync_paths))
+}
+
+fn parse_remark_target_seq(target: &str) -> Option<u64> {
+    target.parse::<u64>().ok().or_else(|| {
+        target
+            .strip_prefix("rem_")
+            .or_else(|| target.strip_prefix("REM_"))
+            .and_then(|s| s.parse::<u64>().ok())
     })
 }
 
@@ -409,12 +331,7 @@ pub fn reply_remark_with_about(
     }
 
     with_remarks_store_mut(workspace_dir, false, |store| {
-        let target_seq = target.parse::<u64>().ok().or_else(|| {
-            target
-                .strip_prefix("rem_")
-                .or_else(|| target.strip_prefix("REM_"))
-                .and_then(|s| s.parse::<u64>().ok())
-        });
+    let target_seq = parse_remark_target_seq(target);
 
         let entry = store
             .remarks
@@ -454,17 +371,28 @@ pub fn reply_remark_with_about(
 /// Mark a remark as resolved (`status = Done`, clearing `fixed_watch_again`) without requiring
 /// a reply text (V16 "Resolved" / "해결됨" action on prior-version remarks).
 pub fn resolve_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<RemarkEntry, String> {
+    resolve_remark_impl(workspace_dir, id_or_seq, true).map(|(entry, _)| entry)
+}
+
+/// Interactive GUI variant of [`resolve_remark`] returning paths for background `fsync()`.
+pub fn resolve_remark_no_fsync(
+    workspace_dir: &Path,
+    id_or_seq: &str,
+) -> Result<(RemarkEntry, Vec<PathBuf>), String> {
+    resolve_remark_impl(workspace_dir, id_or_seq, false)
+}
+
+fn resolve_remark_impl(
+    workspace_dir: &Path,
+    id_or_seq: &str,
+    fsync_inline: bool,
+) -> Result<(RemarkEntry, Vec<PathBuf>), String> {
     let target = id_or_seq.trim();
     if target.is_empty() {
         return Err("remark id or seq must not be empty".to_string());
     }
-    with_remarks_store_mut(workspace_dir, true, |store| {
-        let target_seq = target.parse::<u64>().ok().or_else(|| {
-            target
-                .strip_prefix("rem_")
-                .or_else(|| target.strip_prefix("REM_"))
-                .and_then(|s| s.parse::<u64>().ok())
-        });
+    with_remarks_store_mut_with_fsync(workspace_dir, true, fsync_inline, |store| {
+    let target_seq = parse_remark_target_seq(target);
         let entry = store
             .remarks
             .iter_mut()
@@ -482,17 +410,28 @@ pub fn resolve_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<RemarkEnt
 /// Carry forward a prior-version remark onto the shot's CURRENT media version with one click
 /// (V16 "Still Here" / "아직 그대로"), linking `parent_remark_id` back to the prior remark.
 pub fn carry_forward_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<RemarkEntry, String> {
+    carry_forward_remark_impl(workspace_dir, id_or_seq, true).map(|(entry, _)| entry)
+}
+
+/// Interactive GUI variant of [`carry_forward_remark`] returning paths for background `fsync()`.
+pub fn carry_forward_remark_no_fsync(
+    workspace_dir: &Path,
+    id_or_seq: &str,
+) -> Result<(RemarkEntry, Vec<PathBuf>), String> {
+    carry_forward_remark_impl(workspace_dir, id_or_seq, false)
+}
+
+fn carry_forward_remark_impl(
+    workspace_dir: &Path,
+    id_or_seq: &str,
+    fsync_inline: bool,
+) -> Result<(RemarkEntry, Vec<PathBuf>), String> {
     let target = id_or_seq.trim();
     if target.is_empty() {
         return Err("remark id or seq must not be empty".to_string());
     }
     let store = load_remarks(workspace_dir)?;
-    let target_seq = target.parse::<u64>().ok().or_else(|| {
-        target
-            .strip_prefix("rem_")
-            .or_else(|| target.strip_prefix("REM_"))
-            .and_then(|s| s.parse::<u64>().ok())
-    });
+    let target_seq = parse_remark_target_seq(target);
     let old = store
         .remarks
         .iter()
@@ -501,19 +440,24 @@ pub fn carry_forward_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<Rem
         .clone();
 
     let mut new_ctx = old.context.clone();
-    // Clear old version bindings so `add_remark_with_about` stamps the CURRENT version from disk
+    // Clear old version bindings so `add_remark_with_options_impl` stamps the CURRENT version.
     new_ctx.take_id = None;
     new_ctx.video_path = None;
     new_ctx.audio_paths = None;
     new_ctx.referenced_takes = None;
 
-    add_remark_with_about(
+    add_remark_with_options_impl(
         workspace_dir,
         &old.text,
         new_ctx,
         Some(old.effective_about()),
         Some(old.id),
+        None,
+        false,
+        !fsync_inline,
+        fsync_inline,
     )
+    .map(|(entry, _, sync_paths)| (entry, sync_paths))
 }
 
 /// Normalize a Lico target session name by trimming whitespace, replacing middle-dot glyphs,
@@ -539,8 +483,24 @@ pub fn set_remarks_lico_session(
     root: &Path,
     session: Option<&str>,
 ) -> Result<Option<String>, String> {
+    set_remarks_lico_session_impl(root, session, true).map(|(saved, _)| saved)
+}
+
+/// Interactive GUI variant of [`set_remarks_lico_session`] returning paths for background `fsync()`.
+pub fn set_remarks_lico_session_no_fsync(
+    root: &Path,
+    session: Option<&str>,
+) -> Result<(Option<String>, Vec<PathBuf>), String> {
+    set_remarks_lico_session_impl(root, session, false)
+}
+
+fn set_remarks_lico_session_impl(
+    root: &Path,
+    session: Option<&str>,
+    fsync_inline: bool,
+) -> Result<(Option<String>, Vec<PathBuf>), String> {
     let normalized = session.and_then(normalize_lico_session_name);
-    with_remarks_store_mut(root, true, |store| {
+    with_remarks_store_mut_with_fsync(root, true, fsync_inline, |store| {
         store.lico_session = normalized.clone();
         Ok((true, normalized))
     })
@@ -556,17 +516,30 @@ pub fn prepare_remark_for_lico_retry(
     remark_id: &str,
     session_override: Option<&str>,
 ) -> Result<Option<(RemarkEntry, String)>, String> {
+    prepare_remark_for_lico_retry_impl(root, remark_id, session_override, true).map(|(v, _)| v)
+}
+
+/// Interactive GUI variant of [`prepare_remark_for_lico_retry`] returning paths for background `fsync()`.
+pub fn prepare_remark_for_lico_retry_no_fsync(
+    root: &Path,
+    remark_id: &str,
+    session_override: Option<&str>,
+) -> Result<(Option<(RemarkEntry, String)>, Vec<PathBuf>), String> {
+    prepare_remark_for_lico_retry_impl(root, remark_id, session_override, false)
+}
+
+fn prepare_remark_for_lico_retry_impl(
+    root: &Path,
+    remark_id: &str,
+    session_override: Option<&str>,
+    fsync_inline: bool,
+) -> Result<(Option<(RemarkEntry, String)>, Vec<PathBuf>), String> {
     let target = remark_id.trim();
     if target.is_empty() {
         return Err("remark id or seq must not be empty".to_string());
     }
-    with_remarks_store_mut(root, true, |store| {
-        let target_seq = target.parse::<u64>().ok().or_else(|| {
-            target
-                .strip_prefix("rem_")
-                .or_else(|| target.strip_prefix("REM_"))
-                .and_then(|s| s.parse::<u64>().ok())
-        });
+    with_remarks_store_mut_with_fsync(root, true, fsync_inline, |store| {
+    let target_seq = parse_remark_target_seq(target);
         let configured_sess = session_override
             .and_then(normalize_lico_session_name)
             .or_else(|| {
@@ -663,12 +636,7 @@ pub fn update_remark_lico_delivery(
     }
 
     with_remarks_store_mut(root, false, |store| {
-        let target_seq = target.parse::<u64>().ok().or_else(|| {
-            target
-                .strip_prefix("rem_")
-                .or_else(|| target.strip_prefix("REM_"))
-                .and_then(|s| s.parse::<u64>().ok())
-        });
+    let target_seq = parse_remark_target_seq(target);
 
         let entry = store
             .remarks
@@ -723,11 +691,25 @@ pub fn update_remark_lico_delivery(
 /// so a manual user retry reuses the same `--request-id` without duplicating delivery.
 /// Never auto-resends remarks and never creates `vcue_remarks.json` if absent.
 pub fn reconcile_stale_sending_remarks(root: &Path) -> Result<usize, String> {
+    reconcile_stale_sending_remarks_impl(root, true).map(|(n, _)| n)
+}
+
+/// Interactive GUI variant of [`reconcile_stale_sending_remarks`] returning paths for background `fsync()`.
+pub fn reconcile_stale_sending_remarks_no_fsync(
+    root: &Path,
+) -> Result<(usize, Vec<PathBuf>), String> {
+    reconcile_stale_sending_remarks_impl(root, false)
+}
+
+fn reconcile_stale_sending_remarks_impl(
+    root: &Path,
+    fsync_inline: bool,
+) -> Result<(usize, Vec<PathBuf>), String> {
     let path = root.join(REMARKS_V1_FILENAME);
     if !path.is_file() {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     }
-    with_remarks_store_mut(root, true, |store| {
+    with_remarks_store_mut_with_fsync(root, true, fsync_inline, |store| {
         let mut cleaned = 0usize;
         for remark in &mut store.remarks {
             if remark.lico_status.as_deref() == Some("sending") {
@@ -776,14 +758,3 @@ pub fn mark_shot_remarks_fixed(root: &Path, shot_id: &str) -> Result<usize, Stri
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unix_timestamp_formats_known_rfc3339_dates() {
-        assert_eq!(format_unix_secs_rfc3339(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_unix_secs_rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
-        assert_eq!(format_unix_secs_rfc3339(1_735_689_599), "2024-12-31T23:59:59Z");
-    }
-}

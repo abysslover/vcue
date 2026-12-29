@@ -581,29 +581,24 @@ fn r51_long_watch_mix_is_async_off_ui_thread_and_cleans_only_dead_pid_temps() {
     let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
     assert_eq!(s.active_tab, WorkbenchTab::Main);
 
-    // Pressing Play on 45s Watch chapter must play sound IMMEDIATELY (< 1s) via current-shot
-    // fallback while ChapterMixWorker builds the 45s chapter mix off the UI thread!
-    let t0 = Instant::now();
+    // Hold ChapterMixWorker before building to prove load-independently that TogglePlay returns
+    // without waiting, the 45s mix runs on a distinct ThreadId, and UI playback ticks smoothly.
+    s.set_chapter_mix_test_hold(true);
     s.apply_action(Action::TogglePlay);
-    assert!(
-        t0.elapsed() < Duration::from_secs(1),
-        "Watch TogglePlay on 45s chapter stalled UI thread for {:?}",
-        t0.elapsed()
-    );
-    assert!(s.playing, "visual playback must start immediately while mixing");
-    assert!(
-        s.audio_player.state().is_playing,
-        "sound must start immediately via shot fallback instead of 5-8s silence!"
-    );
-    assert!(
-        s.is_chapter_mix_busy(),
-        "ChapterMixWorker should be mixing full 45s chapter in background"
-    );
+    assert!(s.playing && s.audio_player.state().is_playing, "shot fallback must start immediately");
+    assert!(s.is_chapter_mix_busy() && !s.v0.chapter_audio_loaded, "45s mix must be in flight");
     assert!(
         s.status_line.contains("준비") || s.status_line.contains("Preparing"),
-        "status_line must indicate background chapter audio mixing, got: {}",
+        "status_line must indicate background mixing, got: {}",
         s.status_line
     );
+    let worker_tid = s
+        .wait_for_chapter_mix_worker_start(Duration::from_secs(5))
+        .expect("ChapterMixWorker must start 45s mix off UI thread");
+    assert_ne!(worker_tid, thread::current().id(), "45s mix must run on background ThreadId");
+    s.tick_playback(42.0);
+    assert!(s.is_chapter_mix_busy() && !s.v0.chapter_audio_loaded, "tick proceeds while mix held");
+    s.set_chapter_mix_test_hold(false);
 
     // Visual frames keep advancing smoothly while background mix runs, then chapter audio attaches automatically!
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -672,27 +667,16 @@ fn r51_long_watch_mix_is_async_off_ui_thread_and_cleans_only_dead_pid_temps() {
     assert!(edited_chap_wav.is_file());
     drop(s);
 
-    // Closing and reopening VCUE on the unchanged >30s workspace MUST reuse the on-disk keyed
-    // chapter mix WAV immediately (`0.0s`, zero remixing)!
+    // Reopening unchanged >30s workspace MUST reuse cached keyed WAV (zero remix, same mtime).
+    let cached_mtime = fs::metadata(&edited_chap_wav).expect("stat").modified().expect("mtime");
     let mut s2 = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
-    let t_reopen = Instant::now();
     s2.apply_action(Action::TogglePlay);
-    assert!(
-        t_reopen.elapsed() < Duration::from_millis(400),
-        "reopened workspace must reuse on-disk chapter mix immediately, took {:?}",
-        t_reopen.elapsed()
-    );
-    assert!(
-        s2.v0.chapter_audio_loaded && s2.audio_player.state().is_playing,
-        "reopened Watch playback must load cached on-disk chapter mix immediately"
-    );
-    assert!(
-        !s2.is_chapter_mix_busy(),
-        "reopened unchanged workspace must NOT trigger background remix"
-    );
+    assert!(s2.v0.chapter_audio_loaded && s2.audio_player.state().is_playing);
+    assert!(!s2.is_chapter_mix_busy() && s2.chapter_mix_worker_thread_id().is_none());
+    assert_eq!(s2.audio_player.loaded_wav_path(), Some(edited_chap_wav.as_path()));
     assert_eq!(
-        s2.audio_player.loaded_wav_path(),
-        Some(edited_chap_wav.as_path())
+        fs::metadata(&edited_chap_wav).expect("restat").modified().expect("mtime"),
+        cached_mtime
     );
 
     drop(s2);

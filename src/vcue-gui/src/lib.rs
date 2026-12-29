@@ -10,6 +10,7 @@ mod async_md_picker;
 mod async_startup;
 mod bg_poll;
 pub mod bg_worker;
+mod chapter_mix_worker;
 mod disk_save_guard;
 mod disk_watch;
 mod lico_verify_worker;

@@ -3,7 +3,7 @@
 //! Stores user remarks with auto-captured UI context (active tab, shot/frame, BGM candidate
 //! & playback position) alongside agent replies and resolution status.
 
-use crate::io::{load_json, save_json_atomic, SaveReport};
+use crate::io::{load_json, save_json_atomic, save_json_atomic_no_fsync, SaveReport};
 use crate::{ModelError, ModelResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -237,6 +237,10 @@ impl RemarksStore {
 
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> ModelResult<SaveReport> {
         save_json_atomic(path, self)
+    }
+
+    pub fn save_atomic_no_fsync(&self, path: impl AsRef<Path>) -> ModelResult<SaveReport> {
+        save_json_atomic_no_fsync(path, self)
     }
 }
 

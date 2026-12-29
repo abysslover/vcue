@@ -54,6 +54,7 @@ pub mod v4_plan_import;
 mod v4_plan_sections;
 mod v4_plan_text;
 mod v4_remarks_cli;
+mod v4_remarks_lock;
 pub mod v4_remarks_ops;
 pub mod v4_repair;
 mod v4_repair_detached;
@@ -160,12 +161,15 @@ pub use v4_lico_bridge::{
     verify_lico_session_with_timeout, workspace_lico_request_id, LicoSessionCheck,
 };
 pub use v4_remarks_ops::{
-    add_remark, add_remark_with_about, add_remark_with_options, carry_forward_remark,
-    format_unix_secs_rfc3339, get_remarks_lico_session, list_remarks, load_remarks,
-    mark_shot_remarks_fixed, normalize_lico_session_name, populate_remark_context_version,
-    prepare_remark_for_lico_retry, reconcile_stale_sending_remarks, reply_remark,
-    reply_remark_with_about, resolve_remark, set_remarks_lico_session,
-    update_remark_lico_delivery, update_remark_lico_state, utc_now_rfc3339,
+    add_remark, add_remark_with_about, add_remark_with_options, add_remark_with_options_no_fsync,
+    carry_forward_remark, carry_forward_remark_no_fsync, format_unix_secs_rfc3339,
+    get_remarks_lico_session, list_remarks, load_remarks, mark_shot_remarks_fixed,
+    normalize_lico_session_name, populate_remark_context_version, prepare_remark_for_lico_retry,
+    prepare_remark_for_lico_retry_no_fsync, reconcile_stale_sending_remarks,
+    reconcile_stale_sending_remarks_no_fsync, reply_remark, reply_remark_with_about,
+    resolve_remark, resolve_remark_no_fsync, set_remarks_lico_session,
+    set_remarks_lico_session_no_fsync, update_remark_lico_delivery, update_remark_lico_state,
+    utc_now_rfc3339,
 };
 pub use v4_add_shot::{
     add_shot_in_workspace, dry_run_add_shot_in_workspace, format_shot_tc, insert_shot_in_project,

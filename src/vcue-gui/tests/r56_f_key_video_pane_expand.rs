@@ -24,7 +24,7 @@ use vcue_model::{
     SCHEMA_PROJECT_V4,
 };
 use vcue_splice::{synthesize_shot_mp4, RgbFrame, SynthTierStyle, SynthVisualSpec};
-use winit::keyboard::{Key, KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -733,6 +733,55 @@ fn r56_p3_expanded_closes_hidden_lightbox_and_blocks_background_mouse_wheel() {
         map_mouse_wheel_action(&state, 60.0, 1),
         Some(Action::ScrollReviewStrip(4))
     );
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn r56_p3_narrow_700x460_watch_clips_row2_so_g_does_not_trap_focus() {
+    let ws = temp_ws("p3_700x460_g_clip");
+    build_two_shot_workspace(&ws);
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    assert_eq!(state.active_tab, WorkbenchTab::Main);
+
+    // At 700x460 on tab 0 (0. Watch), row 2 does not fit vertically above the waveform -> hidden.
+    let _ = render_once(&state, 700, 460);
+    assert_eq!(
+        state.v0.review_jump_visible.get(),
+        Some(false),
+        "700x460 Watch view must mark vertically clipped ReviewJumpInput as invisible"
+    );
+
+    // Pressing G must NOT trap focus; Space & tab number keys keep working immediately.
+    let g_act = map_non_text_shortcut_key(
+        Key::Character("g"), PhysicalKey::Code(KeyCode::KeyG), state.active_tab, false, 24, false, false,
+    )
+    .expect("G shortcut maps to FocusTextInput");
+    state.apply_action(g_act);
+    assert_eq!(state.focused_text_input, None);
+    assert!(!state.is_text_input_active());
+
+    let space_act = map_non_text_shortcut_key(
+        Key::Named(NamedKey::Space), PhysicalKey::Code(KeyCode::Space), state.active_tab, false, 24, false, false,
+    )
+    .expect("Space maps to TogglePlay");
+    state.apply_action(space_act);
+    assert!(state.playing, "Space must still play after G at 700x460");
+
+    let tab_act = map_non_text_shortcut_key(
+        Key::Character("5"), PhysicalKey::Code(KeyCode::Digit5), state.active_tab, false, 24, false, false,
+    )
+    .expect("Digit5 maps to SelectTab");
+    state.apply_action(tab_act);
+    assert_ne!(state.active_tab, WorkbenchTab::Main, "tab keys must work after G at 700x460");
+
+    // At 1280x720 on tab 0, row 2 fits cleanly and G focuses ReviewJumpInput normally.
+    state.apply_action(Action::SelectTab(WorkbenchTab::Main as usize));
+    let _ = render_once(&state, 1280, 720);
+    assert_eq!(state.v0.review_jump_visible.get(), Some(true));
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ReviewJumpInput));
+    assert_eq!(state.focused_text_input, Some(TextInputTarget::ReviewJumpInput));
 
     let _ = fs::remove_dir_all(&ws);
 }

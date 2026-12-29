@@ -1,17 +1,19 @@
 //! Non-blocking background workers for `vcue-gui` disk-heavy operations.
 use crate::async_startup::StartupWorkers;
+pub(crate) use crate::chapter_mix_worker::{
+    write_chapter_mix_atomic, ChapterMixDone, ChapterMixRequest, ChapterMixWorker,
+};
 use crate::disk_save_guard::{FsyncQueue, WorkspaceFsyncWorker};
 use crate::lico_verify_worker::LicoVerifyWorker;
 use crate::state_types::DiskFileStamp;
 use crate::workspace::load_bounded_png_thumbnail;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use vcue_audio::sync::{build_chapter_audio_mix_with_gains, BgmMixSpan, VoiceMixSpan};
 use vcue_model::{ChangeImpactReport, FileRef, ProjectHistoryV4, ProjectV4};
 use vcue_splice::RgbFrame;
 
@@ -586,210 +588,5 @@ impl Drop for HistorySaveWorker {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
-    }
-}
-
-static CHAPTER_MIX_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Build a chapter preview mix WAV into a sibling temporary file and atomically rename it into
-/// `mix_path` so concurrent or cancelled background mixes never overwrite another key's file or
-/// leave partial WAVs on disk. Returns `Ok(false)` if cancelled before rename.
-pub(crate) fn write_chapter_mix_atomic(
-    total_sec: f64,
-    voice_spans: &[VoiceMixSpan],
-    bgm_spans: &[BgmMixSpan],
-    voice_gain: f32,
-    bgm_gain: f32,
-    mix_path: &Path,
-    cancel: Option<&AtomicBool>,
-) -> Result<bool, String> {
-    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-        return Ok(false);
-    }
-    if let Some(parent) = mix_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create preview_audio dir: {e}"))?;
-    }
-    let seq = CHAPTER_MIX_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let fname = mix_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("chapter_bgm_preview_mix.wav");
-    let tmp_path = mix_path.with_file_name(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
-    let build_res = build_chapter_audio_mix_with_gains(
-        total_sec.max(0.2),
-        48_000,
-        voice_spans,
-        bgm_spans,
-        voice_gain,
-        bgm_gain,
-        &tmp_path,
-    );
-    if let Err(e) = build_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e.to_string());
-    }
-    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Ok(false);
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, mix_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("rename chapter mix wav: {e}"));
-    }
-    Ok(true)
-}
-
-pub(crate) struct ChapterMixRequest {
-    pub req_id: u64,
-    pub input_key: String,
-    pub track_key: (bool, i32, bool, i32),
-    pub target_frame: u32,
-    pub total_sec: f64,
-    pub voice_spans: Vec<VoiceMixSpan>,
-    pub bgm_spans: Vec<BgmMixSpan>,
-    pub voice_gain: f32,
-    pub bgm_gain: f32,
-    pub mix_path: PathBuf,
-    pub cancel: Arc<AtomicBool>,
-}
-
-enum ChapterMixCmd {
-    Build(ChapterMixRequest),
-    Shutdown,
-}
-
-pub(crate) struct ChapterMixDone {
-    pub req_id: u64,
-    pub input_key: String,
-    pub track_key: (bool, i32, bool, i32),
-    pub target_frame: u32,
-    pub mix_path: Option<PathBuf>,
-}
-
-/// Coalescing background worker for full-chapter audio mixing so clicking the chapter strip on
-/// multi-minute projects never stalls the UI thread for 5–9 seconds.
-pub(crate) struct ChapterMixWorker {
-    tx: Option<Sender<ChapterMixCmd>>,
-    rx: Receiver<ChapterMixDone>,
-    handle: Option<JoinHandle<()>>,
-    req_id: u64,
-    in_flight: Option<u64>,
-    active_cancel: Option<Arc<AtomicBool>>,
-}
-
-impl ChapterMixWorker {
-    pub fn new() -> Self {
-        let (tx, rx_cmd) = mpsc::channel::<ChapterMixCmd>();
-        let (tx_done, rx) = mpsc::channel::<ChapterMixDone>();
-        let handle = thread::Builder::new()
-            .name("vcue-chapter-mix".to_string())
-            .spawn(move || {
-                while let Ok(cmd) = rx_cmd.recv() {
-                    let ChapterMixCmd::Build(mut req) = cmd else {
-                        break;
-                    };
-                    let mut shutdown = false;
-                    while let Ok(next) = rx_cmd.try_recv() {
-                        match next {
-                            ChapterMixCmd::Build(newer) => req = newer,
-                            ChapterMixCmd::Shutdown => {
-                                shutdown = true;
-                                break;
-                            }
-                        }
-                    }
-                    if shutdown {
-                        break;
-                    }
-                    if req.cancel.load(Ordering::SeqCst) {
-                        continue;
-                    }
-                    let wrote = write_chapter_mix_atomic(
-                        req.total_sec,
-                        &req.voice_spans,
-                        &req.bgm_spans,
-                        req.voice_gain,
-                        req.bgm_gain,
-                        &req.mix_path,
-                        Some(&req.cancel),
-                    )
-                    .unwrap_or(false);
-                    if !req.cancel.load(Ordering::SeqCst) {
-                        let _ = tx_done.send(ChapterMixDone {
-                            req_id: req.req_id,
-                            input_key: req.input_key,
-                            track_key: req.track_key,
-                            target_frame: req.target_frame,
-                            mix_path: wrote.then_some(req.mix_path),
-                        });
-                    }
-                }
-            })
-            .ok();
-        Self {
-            tx: Some(tx),
-            rx,
-            handle,
-            req_id: 0,
-            in_flight: None,
-            active_cancel: None,
-        }
-    }
-
-    pub fn is_busy(&self) -> bool {
-        self.in_flight.is_some()
-    }
-
-    pub fn cancel(&mut self) {
-        self.req_id = self.req_id.saturating_add(1);
-        if let Some(ref c) = self.active_cancel {
-            c.store(true, Ordering::SeqCst);
-        }
-        self.active_cancel = None;
-        self.in_flight = None;
-        while self.rx.try_recv().is_ok() {}
-    }
-
-    pub fn request(&mut self, mut req: ChapterMixRequest) -> u64 {
-        self.req_id = self.req_id.saturating_add(1);
-        if let Some(ref c) = self.active_cancel {
-            c.store(true, Ordering::SeqCst);
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.active_cancel = Some(Arc::clone(&cancel));
-        req.req_id = self.req_id;
-        req.cancel = cancel;
-        let id = req.req_id;
-        if let Some(ref tx) = self.tx {
-            self.in_flight = Some(id);
-            let _ = tx.send(ChapterMixCmd::Build(req));
-        }
-        id
-    }
-
-    pub fn try_recv(&mut self) -> Option<ChapterMixDone> {
-        let mut latest = None;
-        while let Ok(done) = self.rx.try_recv() {
-            if done.req_id == self.req_id {
-                if self.in_flight == Some(done.req_id) {
-                    self.in_flight = None;
-                }
-                latest = Some(done);
-            }
-        }
-        latest
-    }
-}
-
-impl Drop for ChapterMixWorker {
-    fn drop(&mut self) {
-        if let Some(ref c) = self.active_cancel {
-            c.store(true, Ordering::SeqCst);
-        }
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(ChapterMixCmd::Shutdown);
-        }
-        // Detach without blocking Drop on a multi-second audio mix so closing the window is instant.
-        let _ = self.handle.take();
     }
 }

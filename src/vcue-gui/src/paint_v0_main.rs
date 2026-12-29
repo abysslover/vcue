@@ -133,7 +133,7 @@ fn paint_v0_left_player(
 
     let ctrl_y0 = look_y1 + 4.0;
     paint_v0_controls_rows(
-        state, tl, controls, fs, swash, buf, width, height, x0, ctrl_y0, x1,
+        state, tl, controls, fs, swash, buf, width, height, x0, ctrl_y0, x1, bounds[3],
     );
 }
 
@@ -500,6 +500,7 @@ fn paint_v0_controls_rows(
     lx: f32,
     y0: f32,
     right_edge: f32,
+    bottom_edge: f32,
 ) {
     let i18n = &state.i18n;
     let row_h = 26.0;
@@ -628,6 +629,9 @@ fn paint_v0_controls_rows(
 
     // Row 2: Shot Characters toggle, Copy Ref, Jump input + Go, clock, active BGM
     let y1 = y0 + row_h + 5.0;
+    if y1 + row_h > bottom_edge {
+        return;
+    }
     bx = lx;
     let char_cnt = state
         .current_shot()

@@ -9,12 +9,13 @@
 use crate::state::{WorkbenchState, WorkbenchTab};
 use crate::v4_bgm_actions::format_mm_ss;
 use crate::workspace::resolve_workspace_path;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vcue_core::{
-    add_remark_with_options, carry_forward_remark, format_review_ref, get_remarks_lico_session,
-    load_remarks, normalize_lico_session_name, populate_remark_context_version,
-    prepare_remark_for_lico_retry, reconcile_stale_sending_remarks, resolve_remark,
-    set_remarks_lico_session, spawn_lico_remark_send, ReviewLoopMode,
+    add_remark_with_options_no_fsync, carry_forward_remark_no_fsync, format_review_ref,
+    get_remarks_lico_session, load_remarks, normalize_lico_session_name,
+    populate_remark_context_version, prepare_remark_for_lico_retry_no_fsync,
+    reconcile_stale_sending_remarks_no_fsync, resolve_remark_no_fsync,
+    set_remarks_lico_session_no_fsync, spawn_lico_remark_send, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext, RemarkTakeRef};
@@ -250,11 +251,24 @@ impl WorkbenchState {
         tab_short.to_string()
     }
 
+    /// Queue `vcue_remarks.json` + workspace directory for off-thread `fsync()` durability
+    /// (flushed synchronously before quit by `flush_all_saves_before_quit()`).
+    pub(crate) fn enqueue_remarks_fsync(&mut self, sync_paths: Vec<PathBuf>) {
+        if !sync_paths.is_empty() {
+            self.async_ui.fsync_worker.request(sync_paths);
+            self.refresh_auto_saved_note();
+        }
+    }
+
     /// Called once when opening or switching workspaces: reconciles any remarks left stuck in
     /// `"sending"` from an earlier app exit (without auto-resending) and loads `vcue_remarks.json`.
     pub(crate) fn init_remarks_on_open(&mut self) {
         if !self.is_demo && self.project_loaded {
-            let _ = reconcile_stale_sending_remarks(&self.workspace_dir);
+            if let Ok((_, sync_paths)) =
+                reconcile_stale_sending_remarks_no_fsync(&self.workspace_dir)
+            {
+                self.enqueue_remarks_fsync(sync_paths);
+            }
         }
         self.refresh_remarks_from_disk();
     }
@@ -317,8 +331,9 @@ impl WorkbenchState {
         self.async_ui.lico_verify_worker.cancel();
         self.remarks.lico_session_notice = None;
         self.remarks.lico_session_error = false;
-        match set_remarks_lico_session(&self.workspace_dir, None) {
-            Ok(_) => {
+        match set_remarks_lico_session_no_fsync(&self.workspace_dir, None) {
+            Ok((_, sync_paths)) => {
+                self.enqueue_remarks_fsync(sync_paths);
                 self.remarks.lico_session = None;
                 self.remarks.lico_session_input.clear();
                 self.record_remarks_disk_stamp();
@@ -498,8 +513,9 @@ impl WorkbenchState {
         let Some(id) = self.remarks.items.get(orig_idx).map(|e| e.id.clone()) else {
             return;
         };
-        match resolve_remark(&self.workspace_dir, &id) {
-            Ok(entry) => {
+        match resolve_remark_no_fsync(&self.workspace_dir, &id) {
+            Ok((entry, sync_paths)) => {
+                self.enqueue_remarks_fsync(sync_paths);
                 self.refresh_remarks_from_disk();
                 self.status_line = self
                     .i18n
@@ -518,8 +534,9 @@ impl WorkbenchState {
         let Some(old_id) = self.remarks.items.get(orig_idx).map(|e| e.id.clone()) else {
             return;
         };
-        match carry_forward_remark(&self.workspace_dir, &old_id) {
-            Ok(entry) => {
+        match carry_forward_remark_no_fsync(&self.workspace_dir, &old_id) {
+            Ok((entry, sync_paths)) => {
+                self.enqueue_remarks_fsync(sync_paths);
                 self.refresh_remarks_from_disk();
                 if let Some(sess) = self
                     .remarks
@@ -552,15 +569,17 @@ impl WorkbenchState {
             return;
         };
         let sess_override = self.remarks.lico_session.as_deref();
-        match prepare_remark_for_lico_retry(&self.workspace_dir, &entry.id, sess_override) {
-            Ok(Some((updated, sess))) => {
+        match prepare_remark_for_lico_retry_no_fsync(&self.workspace_dir, &entry.id, sess_override)
+        {
+            Ok((Some((updated, sess)), sync_paths)) => {
+                self.enqueue_remarks_fsync(sync_paths);
                 self.refresh_remarks_from_disk();
                 spawn_lico_remark_send(self.workspace_dir.clone(), updated.id, sess.clone());
                 self.status_line = self
                     .i18n
                     .tf("remarks.lico_sending", &[("session", &sess)]);
             }
-            Ok(None) => {
+            Ok((None, _)) => {
                 self.refresh_remarks_from_disk();
             }
             Err(_) => {
@@ -589,7 +608,7 @@ impl WorkbenchState {
 
         let ctx = self.build_current_remark_context();
         let ctx_tag = self.format_current_remark_context_tag();
-        match add_remark_with_options(
+        match add_remark_with_options_no_fsync(
             &self.workspace_dir,
             &text,
             ctx,
@@ -599,7 +618,8 @@ impl WorkbenchState {
             true,
             true,
         ) {
-            Ok((entry, store)) => {
+            Ok((entry, store, sync_paths)) => {
+                self.enqueue_remarks_fsync(sync_paths);
                 self.remarks.input_text.clear();
                 self.remarks.referenced_takes.clear();
                 self.ime_preedit = None;

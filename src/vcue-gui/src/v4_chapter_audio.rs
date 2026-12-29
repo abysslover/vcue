@@ -148,6 +148,26 @@ impl WorkbenchState {
         self.async_ui.chapter_mix_worker.is_busy()
     }
 
+    /// Hold or release `ChapterMixWorker` right before building (deterministic async-off-UI tests).
+    pub fn set_chapter_mix_test_hold(&self, hold: bool) {
+        self.async_ui.chapter_mix_worker.set_test_hold(hold);
+    }
+
+    /// Thread ID of the background `ChapterMixWorker` if it has started at least one chapter mix.
+    pub fn chapter_mix_worker_thread_id(&self) -> Option<std::thread::ThreadId> {
+        self.async_ui.chapter_mix_worker.last_build_thread_id()
+    }
+
+    /// Wait up to `timeout` for `ChapterMixWorker` to pick up a job and return its worker `ThreadId`.
+    pub fn wait_for_chapter_mix_worker_start(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Option<std::thread::ThreadId> {
+        self.async_ui
+            .chapter_mix_worker
+            .wait_for_build_thread_id(timeout)
+    }
+
     /// Returns `true` when Watch (`0. Watch`) is playing across the continuous chapter/range
     /// timeline and should stream the full chapter mix WAV instead of per-shot slices.
     pub(crate) fn wants_continuous_chapter_audio(&self) -> bool {
