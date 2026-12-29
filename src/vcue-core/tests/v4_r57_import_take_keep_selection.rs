@@ -404,10 +404,41 @@ fn r57_approve_conflict_dry_run_default_compat_and_help_text() {
             "import-take", "--root", &ws_str, "--shot", &s1, "--video", &mp4_str,
             "--keep-selection", "notabool",
         ]),
+        sv(&[
+            "import-take", "--root", &ws_str, "--shot", &s1, "--video", &mp4_str,
+            "--approve", "yes",
+        ]),
+        sv(&[
+            "import-take", "--root", &ws_str, "--shot", &s1, "--video", &mp4_str,
+            "--changed-only", "1",
+        ]),
+        sv(&[
+            "import-take", "--root", &ws_str, "--shot", &s1, "--video", &mp4_str,
+            "--keep-selection=true",
+        ]),
+        sv(&[
+            "import-take", "--root", &ws_str, "--shot", &s1, "--video", &mp4_str,
+            "--keep-selection=true", "--dry-run",
+        ]),
+        sv(&[
+            "import-take", "--root", &ws_str, "--shot", &s1, "--video", &mp4_str,
+            "--keep-selecton",
+        ]),
+        sv(&[
+            "import-take", "--root", &ws_str, "--dir", &clips_str,
+            "--keep-selecton",
+        ]),
     ] {
         let res = run_cli_outcome(&cmd_args);
         assert!(!res.ok, "expected rejection for {cmd_args:?}");
         assert_eq!(res.exit_code, 2, "expected exit 2 for {cmd_args:?}: {}", res.human_text);
+        if cmd_args.iter().any(|a| a == "--keep-selection=true" || a == "--keep-selecton") {
+            assert!(
+                res.human_text.contains("unknown flag"),
+                "expected 'unknown flag' error for {cmd_args:?}, got: {}",
+                res.human_text
+            );
+        }
         assert_eq!(
             workspace_fingerprint(&ws),
             fp_before,
@@ -495,6 +526,8 @@ fn r57_approve_conflict_dry_run_default_compat_and_help_text() {
     assert!(cmd_help.contains("--keep-selection"));
     assert!(cmd_help.contains("remain unselected (None)"));
     assert!(cmd_help.contains("Cannot be combined with --approve"));
+    assert!(cmd_help.contains("currently selected take"));
+    assert!(cmd_help.contains("with --keep-selection, compares against any existing take"));
 
     let _ = fs::remove_dir_all(&ws);
 }

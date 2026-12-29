@@ -38,7 +38,9 @@ use crate::render_batch_resume::{
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_live_gpu_lock::mint_fresh_prompt_id;
 use crate::v4_pipeline_backends::resolve_workspace_path;
-use crate::voice_silence_warn::{collect_batch_voice_silence_warnings, VoiceSilenceWarning};
+use crate::voice_silence_warn::{
+    collect_batch_voice_silence_warnings, emit_voice_silence_warnings_stderr, VoiceSilenceWarning,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -276,6 +278,7 @@ pub fn run_render_batch_queue(
         }
     }
     let voice_silence_warnings = collect_batch_voice_silence_warnings(workspace_dir, &warn_jobs);
+    emit_voice_silence_warnings_stderr(&voice_silence_warnings);
 
     let mut failed_outs: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut claimed_by_other: Vec<String> = Vec::new();

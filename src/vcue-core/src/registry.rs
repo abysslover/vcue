@@ -248,7 +248,8 @@ pub fn format_command_help_text(spec: &CommandSpec) -> String {
         out.push_str("  --keep-selection                Append take(s) without changing each shot's selected or approved take;\n");
         out.push_str("                                  shots with no selected take remain unselected (None).\n");
         out.push_str("                                  Cannot be combined with --approve.\n");
-        out.push_str("  --changed-only                  Skip shots whose existing take already matches the incoming SHA-256\n");
+        out.push_str("  --changed-only                  Skip shots whose currently selected take already matches the incoming SHA-256\n");
+        out.push_str("                                  (with --keep-selection, compares against any existing take for that shot)\n");
         out.push_str("  --dry-run                       Print the planned import options without modifying any files\n");
         out.push_str("  --json                          Print structured JSON output\n");
     }

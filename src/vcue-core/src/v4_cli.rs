@@ -373,16 +373,44 @@ pub(crate) fn cmd_export_subtitles(
     }
 }
 
+const ALLOWED_IMPORT_TAKE_KEYS: &[&str] = &[
+    "shot",
+    "video",
+    "dir",
+    "approve",
+    "changed_only",
+    "keep_selection",
+];
+
 pub(crate) fn cmd_import_take(
     root: &Path,
     args: &Value,
     opts: &DispatchOptions,
 ) -> CommandOutcome {
+    if let Some(map) = args.as_object() {
+        for key in map.keys() {
+            if !ALLOWED_IMPORT_TAKE_KEYS.contains(&key.as_str()) {
+                return CommandOutcome::err(
+                    "import-take",
+                    2,
+                    opts.dry_run,
+                    format!("unknown flag '--{}'", key.replace('_', "-")),
+                );
+            }
+        }
+    }
+
     let shot_opt = args.get("shot").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     let video_opt = args.get("video").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     let dir_opt = args.get("dir").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
-    let approve = is_flag_true(args, "approve");
-    let changed_only = is_flag_true(args, "changed_only");
+    let approve = match parse_bool_flag(args, "approve", "--approve") {
+        Ok(b) => b,
+        Err(msg) => return CommandOutcome::err("import-take", 2, opts.dry_run, msg),
+    };
+    let changed_only = match parse_bool_flag(args, "changed_only", "--changed-only") {
+        Ok(b) => b,
+        Err(msg) => return CommandOutcome::err("import-take", 2, opts.dry_run, msg),
+    };
     let keep_selection = match parse_bool_flag(args, "keep_selection", "--keep-selection") {
         Ok(b) => b,
         Err(msg) => return CommandOutcome::err("import-take", 2, opts.dry_run, msg),

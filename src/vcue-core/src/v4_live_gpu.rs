@@ -7,7 +7,9 @@ use crate::v4_live_gpu_film::{
     collect_film_guard_paths, compute_incoming_resume_fingerprint, prepare_film_workflow,
     resolve_request_prompt,
 };
-use crate::voice_silence_warn::{check_live_gpu_voice_silence_warnings, VoiceSilenceWarning};
+use crate::voice_silence_warn::{
+    check_live_gpu_voice_silence_warnings, emit_voice_silence_warnings_stderr, VoiceSilenceWarning,
+};
 use crate::v4_live_gpu_lock::{
     check_server_still_knows_job, clear_active_live_gpu_job, create_unique_temp_download_file,
     clear_active_live_gpu_job_and_preserve_orphan, mint_fresh_prompt_id, read_active_live_gpu_job,
@@ -385,6 +387,14 @@ pub fn submit_single_live_gpu_job(
         }
     }
 
+    let voice_silence_warnings = check_live_gpu_voice_silence_warnings(
+        workspace_dir,
+        &shot_ro.id,
+        incoming_fp.steps,
+        &req.mode,
+    );
+    emit_voice_silence_warnings_stderr(&voice_silence_warnings);
+
     // 7. Either resume polling existing prompt_id OR upload media + record active + POST /prompt
     let (
         server_prompt_id,
@@ -761,12 +771,6 @@ pub fn submit_single_live_gpu_job(
         .map(|s| s.approved_take_id == prev_approved)
         .unwrap_or(false);
 
-    let voice_silence_warnings = check_live_gpu_voice_silence_warnings(
-        workspace_dir,
-        &shot_latest.id,
-        incoming_fp.steps,
-        &req.mode,
-    );
     Ok(LiveGpuSubmitReport {
         shot_id: shot_latest.id,
         take_id,

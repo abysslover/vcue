@@ -200,6 +200,14 @@ pub(crate) fn append_voice_silence_warnings_human(
     }
 }
 
+/// Emit each voice edge-silence warning line once to stderr before GPU job submission so the
+/// operator can abort long 20-step renders early without polluting stdout JSON.
+pub(crate) fn emit_voice_silence_warnings_stderr(warnings: &[VoiceSilenceWarning]) {
+    for w in warnings {
+        eprintln!("{}", w.message);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
