@@ -650,8 +650,6 @@ impl WorkbenchState {
         let saved_range_end = self.review.review_range_end;
         let saved_playing = self.playing;
         let prev_mix_key = self.current_chapter_mix_input_key();
-        let base_audio_changed = self.project.lines != new_project.lines
-            || self.project.chapter.bgm_regions != new_project.chapter.bgm_regions;
 
         let prev_base = self.v0.last_saved_project_snapshot.clone();
         let had_pending_save = self.async_ui.pending_workspace_save;
@@ -692,8 +690,7 @@ impl WorkbenchState {
         self.retain_valid_take_hash_cache();
         self.retain_valid_proxy_caches();
         self.proxy_prefetcher.reset();
-        let audio_changed =
-            base_audio_changed || prev_mix_key != self.current_chapter_mix_input_key();
+        let audio_changed = prev_mix_key != self.current_chapter_mix_input_key();
         if audio_changed {
             self.review.audio_wav_cache_key.clear();
             self.v0.waveform_cache_gen = None;
@@ -718,10 +715,14 @@ impl WorkbenchState {
         // Never run full-workspace SHA-256 on the UI thread during hot-reload: fast impact now + async worker.
         self.refresh_change_impact_async();
         let keep_shot = saved_playing && !self.bgm_preview_playing
-            && saved_shot_id.as_deref() == self.current_shot().map(|s| s.id.as_str());
+            && (self.v0.chapter_audio_loaded
+                || saved_shot_id.as_deref() == self.current_shot().map(|s| s.id.as_str()));
         let keep_live_audio = !audio_changed && (keep_shot || self.bgm_preview_playing)
             && self.audio_player.has_loaded_audio() && self.audio_player.state().is_playing;
-        if keep_live_audio { self.async_ui.preserve_live_audio_once = true; }
+        if keep_live_audio {
+            self.async_ui.preserve_live_audio_once = true;
+            self.v0.chapter_audio_checked_gen = self.project_mutation_gen;
+        }
         self.sync_shot_context_inner(Some(preserved_frame), false);
         // P2-3: preserve the take the user was actively previewing across external disk saves,
         // ONLY when explicitly previewing a take different from the shot's selected take (never

@@ -553,12 +553,16 @@ impl WorkbenchState {
                 }
             }
             self.maybe_request_proxy_prefetch(self.playhead_frame);
-            let fps_s = self.project.chapter.fps.max(1).to_string();
-            let spk = self.audio_output_status().to_string();
-            self.status_line = self.i18n.tf(
-                "status.playing_fmt",
-                &[("fps", &fps_s), ("speed", self.review.review_speed.label()), ("speaker", &spk)],
-            );
+            if self.wants_continuous_chapter_audio() && self.async_ui.chapter_mix_worker.is_busy() {
+                self.status_line = self.i18n.t("audio.chapter_mixing_status").to_string();
+            } else {
+                let fps_s = self.project.chapter.fps.max(1).to_string();
+                let spk = self.audio_output_status().to_string();
+                self.status_line = self.i18n.tf(
+                    "status.playing_fmt",
+                    &[("fps", &fps_s), ("speed", self.review.review_speed.label()), ("speaker", &spk)],
+                );
+            }
         } else {
             self.audio_player.pause();
             let f_s = self.playhead_frame.to_string();

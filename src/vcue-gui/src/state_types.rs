@@ -229,6 +229,7 @@ pub struct V0MainState {
     pub fallback_blocking_shot_id: Option<String>,
     pub fallback_blocking_frame: Option<RgbFrame>,
     pub chapter_audio_loaded: bool,
+    pub(crate) chapter_audio_checked_gen: u64,
     pub voice_muted: bool,
     pub voice_gain_db: i32,
     pub music_muted: bool,
@@ -255,6 +256,7 @@ impl V0MainState {
         self.fallback_blocking_shot_id = None;
         self.fallback_blocking_frame = None;
         self.chapter_audio_loaded = false;
+        self.chapter_audio_checked_gen = 0;
         self.voice_muted = false;
         self.voice_gain_db = 0;
         self.music_muted = false;

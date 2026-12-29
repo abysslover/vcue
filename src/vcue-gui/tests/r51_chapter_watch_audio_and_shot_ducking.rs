@@ -60,16 +60,6 @@ fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn thread_wchar() -> Option<u64> {
-    let text = fs::read_to_string("/proc/thread-self/io").ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("wchar:") {
-            return rest.trim().parse::<u64>().ok();
-        }
-    }
-    None
-}
-
 struct FakePwCatEnv {
     prev_path: Option<String>,
     prev_audio: Option<String>,
@@ -591,20 +581,31 @@ fn r51_long_watch_mix_is_async_off_ui_thread_and_cleans_only_dead_pid_temps() {
     let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
     assert_eq!(s.active_tab, WorkbenchTab::Main);
 
-    // Pressing Play on 45s Watch chapter must NOT synchronously write mix WAV on the UI thread!
-    let w0 = thread_wchar();
+    // Pressing Play on 45s Watch chapter must play sound IMMEDIATELY (< 1s) via current-shot
+    // fallback while ChapterMixWorker builds the 45s chapter mix off the UI thread!
+    let t0 = Instant::now();
     s.apply_action(Action::TogglePlay);
-    if let (Some(a), Some(b)) = (w0, thread_wchar()) {
-        assert!(
-            b.saturating_sub(a) < 4096,
-            "Watch TogglePlay on 45s chapter wrote {} bytes synchronously on UI thread!",
-            b.saturating_sub(a)
-        );
-    }
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "Watch TogglePlay on 45s chapter stalled UI thread for {:?}",
+        t0.elapsed()
+    );
     assert!(s.playing, "visual playback must start immediately while mixing");
-    assert!(s.has_pending_async_ui(), "ChapterMixWorker should be mixing in background");
+    assert!(
+        s.audio_player.state().is_playing,
+        "sound must start immediately via shot fallback instead of 5-8s silence!"
+    );
+    assert!(
+        s.is_chapter_mix_busy(),
+        "ChapterMixWorker should be mixing full 45s chapter in background"
+    );
+    assert!(
+        s.status_line.contains("준비") || s.status_line.contains("Preparing"),
+        "status_line must indicate background chapter audio mixing, got: {}",
+        s.status_line
+    );
 
-    // Visual frames keep advancing smoothly while background mix runs, then audio attaches automatically!
+    // Visual frames keep advancing smoothly while background mix runs, then chapter audio attaches automatically!
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         s.tick_playback(42.0);
@@ -617,6 +618,11 @@ fn r51_long_watch_mix_is_async_off_ui_thread_and_cleans_only_dead_pid_temps() {
         s.v0.chapter_audio_loaded && s.audio_player.state().is_playing,
         "Watch chapter audio must attach and start playing automatically once ChapterMixDone arrives"
     );
+    let orig_chap_wav = s
+        .audio_player
+        .loaded_wav_path()
+        .expect("chapter wav")
+        .to_path_buf();
 
     // P3 verification: dead-PID temp removed, live-PID temp strictly preserved!
     assert!(
@@ -627,6 +633,158 @@ fn r51_long_watch_mix_is_async_off_ui_thread_and_cleans_only_dead_pid_temps() {
         live_tmp.exists(),
         "live-PID .tmp file belonging to active process must NEVER be deleted"
     );
+
+    // Dialogue-text-only external save during playback MUST keep live chapter audio uninterrupted!
+    let mut ext = ProjectV4::load(ws.join(vcue_model::PROJECT_V4_FILENAME)).expect("load ext");
+    ext.lines[0].text = "Updated dialogue text only (audio unchanged)".to_string();
+    ext.save_atomic(ws.join(vcue_model::PROJECT_V4_FILENAME))
+        .expect("save ext");
+    assert!(s.poll_external_disk_changes());
+    assert!(
+        s.playing && s.v0.chapter_audio_loaded && s.audio_player.state().is_playing,
+        "dialogue-text-only external save must NOT cut or interrupt live Watch chapter audio"
+    );
+    assert!(
+        !s.is_chapter_mix_busy(),
+        "dialogue-text-only external save must NOT trigger a chapter remix"
+    );
+    assert_eq!(s.audio_player.loaded_wav_path(), Some(orig_chap_wav.as_path()));
+
+    // Live edit DURING playback (`AdjustShotDuration(24)`) MUST detect key mismatch on next tick
+    // and switch to a NEW keyed chapter mix WAV instead of playing the stale mix across shot boundaries!
+    s.apply_action(Action::AdjustShotDuration(24));
+    let deadline_edit = Instant::now() + Duration::from_secs(15);
+    let mut switched_wav = None;
+    while Instant::now() < deadline_edit {
+        s.tick_playback(42.0);
+        if s.v0.chapter_audio_loaded {
+            if let Some(p) = s.audio_player.loaded_wav_path() {
+                if p != orig_chap_wav.as_path() {
+                    switched_wav = Some(p.to_path_buf());
+                    break;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let edited_chap_wav = switched_wav
+        .expect("live AdjustShotDuration during Watch playback must remix and switch to new keyed chapter WAV");
+    assert!(edited_chap_wav.is_file());
+    drop(s);
+
+    // Closing and reopening VCUE on the unchanged >30s workspace MUST reuse the on-disk keyed
+    // chapter mix WAV immediately (`0.0s`, zero remixing)!
+    let mut s2 = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    let t_reopen = Instant::now();
+    s2.apply_action(Action::TogglePlay);
+    assert!(
+        t_reopen.elapsed() < Duration::from_millis(400),
+        "reopened workspace must reuse on-disk chapter mix immediately, took {:?}",
+        t_reopen.elapsed()
+    );
+    assert!(
+        s2.v0.chapter_audio_loaded && s2.audio_player.state().is_playing,
+        "reopened Watch playback must load cached on-disk chapter mix immediately"
+    );
+    assert!(
+        !s2.is_chapter_mix_busy(),
+        "reopened unchanged workspace must NOT trigger background remix"
+    );
+    assert_eq!(
+        s2.audio_player.loaded_wav_path(),
+        Some(edited_chap_wav.as_path())
+    );
+
+    drop(s2);
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&cfg);
+}
+
+#[test]
+fn r51_standalone_shot_preview_matches_prior_shot_ducking_recovery_and_overlapping_bgm() {
+    let _g = serial_guard();
+    let cfg = temp_dir("cfg_recovery");
+    let ws = temp_dir("ws_recovery");
+    let _env = FakePwCatEnv::install(&cfg);
+
+    // Shot 2 (3s..6s) has God speech at +1.4s..+2.6s (global 4.4s..5.6s) with 2000ms recovery
+    // tail extending through 5.6s..7.6s (1.6s into Shot 3!), PLUS a second overlapping BGM region
+    // starting in Shot 2 (+2.0s) and overlapping Region 1 through Shot 3 (+1.5s)!
+    let mut proj = build_three_shot_bgm_god_workspace(&ws, 72, 12.0);
+    // Move God line near the end of Shot 2 so recovery tail spans across Shot 2 -> Shot 3 boundary:
+    proj.shots[1].lines[0].offset_frames = 34; // 34f / 24 = 1.42s (+1.2s voice -> ends 2.62s, 0.38s before Shot 3!)
+    proj.chapter.bgm_mix = Some(BgmMixConfig {
+        under_god_db: Some(-28.0),
+        under_talk_db: -10.0,
+        god_fade_down_ms: 300,
+        god_fade_up_ms: 2000,
+        min_gap_to_raise_ms: 1000,
+        quiet_lift_max_db: 0.0,
+    });
+    // Add a second overlapping BGM region starting in Shot 2 and ending at end of Shot 3,
+    // while Region 1 ends midway through Shot 3 (equal-power crossfade inside Shot 3!).
+    let bgm2_rel = "audio/bgm/chirp_overlap.wav";
+    write_chirp_bgm_wav(&ws.join(bgm2_rel), 10.0);
+    let bgm2_ref = FileRef::from_file(ws.join(bgm2_rel), bgm2_rel).expect("hash bgm2");
+    proj.chapter.bgm_regions[0].end = ShotAnchor {
+        shot_id: "sh_03".to_string(),
+        offset_frames: 48,
+    };
+    proj.chapter.bgm_regions.push(BgmRegion {
+        id: "piece_02".to_string(),
+        audio: bgm2_ref,
+        start: ShotAnchor {
+            shot_id: "sh_02".to_string(),
+            offset_frames: 48,
+        },
+        end: ShotAnchor {
+            shot_id: "sh_03".to_string(),
+            offset_frames: 72,
+        },
+        source_in_ms: 500,
+        source_out_ms: None,
+        candidate_id: None,
+        gain_db: -6.0,
+        duck_db: -10.0,
+        fade_in_ms: 300,
+        fade_out_ms: 300,
+    });
+    proj.validate().expect("valid");
+    save_v4_workspace_pair(&ws, &proj, &ProjectHistoryV4::new()).expect("save");
+
+    let out_mp4 = ws.join("exports").join("r51_recovery.mp4");
+    let exp = export_v4_chapter_with_mode(&ws, &proj, &out_mp4, ExportMode::DraftPreview, None)
+        .expect("export");
+    let exp_wav = read_wav_file(&exp.master_wav).expect("read export");
+
+    // Delete any preview_audio so Shot 3 MUST use the standalone padded-window path (NO chapter mix on disk!).
+    let _ = fs::remove_dir_all(ws.join("work").join("preview_audio"));
+
+    let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    s.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    s.apply_action(Action::SelectShot(2)); // sh_03: global 6.0s..9.0s
+    s.apply_action(Action::TogglePlay);
+    let shot3_path = s
+        .audio_player
+        .loaded_wav_path()
+        .expect("shot3 wav")
+        .to_path_buf();
+    assert!(shot3_path.to_string_lossy().contains("shot_sh_03_mix.wav"));
+    let shot3_wav = read_wav_file(&shot3_path).expect("read shot3");
+
+    // Check 0.5-second RMS parity across ALL 6 half-second windows of Shot 3 (including the first
+    // 1.6s God-speech recovery tail AND the overlapping BGM equal-power crossfade!): every bin < 0.5 dB!
+    let exp_s3_base = 6 * 48_000;
+    for bin in 0..6usize {
+        let off = bin * 24_000;
+        let rms_shot = slice_rms(&shot3_wav, off, 24_000).max(1e-6);
+        let rms_exp = slice_rms(&exp_wav, exp_s3_base + off, 24_000).max(1e-6);
+        let db_diff = (20.0 * (rms_shot / rms_exp).log10()).abs();
+        assert!(
+            db_diff < 0.5,
+            "Shot 3 bin {bin} (0.5s window) differed from export by {db_diff:.2} dB (shot_rms={rms_shot:.5}, exp_rms={rms_exp:.5})!"
+        );
+    }
 
     drop(s);
     let _ = fs::remove_dir_all(&ws);

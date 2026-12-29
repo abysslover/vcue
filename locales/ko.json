@@ -589,6 +589,7 @@
   "audio.bgm_playing_cand": "BGM 재생 중: {label} ({pos} / {dur})",
   "audio.bgm_paused_cand": "BGM 일시정지: {label} ({pos})",
   "audio.bgm_playing_chapter": "장 합본 재생 (대사 + BGM): {piece} @ {pos}",
+  "audio.chapter_mixing_status": "챕터 오디오 준비 중... (현재 샷 소리 재생 중)",
   "remarks.bar_label": "의견",
   "remarks.placeholder": "에이전트에게 의견 남기기 (현재 위치 자동 첨부)...",
   "remarks.send": "의견 남기기",

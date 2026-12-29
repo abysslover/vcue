@@ -589,6 +589,7 @@
   "audio.bgm_playing_cand": "Playing BGM: {label} ({pos} / {dur})",
   "audio.bgm_paused_cand": "Paused BGM: {label} ({pos})",
   "audio.bgm_playing_chapter": "Playing Chapter Audio (Voices + BGM): {piece} @ {pos}",
+  "audio.chapter_mixing_status": "Preparing chapter audio... (playing current shot)",
   "remarks.bar_label": "Remark",
   "remarks.placeholder": "Leave a remark for the agent (context auto-attached)...",
   "remarks.send": "Send",

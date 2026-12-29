@@ -6,8 +6,9 @@ use crate::async_media::{write_chapter_mix_atomic, ChapterMixRequest};
 use crate::state::WorkbenchState;
 use crate::v4_chapter_audio::{
     cleanup_dead_pid_chapter_mix_temps, compute_audio_mix_input_key,
-    prepare_shot_audio_preview_wav_cached,
+    is_valid_cached_chapter_mix_wav,
 };
+use crate::v4_shot_audio_mix::prepare_shot_audio_preview_wav_cached;
 use crate::workspace::resolve_workspace_path;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -511,9 +512,20 @@ impl WorkbenchState {
             {
                 if self.audio_player.load_wav(&mix_path).is_ok() {
                     self.v0.chapter_audio_loaded = true;
+                    self.v0.chapter_audio_checked_gen = self.project_mutation_gen;
                     self.async_ui.audio_player_dirty = false;
                     self.audio_player.set_muted(self.audio_muted);
                     let _ = self.audio_player.play_from_frame(self.current_global_frame());
+                    let fps_s = self.project.chapter.fps.max(1).to_string();
+                    let spk = self.audio_output_status().to_string();
+                    self.status_line = self.i18n.tf(
+                        "status.playing_fmt",
+                        &[
+                            ("fps", &fps_s),
+                            ("speed", self.review.review_speed.label()),
+                            ("speaker", &spk),
+                        ],
+                    );
                 }
                 return true;
             }
@@ -618,16 +630,23 @@ impl WorkbenchState {
                 bgm_gain,
             );
             let mix_path = self.chapter_mix_wav_path_for_key(&input_key);
-            let cache_hit = self.bgm_ui.chapter_mix_input_key.as_deref() == Some(input_key.as_str())
+            let in_mem_hit = self.bgm_ui.chapter_mix_input_key.as_deref() == Some(input_key.as_str())
                 && self
                     .bgm_ui
                     .chapter_mix_path
                     .as_ref()
                     .is_some_and(|p| *p == mix_path && p.is_file());
+            let on_disk_hit = !in_mem_hit && is_valid_cached_chapter_mix_wav(&mix_path, mix_total_sec);
+            let cache_hit = in_mem_hit || on_disk_hit;
             self.async_ui.audio_player_dirty = true;
             self.v0.chapter_audio_loaded = false;
             if cache_hit {
                 self.async_ui.chapter_mix_worker.cancel();
+                if on_disk_hit {
+                    self.bgm_ui.chapter_mix_input_key = Some(input_key);
+                    self.bgm_ui.chapter_mix_track_key = Some(track_key);
+                    self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
+                }
                 Self::cleanup_stale_chapter_mix_files(&mix_path);
                 let already_loaded_mix = self.bgm_ui.is_chapter_mix
                     && self

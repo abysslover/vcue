@@ -464,6 +464,7 @@ impl WorkbenchState {
         if tl.is_empty() {
             return bg_changed;
         }
+        self.sync_watch_chapter_audio_if_mutated();
 
         let cur_global = tl.global_of(self.selected_shot, self.playhead_frame);
         let bounds = self.review.review_loop_mode.bounds(&tl, self.selected_shot);
