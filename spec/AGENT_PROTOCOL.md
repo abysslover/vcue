@@ -52,8 +52,8 @@ Machine-readable CLI, workspace, and local HTTP contract for AI agents driving V
 ## 5. Safe Agent & Single-Click Live GPU Workflow
 
 1. **Inspect & Dry-Run First**: Query `v4-status --json`, `models-status --json`, and `tier-plan --json`, and preview mutating commands with `--dry-run --json`.
-2. **Pre-GPU Default**: New workspaces default to `allow_live_gpu: false` (`mock` / `drop` backends). Agents must never bypass `gen_08`, `:18191`, or reserved GPU guards.
+2. **Pre-GPU Default**: New workspaces default to `allow_live_gpu: false` (`mock` / `drop` backends) and `local_a6000` `allow: false`. Agents must never bypass `gen_08`, `:18191` policy gates, or reserved GPU guards.
 3. **Single-Click Live GPU Prerequisites**: Live ComfyUI submission requires:
    - A local reserved GPU policy configured via `VCUE_RESERVED_GPUS` or `~/.config/vcue/gpu_policy.json` (fail-closed if absent or empty).
-   - Explicit double-lock unlock: `vcue_models.json` (`allow_live_gpu: true`) plus explicit human/operator live-run confirmation; never target loopback `:18191` or `ReservedLlm` GPUs.
+   - Explicit double-lock unlock: `vcue_models.json` (`allow_live_gpu: true`) plus explicit human/operator live-run confirmation; never target `ReservedLlm` GPUs, and only target exact `http://127.0.0.1:18191` when `gpu_policy.json` explicitly configures `"approved_local_endpoint": "http://127.0.0.1:18191"` and `vcue_cluster.json` enables the local GPU.
 4. **Human-in-the-Loop Approval**: Agents may stage takes, run `prefilter`, and prepare repair candidates, but must NEVER auto-approve takes or overwrite original assets. Hand off to human review in Local Web Studio (`/api/project`, `/api/edit/*`, `/api/blocking/*`, `/api/repair/*`, protected by localhost CSRF checks) before running `v4-export --mode final`.

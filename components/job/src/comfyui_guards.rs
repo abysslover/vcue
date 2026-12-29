@@ -16,12 +16,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use vcue_model::{
-    is_forbidden_local_18191_url, load_approved_live_endpoint_from_policy,
-    load_json, parse_approved_live_endpoint_url, save_json_atomic, validate_live_gpu_target,
-    ComputeClusterConfig, GpuRole, QualityTier,
+    is_blocked_local_18191_url, is_forbidden_local_18191_url,
+    load_optional_approved_live_endpoint_from_policy,
+    load_optional_approved_local_endpoint_from_policy, load_json, parse_approved_live_endpoint_url,
+    save_json_atomic, validate_live_gpu_target, ComputeClusterConfig, GpuRole, QualityTier,
+    CANONICAL_LOCAL_18191_ENDPOINT,
 };
-#[cfg(feature = "test-loopback")]
-use vcue_model::load_optional_approved_live_endpoint_from_policy;
 
 /// Hard upper bound on a single HTTP response body downloaded from ComfyUI (512 MiB).
 pub const MAX_LIVE_GPU_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
@@ -391,13 +391,24 @@ pub fn validate_no_reserved_gpu(
 }
 
 /// Strictly parses a single loopback ComfyUI endpoint URL (`http://127.0.0.1:<port>`).
-/// Unconditionally rejects `:18191` (and all `:18191` loopback aliases), `0.0.0.0`, `localhost`,
-/// wildcards, IPv6, remote hosts, `https://`, userinfo, query strings, fragments, and sub-paths
-/// BEFORE any socket is opened.
+/// Refuses `:18191` UNLESS `raw` is exact `"http://127.0.0.1:18191"` AND `gpu_policy.json`
+/// explicitly sets `"approved_local_endpoint": "http://127.0.0.1:18191"`.
+/// Unconditionally rejects all non-canonical `:18191` aliases (`localhost`, `0.0.0.0`, IPv6,
+/// `127.0.0.2`, paths), wildcards, remote hosts, `https://`, userinfo, query strings, fragments,
+/// and sub-paths BEFORE any socket is opened.
 fn parse_strict_loopback_http_endpoint(raw: &str, label: &str) -> JobResult<ParsedUrl> {
     if is_forbidden_local_18191_url(raw) {
+        if raw == CANONICAL_LOCAL_18191_ENDPOINT
+            && !is_blocked_local_18191_url(raw).map_err(JobError::ServerRefused)?
+        {
+            return Ok(ParsedUrl {
+                host: "127.0.0.1".to_string(),
+                port: 18191,
+                base_path: String::new(),
+            });
+        }
         return Err(JobError::ServerRefused(format!(
-            "{label} endpoint '{raw}' refused: local port 18191 is permanently blocked"
+            "{label} endpoint '{raw}' refused: local port 18191 is blocked unless gpu_policy.json sets approved_local_endpoint='{CANONICAL_LOCAL_18191_ENDPOINT}'"
         )));
     }
     let normalized = parse_approved_live_endpoint_url(raw)
@@ -416,25 +427,49 @@ fn parse_strict_loopback_http_endpoint(raw: &str, label: &str) -> JobResult<Pars
 }
 
 /// Production-strict endpoint validator:
-/// - Unconditionally rejects `:18191` (and all `:18191` loopback aliases).
-/// - Loads the single approved endpoint from `gpu_policy.json` (`load_approved_live_endpoint_from_policy`)
-///   fail-closed (missing/corrupt/absent/`:18191` all refused).
-/// - Requires BOTH `endpoint_url` and `approved_endpoint` to strictly match the policy endpoint.
+/// - Validates BOTH `approved_endpoint` (never `:18191`) and `approved_local_endpoint` (exact
+///   `"http://127.0.0.1:18191"` only) in `gpu_policy.json` fail-closed.
+/// - Permits `endpoint_url == approved_endpoint` ONLY if it matches either the configured
+///   `approved_endpoint` OR (for exact `"http://127.0.0.1:18191"`) `approved_local_endpoint`.
 pub fn validate_approved_live_endpoint_strict(
     endpoint_url: &str,
     approved_endpoint: &str,
 ) -> JobResult<ParsedUrl> {
-    if is_forbidden_local_18191_url(endpoint_url) || is_forbidden_local_18191_url(approved_endpoint)
-    {
-        return Err(JobError::ServerRefused(format!(
-            "unapproved live GPU endpoint '{endpoint_url}': local port 18191 is permanently blocked"
-        )));
+    let policy_ep_opt =
+        load_optional_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+    let policy_local_opt =
+        load_optional_approved_local_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+    if policy_ep_opt.is_none() && policy_local_opt.is_none() {
+        return Err(JobError::ServerRefused(
+            "fail-closed: gpu_policy.json missing required 'approved_endpoint' (or 'approved_local_endpoint')"
+                .to_string(),
+        ));
     }
-    let policy_ep = load_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
-    let policy_parsed = parse_strict_loopback_http_endpoint(&policy_ep, "policy")?;
     let approved = parse_strict_loopback_http_endpoint(approved_endpoint, "approved")?;
     let target = parse_strict_loopback_http_endpoint(endpoint_url, "target")?;
-    if approved.port != policy_parsed.port || target.port != policy_parsed.port {
+    if target.port != approved.port {
+        return Err(JobError::ServerRefused(format!(
+            "unapproved live GPU endpoint '{endpoint_url}': does not match approved '{approved_endpoint}'"
+        )));
+    }
+    if target.port == 18191 {
+        if policy_local_opt.as_deref() == Some(CANONICAL_LOCAL_18191_ENDPOINT)
+            && endpoint_url == CANONICAL_LOCAL_18191_ENDPOINT
+            && approved_endpoint == CANONICAL_LOCAL_18191_ENDPOINT
+        {
+            return Ok(target);
+        }
+        return Err(JobError::ServerRefused(format!(
+            "unapproved live GPU endpoint '{endpoint_url}': local port 18191 requires approved_local_endpoint='{CANONICAL_LOCAL_18191_ENDPOINT}'"
+        )));
+    }
+    let Some(policy_ep) = policy_ep_opt else {
+        return Err(JobError::ServerRefused(format!(
+            "unapproved live GPU endpoint '{endpoint_url}': policy has no approved_endpoint"
+        )));
+    };
+    let policy_parsed = parse_strict_loopback_http_endpoint(&policy_ep, "policy")?;
+    if target.port != policy_parsed.port {
         return Err(JobError::ServerRefused(format!(
             "unapproved live GPU endpoint '{endpoint_url}': policy only permits '{policy_ep}'"
         )));
@@ -443,22 +478,17 @@ pub fn validate_approved_live_endpoint_strict(
 }
 
 /// Validates live GPU endpoint before any socket open:
-/// - Permanently rejects `:18191` (and all `:18191` loopback aliases) in ALL builds.
+/// - Rejects `:18191` in ALL builds UNLESS exact `"http://127.0.0.1:18191"` is opted in via
+///   `gpu_policy.json` `"approved_local_endpoint": "http://127.0.0.1:18191"`.
 /// - Production builds (`not(feature = "test-loopback")`): requires exact match against
-///   `gpu_policy.json` `"approved_endpoint"` (fail-closed if unset/corrupt/mismatched).
-/// - Dev/test builds (`feature = "test-loopback"`): if `gpu_policy.json` specifies
-///   `"approved_endpoint"`, enforces exact match; if omitted, permits `127.0.0.1:<non-18191>`
-///   ONLY when `endpoint_url == approved_endpoint`.
+///   `gpu_policy.json` `"approved_endpoint"` or `"approved_local_endpoint"`.
+/// - Dev/test builds (`feature = "test-loopback"`): validates policy file fail-closed; if
+///   `approved_endpoint` is configured, non-18191 targets must match it; if omitted, permits
+///   `127.0.0.1:<non-18191>` ONLY when `endpoint_url == approved_endpoint`.
 pub fn validate_approved_live_endpoint(
     endpoint_url: &str,
     approved_endpoint: &str,
 ) -> JobResult<ParsedUrl> {
-    if is_forbidden_local_18191_url(endpoint_url) || is_forbidden_local_18191_url(approved_endpoint)
-    {
-        return Err(JobError::ServerRefused(format!(
-            "unapproved live GPU endpoint '{endpoint_url}': local port 18191 is permanently blocked"
-        )));
-    }
     #[cfg(not(feature = "test-loopback"))]
     {
         validate_approved_live_endpoint_strict(endpoint_url, approved_endpoint)
@@ -467,79 +497,98 @@ pub fn validate_approved_live_endpoint(
     {
         let policy_opt =
             load_optional_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+        let policy_local_opt =
+            load_optional_approved_local_endpoint_from_policy().map_err(JobError::ServerRefused)?;
         let approved = parse_strict_loopback_http_endpoint(approved_endpoint, "approved")?;
         let target = parse_strict_loopback_http_endpoint(endpoint_url, "target")?;
-        if let Some(policy_ep) = policy_opt {
-            let policy_parsed = parse_strict_loopback_http_endpoint(&policy_ep, "policy")?;
-            if approved.port != policy_parsed.port || target.port != policy_parsed.port {
-                return Err(JobError::ServerRefused(format!(
-                    "unapproved live GPU endpoint '{endpoint_url}': policy only permits '{policy_ep}'"
-                )));
-            }
-            return Ok(target);
-        }
         if target.host != approved.host || target.port != approved.port {
             return Err(JobError::ServerRefused(format!(
                 "unapproved live GPU endpoint '{endpoint_url}': only 'http://{}:{}' is permitted",
                 approved.host, approved.port
             )));
         }
+        if target.port == 18191 {
+            if policy_local_opt.as_deref() == Some(CANONICAL_LOCAL_18191_ENDPOINT)
+                && endpoint_url == CANONICAL_LOCAL_18191_ENDPOINT
+                && approved_endpoint == CANONICAL_LOCAL_18191_ENDPOINT
+            {
+                return Ok(target);
+            }
+            return Err(JobError::ServerRefused(format!(
+                "unapproved live GPU endpoint '{endpoint_url}': local port 18191 requires approved_local_endpoint='{CANONICAL_LOCAL_18191_ENDPOINT}'"
+            )));
+        }
+        if let Some(policy_ep) = policy_opt {
+            let policy_parsed = parse_strict_loopback_http_endpoint(&policy_ep, "policy")?;
+            if target.port != policy_parsed.port {
+                return Err(JobError::ServerRefused(format!(
+                    "unapproved live GPU endpoint '{endpoint_url}': policy only permits '{policy_ep}'"
+                )));
+            }
+        }
         Ok(target)
     }
 }
 
 /// Resolves the effective live GPU endpoint for a request (using `gpu_policy.json`
-/// `"approved_endpoint"` when caller left endpoints empty, rejecting any mismatch or `:18191`
-/// fail-closed).
+/// `"approved_endpoint"` when caller left endpoints empty, or `"approved_local_endpoint"` when
+/// targeting `http://127.0.0.1:18191`).
 pub fn resolve_live_gpu_endpoint(
     requested_target: &str,
     requested_approved: &str,
 ) -> JobResult<String> {
-    if is_forbidden_local_18191_url(requested_target)
-        || is_forbidden_local_18191_url(requested_approved)
-    {
+    resolve_live_gpu_endpoint_for_node("", requested_target, requested_approved)
+}
+
+fn is_local_node_name(node_id: &str) -> bool {
+    let lower = node_id.trim().to_ascii_lowercase();
+    lower == "local" || lower == "local_a6000"
+}
+
+/// Node-aware live GPU endpoint resolver: when `requested_target` and `requested_approved` are
+/// empty and `node_id` is `"local"` / `"local_a6000"`, resolves from `gpu_policy.json`
+/// `"approved_local_endpoint"` (fail-closed if missing); otherwise resolves from
+/// `"approved_endpoint"`.
+pub fn resolve_live_gpu_endpoint_for_node(
+    node_id: &str,
+    requested_target: &str,
+    requested_approved: &str,
+) -> JobResult<String> {
+    let policy_ep_opt =
+        load_optional_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+    let policy_local_opt =
+        load_optional_approved_local_endpoint_from_policy().map_err(JobError::ServerRefused)?;
+
+    let default_ep: Option<&str> = if is_local_node_name(node_id) {
+        policy_local_opt.as_deref()
+    } else {
+        policy_ep_opt.as_deref()
+    };
+
+    let eff_target = if !requested_target.trim().is_empty() {
+        requested_target
+    } else if !requested_approved.trim().is_empty() {
+        requested_approved
+    } else if let Some(ep) = default_ep {
+        ep
+    } else if is_local_node_name(node_id) {
+        return Err(JobError::ServerRefused(format!(
+            "fail-closed: local node '{node_id}' requires gpu_policy.json 'approved_local_endpoint'='{CANONICAL_LOCAL_18191_ENDPOINT}'"
+        )));
+    } else {
         return Err(JobError::ServerRefused(
-            "unapproved live GPU endpoint: local port 18191 is permanently blocked".to_string(),
+            "fail-closed: gpu_policy.json missing required 'approved_endpoint'".to_string(),
         ));
-    }
-    #[cfg(not(feature = "test-loopback"))]
-    {
-        let policy_ep =
-            load_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?;
-        let eff_target = if requested_target.trim().is_empty() {
-            policy_ep.as_str()
-        } else {
-            requested_target
-        };
-        let eff_approved = if requested_approved.trim().is_empty() {
-            policy_ep.as_str()
-        } else {
-            requested_approved
-        };
-        let parsed = validate_approved_live_endpoint_strict(eff_target, eff_approved)?;
-        Ok(format!("http://{}:{}", parsed.host, parsed.port))
-    }
-    #[cfg(feature = "test-loopback")]
-    {
-        if let Some(policy_ep) =
-            load_optional_approved_live_endpoint_from_policy().map_err(JobError::ServerRefused)?
-        {
-            let eff_target = if requested_target.trim().is_empty() {
-                policy_ep.as_str()
-            } else {
-                requested_target
-            };
-            let eff_approved = if requested_approved.trim().is_empty() {
-                policy_ep.as_str()
-            } else {
-                requested_approved
-            };
-            let parsed = validate_approved_live_endpoint(eff_target, eff_approved)?;
-            return Ok(format!("http://{}:{}", parsed.host, parsed.port));
-        }
-        let parsed = validate_approved_live_endpoint(requested_target, requested_approved)?;
-        Ok(format!("http://{}:{}", parsed.host, parsed.port))
-    }
+    };
+
+    let eff_approved = if !requested_approved.trim().is_empty() {
+        requested_approved
+    } else {
+        eff_target
+    };
+
+    let parsed = validate_approved_live_endpoint(eff_target, eff_approved)?;
+    Ok(format!("http://{}:{}", parsed.host, parsed.port))
 }
 
 fn expected_want_kind(stage: ModelStage) -> &'static str {

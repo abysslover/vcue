@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    resolve_live_gpu_endpoint, validate_no_forbidden_episode, validate_no_reserved_gpu,
+    resolve_live_gpu_endpoint_for_node, validate_no_forbidden_episode, validate_no_reserved_gpu,
     ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts,
     LivePollError, LivePromptSubmitError, ModelStage,
 };
@@ -248,10 +248,13 @@ pub fn submit_single_live_gpu_job(
         cluster.validate_gpu_allowed(&req.target_node_id, req.target_gpu_index)?;
     }
 
-    // 3. Single approved loopback endpoint validation BEFORE socket open (permanently blocks :18191)
-    let effective_endpoint =
-        resolve_live_gpu_endpoint(&req.target_endpoint, &req.approved_endpoint)
-            .map_err(|e| e.to_string())?;
+    // 3. Approved loopback endpoint validation BEFORE socket open (policy-gated :18191)
+    let effective_endpoint = resolve_live_gpu_endpoint_for_node(
+        &req.target_node_id,
+        &req.target_endpoint,
+        &req.approved_endpoint,
+    )
+    .map_err(|e| e.to_string())?;
 
     // 4. Read-only snapshot for pre-flight validation & workflow assembly (NEVER saved back!)
     let (project_ro, _history_ro) = load_v4_workspace(workspace_dir)?;

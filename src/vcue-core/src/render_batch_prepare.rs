@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use vcue_job::crypto::canonical_json;
 use vcue_job::{
-    build_film_graph, build_still_image_graph, is_valid_h3_frame_count, resolve_live_gpu_endpoint,
-    validate_compiled_comfy_graph, validate_no_forbidden_episode, validate_no_reserved_gpu,
-    validate_payload_no_forbidden_episode, ExpectedMediaKind, FilmGraphSpec, LiveComfyAdapter,
-    LiveGpuTimeouts, RenderBatchJob, StillImageGraphSpec, DEFAULT_STILL_HEIGHT,
-    DEFAULT_STILL_WIDTH, MAX_FILM_REF_IMAGES,
+    build_film_graph, build_still_image_graph, is_valid_h3_frame_count,
+    resolve_live_gpu_endpoint_for_node, validate_compiled_comfy_graph,
+    validate_no_forbidden_episode, validate_no_reserved_gpu, validate_payload_no_forbidden_episode,
+    ExpectedMediaKind, FilmGraphSpec, LiveComfyAdapter, LiveGpuTimeouts, RenderBatchJob,
+    StillImageGraphSpec, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH, MAX_FILM_REF_IMAGES,
 };
 use vcue_model::{
     load_json, load_max_batch_jobs_from_policy, sha256_bytes, sha256_file, ComputeClusterConfig,
@@ -91,8 +91,12 @@ pub(crate) fn validate_per_job_gpu_gates(
         cluster.validate_gpu_allowed(&cfg.target_node_id, cfg.target_gpu_index)?;
     }
 
-    resolve_live_gpu_endpoint(&cfg.target_endpoint, &cfg.approved_endpoint)
-        .map_err(|e| e.to_string())
+    resolve_live_gpu_endpoint_for_node(
+        &cfg.target_node_id,
+        &cfg.target_endpoint,
+        &cfg.approved_endpoint,
+    )
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn validate_policy_batch_limit(job_count: usize) -> Result<usize, String> {

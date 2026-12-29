@@ -25,11 +25,12 @@ pub use comfyui_adapter::{
 };
 pub use comfyui_guards::{
     canonicalize_path_best_effort, is_forbidden_episode_str, resolve_live_gpu_endpoint,
-    validate_approved_live_endpoint, validate_approved_live_endpoint_strict,
-    validate_downloaded_media, validate_live_gpu_opt_in_ticket, validate_no_forbidden_episode,
-    validate_no_reserved_gpu, validate_payload_no_forbidden_episode, ExpectedMediaKind,
-    LiveGpuOptInTicket, LiveGpuTimeouts, VerifiedMediaOutput, DEFAULT_LIVE_GPU_MAX_WAIT_SECS,
-    ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS, MAX_LIVE_GPU_DOWNLOAD_BYTES, STANDARD_COMFYUI_NODES,
+    resolve_live_gpu_endpoint_for_node, validate_approved_live_endpoint,
+    validate_approved_live_endpoint_strict, validate_downloaded_media,
+    validate_live_gpu_opt_in_ticket, validate_no_forbidden_episode, validate_no_reserved_gpu,
+    validate_payload_no_forbidden_episode, ExpectedMediaKind, LiveGpuOptInTicket, LiveGpuTimeouts,
+    VerifiedMediaOutput, DEFAULT_LIVE_GPU_MAX_WAIT_SECS, ENV_VCUE_LIVE_GPU_MAX_WAIT_SECS,
+    MAX_LIVE_GPU_DOWNLOAD_BYTES, STANDARD_COMFYUI_NODES,
 };
 pub use film_graph_builder::{
     build_film_graph, is_valid_h3_frame_count, normalize_graph_for_comparison,

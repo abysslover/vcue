@@ -5,6 +5,7 @@ pub mod commands;
 mod director_schema;
 pub mod import_director;
 pub mod registry;
+mod render_batch_multi;
 mod render_batch_prepare;
 pub mod render_batch_queue;
 mod render_batch_resume;
@@ -61,7 +62,8 @@ pub use import_director::{import_director_episode, validate_episode_id, ImportRe
 pub use registry::{all_commands, find_command, format_help_text, CommandSpec};
 pub use render_batch_queue::{
     dry_run_render_batch_queue, load_render_batch_job_files, run_render_batch_queue,
-    BatchDryRunItem, BatchDryRunReport, BatchQueueRunReport, RenderBatchQueueConfig,
+    run_render_batch_queue_multi, BatchDryRunItem, BatchDryRunReport, BatchQueueRunReport,
+    MachineBatchSummary, MultiMachineBatchReport, RenderBatchQueueConfig,
     MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
 };
 pub use still_image_correction::{

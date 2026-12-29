@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vcue_model::{
-    is_default_reserved_gpu, is_forbidden_local_18191_url, validate_live_gpu_target, GpuRole,
-    DEFAULT_RESERVED_GPU_KEY,
+    is_blocked_local_18191_url, is_default_reserved_gpu, is_forbidden_local_18191_url,
+    validate_live_gpu_target, GpuRole, DEFAULT_RESERVED_GPU_KEY,
 };
 
 pub const DEFAULT_MAX_TRIES: u32 = 2;
@@ -194,9 +194,9 @@ impl JobManager {
     }
 
     fn guard_live_submission(&self, requests: &[JobRequest]) -> JobResult<()> {
-        if is_forbidden_local_comfyui_url(&self.endpoint.url) {
+        if is_blocked_local_18191_url(&self.endpoint.url).map_err(JobError::ServerRefused)? {
             return Err(JobError::ServerRefused(format!(
-                "forbidden local ComfyUI endpoint '{}' (all loopback/local addresses on :18191 are permanently blocked)",
+                "forbidden local ComfyUI endpoint '{}' (:18191 blocked unless gpu_policy.json sets approved_local_endpoint='http://127.0.0.1:18191')",
                 self.endpoint.url
             )));
         }

@@ -5,7 +5,8 @@ use crate::cmd_helpers::parse_bool_flag;
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::render_batch_queue::{
     discard_batch_active_checkpoint, dry_run_render_batch_queue, inspect_batch_active_checkpoint,
-    load_render_batch_job_files, run_render_batch_queue, RenderBatchQueueConfig,
+    load_render_batch_job_files, run_render_batch_queue, run_render_batch_queue_multi,
+    RenderBatchQueueConfig,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,8 @@ const ALLOWED_RENDER_BATCH_QUEUE_KEYS: &[&str] = &[
     "machine",
     "gpu",
     "endpoint",
+    "local_node",
+    "local_endpoint",
     "budget_secs",
     "pause_ms",
     "retry_delay_ms",
@@ -201,18 +204,46 @@ pub(crate) fn cmd_render_batch_queue(
     };
 
     let mut cfg = RenderBatchQueueConfig::default();
-    match parse_nonempty_str_opt(args, "node", "--node") {
+    let node_explicit = match parse_nonempty_str_opt(args, "node", "--node") {
         Ok(Some(node)) => {
             cfg.target_node_id = node.clone();
             cfg.machine_name = node;
+            true
         }
-        Ok(None) => {}
+        Ok(None) => false,
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    };
+    let machine_arg = match parse_nonempty_str_opt(args, "machine", "--machine") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    };
+    let run_both = machine_arg
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case("both"));
+    if let Some(ref machine) = machine_arg {
+        if !run_both {
+            cfg.machine_name = machine.clone();
+            if !node_explicit && machine.eq_ignore_ascii_case("local") {
+                cfg.target_node_id = "local_a6000".to_string();
+            }
+        }
     }
-    match parse_nonempty_str_opt(args, "machine", "--machine") {
-        Ok(Some(machine)) => cfg.machine_name = machine,
-        Ok(None) => {}
+    let local_node_arg = match parse_nonempty_str_opt(args, "local_node", "--local-node") {
+        Ok(v) => v,
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    };
+    let local_endpoint_arg =
+        match parse_nonempty_str_opt(args, "local_endpoint", "--local-endpoint") {
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+        };
+    if !run_both && (local_node_arg.is_some() || local_endpoint_arg.is_some()) {
+        return CommandOutcome::err(
+            "render-batch-queue",
+            2,
+            opts.dry_run,
+            "--local-node and --local-endpoint can only be used with --machine both",
+        );
     }
     match parse_u32_opt(args, "gpu", "--gpu") {
         Ok(Some(gpu)) => cfg.target_gpu_index = gpu,
@@ -257,6 +288,66 @@ pub(crate) fn cmd_render_batch_queue(
         Ok(Some(secs)) => cfg.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400)),
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    }
+
+    if run_both {
+        let mut local_cfg = cfg.clone();
+        local_cfg.machine_name = "local".to_string();
+        local_cfg.target_node_id = local_node_arg.unwrap_or_else(|| "local_a6000".to_string());
+        local_cfg.target_gpu_index = 0;
+        local_cfg.target_endpoint.clear();
+        local_cfg.approved_endpoint.clear();
+        if let Some(ep) = local_endpoint_arg {
+            local_cfg = local_cfg.with_approved_endpoint(ep);
+        }
+        if opts.dry_run {
+            let gpu1_rep = match dry_run_render_batch_queue(root, &jobs, &cfg) {
+                Ok(r) => r,
+                Err(e) => return CommandOutcome::err("render-batch-queue", 1, true, e),
+            };
+            let local_rep = match dry_run_render_batch_queue(root, &jobs, &local_cfg) {
+                Ok(r) => r,
+                Err(e) => return CommandOutcome::err("render-batch-queue", 1, true, e),
+            };
+            let human = format!(
+                "render-batch-queue (dry-run both): gpu1={} local={} total={} to_run={} portions={}",
+                gpu1_rep.endpoint,
+                local_rep.endpoint,
+                gpu1_rep.total_jobs,
+                gpu1_rep.to_run_jobs,
+                gpu1_rep.portion_count,
+            );
+            return CommandOutcome::ok(
+                "render-batch-queue",
+                true,
+                json!({ "status": "dry_run", "machines": [local_rep, gpu1_rep] }),
+                human,
+            );
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        return match run_render_batch_queue_multi(root, &jobs, &[local_cfg, cfg], cancel) {
+            Ok(rep) => {
+                let all_ok = rep.failed.is_empty()
+                    && rep.remaining.is_empty()
+                    && rep.machines.iter().all(|m| m.fatal_error.is_none());
+                let human = format!(
+                    "render-batch-queue (both): completed={} (resumed={}) skipped={} failed={} remaining={}",
+                    rep.completed, rep.resumed, rep.skipped_existing, rep.failed.len(), rep.remaining.len()
+                );
+                CommandOutcome {
+                    command: "render-batch-queue".to_string(),
+                    ok: all_ok,
+                    exit_code: if all_ok { 0 } else { 1 },
+                    dry_run: false,
+                    data: json!({
+                        "status": if all_ok { "ok" } else { "incomplete" },
+                        "report": rep,
+                    }),
+                    human_text: human,
+                }
+            }
+            Err(e) => CommandOutcome::err("render-batch-queue", 1, false, e),
+        };
     }
 
     if opts.dry_run {

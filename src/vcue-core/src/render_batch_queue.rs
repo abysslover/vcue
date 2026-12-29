@@ -12,6 +12,9 @@
 //! - `go.py`-compatible ~80s portioning with `$TMPDIR/g9/<machine>.lock` OS `flock` released
 //!   between portions.
 
+pub use crate::render_batch_multi::{
+    run_render_batch_queue_multi, MachineBatchSummary, MultiMachineBatchReport,
+};
 pub use crate::render_batch_prepare::load_render_batch_job_files;
 use crate::render_batch_prepare::{
     job_waits_for_queued_output, persist_validated_output_file, register_output_in_project,
@@ -130,7 +133,7 @@ pub struct BatchQueueRunReport {
     pub portions_executed: usize,
 }
 
-enum BatchJobError {
+pub(crate) enum BatchJobError {
     /// Server outcome is uncertain (timeout / ambiguous network failure): MUST keep checkpoint
     /// and stop queue immediately without re-submitting or overwriting checkpoint.
     Uncertain(String),
@@ -143,7 +146,7 @@ enum BatchJobError {
     RegisterFailed(String),
 }
 
-fn append_timing_row(workspace_dir: &Path, row: &Value) {
+pub(crate) fn append_timing_row(workspace_dir: &Path, row: &Value) {
     let path = workspace_dir.join(BATCH_TIMES_LOG_REL);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -462,14 +465,14 @@ pub fn run_render_batch_queue(
     })
 }
 
-fn acquire_batch_lock(cfg: &RenderBatchQueueConfig) -> Result<GpuMachineLock, String> {
+pub(crate) fn acquire_batch_lock(cfg: &RenderBatchQueueConfig) -> Result<GpuMachineLock, String> {
     match &cfg.lock_path_override {
         Some(p) => GpuMachineLock::acquire_path(p).map_err(|e| e.to_string()),
         None => GpuMachineLock::acquire_for_machine(&cfg.machine_name).map_err(|e| e.to_string()),
     }
 }
 
-fn run_one_batch_job(
+pub(crate) fn run_one_batch_job(
     workspace_dir: &Path,
     job: &RenderBatchJob,
     cfg: &RenderBatchQueueConfig,

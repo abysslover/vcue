@@ -33,7 +33,7 @@ use std::sync::Arc;
 use vcue_job::crypto::canonical_json;
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    build_still_image_graph, resolve_live_gpu_endpoint, validate_compiled_comfy_graph,
+    build_still_image_graph, resolve_live_gpu_endpoint_for_node, validate_compiled_comfy_graph,
     validate_no_forbidden_episode, validate_no_reserved_gpu,
     validate_payload_no_forbidden_episode, ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter,
     LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError,
@@ -203,8 +203,12 @@ fn validate_still_preflight(
         cluster.validate_gpu_allowed(&req.target_node_id, req.target_gpu_index)?;
     }
 
-    let endpoint = resolve_live_gpu_endpoint(&req.target_endpoint, &req.approved_endpoint)
-        .map_err(|e| e.to_string())?;
+    let endpoint = resolve_live_gpu_endpoint_for_node(
+        &req.target_node_id,
+        &req.target_endpoint,
+        &req.approved_endpoint,
+    )
+    .map_err(|e| e.to_string())?;
     let (prompt, prompt_file_ref) = resolve_still_prompt(workspace_dir, req)?;
 
     let mut guard_paths = vec![workspace_dir.to_path_buf()];

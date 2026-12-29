@@ -21,7 +21,7 @@ use vcue_audio::read_wav_header;
 use vcue_job::crypto::canonical_json;
 use vcue_job::media::probe_media_bytes;
 use vcue_job::{
-    build_film_graph, is_valid_h3_frame_count, resolve_live_gpu_endpoint,
+    build_film_graph, is_valid_h3_frame_count, resolve_live_gpu_endpoint_for_node,
     validate_compiled_comfy_graph, validate_downloaded_media, validate_no_forbidden_episode,
     validate_no_reserved_gpu, validate_payload_no_forbidden_episode, ExpectedMediaKind,
     FilmGraphSpec, LiveComfyAdapter, LiveGpuTimeouts, ModelProfile, ModelStage,
@@ -637,9 +637,12 @@ pub fn dry_run_single_live_gpu_job(
         cluster.validate_gpu_allowed(&req.target_node_id, req.target_gpu_index)?;
     }
 
-    let effective_endpoint =
-        resolve_live_gpu_endpoint(&req.target_endpoint, &req.approved_endpoint)
-            .map_err(|e| e.to_string())?;
+    let effective_endpoint = resolve_live_gpu_endpoint_for_node(
+        &req.target_node_id,
+        &req.target_endpoint,
+        &req.approved_endpoint,
+    )
+    .map_err(|e| e.to_string())?;
 
     let (project_ro, _) = load_v4_workspace(workspace_dir)?;
     let shot_ro = project_ro

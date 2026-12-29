@@ -16,8 +16,12 @@ pub const ENV_VCUE_RESERVED_GPUS: &str = "VCUE_RESERVED_GPUS";
 pub const ENV_VCUE_GPU_POLICY_PATH: &str = "VCUE_GPU_POLICY_PATH";
 /// Default local GPU policy filename under `$XDG_CONFIG_HOME/vcue/` or `$HOME/.config/vcue/`.
 pub const GPU_POLICY_FILENAME: &str = "gpu_policy.json";
-/// Permanently forbidden local ComfyUI port (`:18191`) across all loopback/unspecified aliases.
+/// Local ComfyUI port (`:18191`), blocked by default unless explicitly opt-in via
+/// `gpu_policy.json` `"approved_local_endpoint": "http://127.0.0.1:18191"`.
 pub const FORBIDDEN_LOCAL_18191_PORT: u16 = 18191;
+/// Exact canonical URL permitted for local `:18191` ONLY when explicitly configured in
+/// `gpu_policy.json` as `"approved_local_endpoint": "http://127.0.0.1:18191"`.
+pub const CANONICAL_LOCAL_18191_ENDPOINT: &str = "http://127.0.0.1:18191";
 
 /// Local machine-specific GPU safety policy stored outside the repository
 /// (`~/.config/vcue/gpu_policy.json` or `$VCUE_GPU_POLICY_PATH`).
@@ -28,6 +32,8 @@ pub struct LocalGpuPolicy {
     pub reserved_gpus: Vec<String>,
     #[serde(default)]
     pub approved_endpoint: Option<String>,
+    #[serde(default)]
+    pub approved_local_endpoint: Option<String>,
     #[serde(default)]
     pub max_batch_jobs: Option<u32>,
 }
@@ -271,6 +277,54 @@ pub fn load_optional_approved_live_endpoint_from_policy() -> Result<Option<Strin
         return Ok(None);
     };
     parse_approved_live_endpoint_url(raw).map(Some)
+}
+
+/// Strictly validates `approved_local_endpoint`: MUST be the exact canonical string
+/// `"http://127.0.0.1:18191"` (rejecting `localhost`, `0.0.0.0`, IPv6, trailing slash,
+/// whitespace, userinfo, query/fragment, or any other port/alias).
+pub fn parse_approved_local_endpoint_url(raw: &str) -> Result<String, String> {
+    if raw == CANONICAL_LOCAL_18191_ENDPOINT {
+        Ok(CANONICAL_LOCAL_18191_ENDPOINT.to_string())
+    } else {
+        Err(format!(
+            "fail-closed: approved_local_endpoint '{raw}' refused: must be exact '{CANONICAL_LOCAL_18191_ENDPOINT}'"
+        ))
+    }
+}
+
+/// Fail-closed loader for `approved_local_endpoint` in `gpu_policy.json`.
+/// - Returns `Ok(Some("http://127.0.0.1:18191"))` ONLY when the policy file exists, parses
+///   cleanly, AND sets `"approved_local_endpoint": "http://127.0.0.1:18191"`.
+/// - Returns `Ok(None)` when the policy file is missing or omits `approved_local_endpoint`.
+/// - Returns `Err(...)` when the policy file is unreadable/corrupt OR `approved_local_endpoint`
+///   has any value other than exact `"http://127.0.0.1:18191"`.
+pub fn load_optional_approved_local_endpoint_from_policy() -> Result<Option<String>, String> {
+    let Some(policy) = read_local_gpu_policy_file()? else {
+        return Ok(None);
+    };
+    let Some(raw) = policy.approved_local_endpoint.as_deref() else {
+        return Ok(None);
+    };
+    parse_approved_local_endpoint_url(raw).map(Some)
+}
+
+/// Returns `Ok(false)` ONLY if `url` is not a `:18191` loopback/unspecified URL OR if `url` is
+/// exact `"http://127.0.0.1:18191"` AND `gpu_policy.json` explicitly configures
+/// `"approved_local_endpoint": "http://127.0.0.1:18191"`.
+/// Returns `Ok(true)` (blocked) for every other `:18191` alias (`localhost`, `0.0.0.0`, IPv6,
+/// `127.0.0.2`, paths) or when `approved_local_endpoint` is absent; returns `Err(...)` if the
+/// policy file is unreadable/corrupt or has an invalid `approved_local_endpoint`.
+pub fn is_blocked_local_18191_url(url: &str) -> Result<bool, String> {
+    if !is_forbidden_local_18191_url(url) {
+        return Ok(false);
+    }
+    if url != CANONICAL_LOCAL_18191_ENDPOINT {
+        return Ok(true);
+    }
+    match load_optional_approved_local_endpoint_from_policy()? {
+        Some(ep) if ep == CANONICAL_LOCAL_18191_ENDPOINT => Ok(false),
+        _ => Ok(true),
+    }
 }
 
 /// Fail-closed loader for `max_batch_jobs` in `gpu_policy.json` (`$VCUE_GPU_POLICY_PATH` /

@@ -460,6 +460,60 @@ fn approved_endpoint_policy_validates_loopback_and_permanently_blocks_18191() {
         vcue_model::load_approved_live_endpoint_from_policy().unwrap(),
         "http://127.0.0.1:18200"
     );
+    assert!(vcue_model::is_blocked_local_18191_url("http://127.0.0.1:18191").unwrap());
+
+    // 7. approved_local_endpoint opens ONLY exact http://127.0.0.1:18191; aliases & wrong fields stay blocked
+    for bad_local in [
+        "http://localhost:18191",
+        "http://0.0.0.0:18191",
+        "http://[::1]:18191",
+        "http://127.0.0.2:18191",
+        "http://127.0.0.1:18191/",
+        "http://127.0.0.1:18200",
+        "",
+    ] {
+        let p = dir.join("bad_local.json");
+        std::fs::write(
+            &p,
+            serde_json::json!({
+                "reserved_gpus": ["reserved-node:gpu7"],
+                "approved_local_endpoint": bad_local
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &p);
+        assert!(
+            vcue_model::load_optional_approved_local_endpoint_from_policy().is_err(),
+            "must reject non-canonical approved_local_endpoint '{bad_local}'"
+        );
+        assert!(vcue_model::is_blocked_local_18191_url("http://127.0.0.1:18191").is_err());
+    }
+
+    let ok_local = dir.join("ok_local.json");
+    std::fs::write(
+        &ok_local,
+        r#"{"reserved_gpus":["reserved-node:gpu7"],"approved_endpoint":"http://127.0.0.1:28194","approved_local_endpoint":"http://127.0.0.1:18191"}"#,
+    )
+    .unwrap();
+    std::env::set_var(vcue_model::ENV_VCUE_GPU_POLICY_PATH, &ok_local);
+    assert_eq!(
+        vcue_model::load_optional_approved_local_endpoint_from_policy().unwrap(),
+        Some("http://127.0.0.1:18191".to_string())
+    );
+    assert!(!vcue_model::is_blocked_local_18191_url("http://127.0.0.1:18191").unwrap());
+    for alias in [
+        "http://localhost:18191",
+        "http://0.0.0.0:18191",
+        "http://[::1]:18191",
+        "http://127.0.0.2:18191",
+        "http://127.0.0.1:18191/",
+    ] {
+        assert!(
+            vcue_model::is_blocked_local_18191_url(alias).unwrap(),
+            "alias '{alias}' must remain blocked even when approved_local_endpoint is configured"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

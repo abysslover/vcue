@@ -13,14 +13,15 @@ Every change must preserve these security, data-integrity, and engineering invar
 - **Fail-Closed Reserved GPU Policy**:
   - Live GPU submission is refused unless a local policy is configured via `VCUE_RESERVED_GPUS` or `~/.config/vcue/gpu_policy.json` (`$VCUE_GPU_POLICY_PATH`).
   - `GpuRole::ReservedLlm`, `reserved-llm:gpu7`, `never_gpus`, and any policy-listed target cannot have `allow = true` at deserialization (`ComputeClusterConfig`) or dispatch (`ClusterDispatcher`, `JobManager`).
-- **Unconditional `:18191` Loopback Lock**:
-  - `JobManager` unconditionally refuses every local/loopback host on port `18191` (`127.0.0.0/8`, `0.0.0.0`, `0`, `localhost`, `*.localhost`, `[::1]`, `[::]`, `[::ffff:127.*]`, `[::ffff:0.0.0.0]`), even when `allow_live_gpu = true`.
+- **Policy-Gated `:18191` Loopback Lock**:
+  - By default, `JobManager`, `LiveComfyAdapter`, `live-gpu-shot`, `live-gpu-still`, and `render-batch-queue` refuse every local/loopback host on port `18191` (`127.0.0.0/8`, `0.0.0.0`, `0`, `localhost`, `*.localhost`, `[::1]`, `[::]`, `[::ffff:127.*]`, `[::ffff:0.0.0.0]`), even when `allow_live_gpu = true` or when `:18191` is written into `approved_endpoint`.
+  - Exact `http://127.0.0.1:18191` is permitted ONLY when `gpu_policy.json` explicitly configures `"approved_local_endpoint": "http://127.0.0.1:18191"` AND `allow_live_gpu = true` AND `vcue_cluster.json` permits the node/GPU (defaults in `cmd_helpers.rs` and `director_schema.rs` remain `allow: false`) AND the target is not a reserved GPU. All non-canonical `:18191` aliases, missing/corrupt policy files, and `approved_endpoint: "...:18191"` remain unconditionally refused.
 - **Live GPU Double-Lock**:
   - ComfyUI HTTP submission requires BOTH `vcue_models.json` (`allow_live_gpu: true`) AND runtime opt-in (`with_allow_live_gpu(true)`). Pre-GPU defaults keep `allow_live_gpu: false`.
 - **Single-Job Interactive Buttons vs Policy-Capped Batch Queue (`render-batch-queue`)**:
   - Interactive live GPU entrypoints (`live-gpu-shot`, `live-gpu-still`, GUI, and Web Studio buttons) remain strictly **1 job per explicit click**.
   - Multi-job sequential GPU submission is permitted ONLY through the dedicated `render-batch-queue` command, which fails closed unless `gpu_policy.json` specifies a positive `max_batch_jobs` ceiling and `jobs.len() <= max_batch_jobs` (otherwise 0 jobs are submitted).
-  - `render-batch-queue` re-validates `allow_live_gpu`, reserved GPU policy, `vcue_cluster.json` (`allow: false`), and the unconditional `:18191` loopback lock on every job, stops a GPU queue after 4 consecutive errors, caps retries at 3 tries per job, acquires `$TMPDIR/g9/<machine>.lock` via `flock` per ~80s portion, supports full `--dry-run` inspection, and NEVER auto-approves generated takes or keyframes.
+  - `render-batch-queue` re-validates `allow_live_gpu`, reserved GPU policy, `vcue_cluster.json` (`allow: false`), and the policy-gated `:18191` loopback lock on every job, stops a GPU queue after 4 consecutive errors, caps retries at 3 tries per job, acquires `$TMPDIR/g9/<machine>.lock` (`gpu1.lock` / `local.lock`) via `flock` per ~80s portion (with `--machine both` sharing portions across `gpu1` and `local` without duplicates and continuing on the healthy machine if one stops), supports full `--dry-run` inspection, and NEVER auto-approves generated takes or keyframes.
 - **`gen_08` & Path-Traversal Prohibition**:
   - `validate_episode_id` refuses `gen_08` / `gen08` (case-insensitive) and `..`, `/`, `\` across `import-director`, `import-v4`, direct APIs, and `--dry-run`.
 
