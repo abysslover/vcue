@@ -67,6 +67,7 @@ pub mod v4_waveform;
 pub mod v4_workflow;
 pub mod v4_workspace_merge;
 mod v4_workspace_merge_ops;
+pub mod voice_silence_warn;
 
 pub use commands::{dispatch, read_self_rss_kib, run_cli, CommandOutcome, DispatchOptions};
 pub use import_director::{import_director_episode, validate_episode_id, ImportReport};
@@ -183,6 +184,7 @@ pub use v4_waveform::{
     compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, MAX_WAVEFORM_BUCKETS,
 };
 pub use v4_workspace_merge_ops::{merge_external_disk_history, merge_external_disk_project};
+pub use voice_silence_warn::{check_20step_voice_edge_silence, VoiceSilenceWarning};
 pub use v4_workflow::{
     acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4,
     add_character_sheet_to_project, add_line_to_project, add_shot_to_project,

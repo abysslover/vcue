@@ -11,6 +11,7 @@ use crate::v4_pipeline_backends::{
     resolve_workspace_path, slugify_id,
 };
 use crate::v4_workflow::load_v4_workspace;
+use crate::voice_silence_warn::{check_live_gpu_voice_silence_warnings, VoiceSilenceWarning};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,6 +65,8 @@ pub struct LiveGpuDryRunReport {
     pub inputs: Vec<FileRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub role_inputs: Vec<RoleBoundInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice_silence_warnings: Vec<VoiceSilenceWarning>,
     pub workflow: Value,
 }
 
@@ -176,7 +179,7 @@ pub(crate) fn compute_incoming_resume_fingerprint(
     })
 }
 
-fn stored_rel_or_abs(workspace_dir: &Path, abs_path: &Path) -> String {
+pub(crate) fn stored_rel_or_abs(workspace_dir: &Path, abs_path: &Path) -> String {
     abs_path
         .strip_prefix(workspace_dir)
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
@@ -768,6 +771,9 @@ pub fn dry_run_single_live_gpu_job(
         }
     };
 
+    let effective_steps = req.steps_override.unwrap_or(profile.steps);
+    let voice_silence_warnings =
+        check_live_gpu_voice_silence_warnings(workspace_dir, &shot_ro.id, effective_steps, &req.mode);
     Ok(LiveGpuDryRunReport {
         shot_id: shot_ro.id,
         tier: req.tier,
@@ -778,12 +784,13 @@ pub fn dry_run_single_live_gpu_job(
         seed: prepared.seed,
         width: req.width_override.unwrap_or(profile.width),
         height: req.height_override.unwrap_or(profile.height),
-        steps: req.steps_override.unwrap_or(profile.steps),
+        steps: effective_steps,
         frames: shot_ro.duration_frames,
         allow_live_gpu: catalog.allow_live_gpu,
         workflow_sha: prepared.payload_sha256,
         inputs: prepared.inputs,
         role_inputs: prepared.role_inputs,
+        voice_silence_warnings,
         workflow: prepared.workflow,
     })
 }

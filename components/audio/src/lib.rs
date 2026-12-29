@@ -31,8 +31,9 @@ pub use lip_gate::{
 };
 pub use metrics::{
     analyze_voice, check_god_vs_narrator_separation, detect_speech_bounds, estimate_median_f0_hz,
-    integrated_lufs, measure_reverb_tail_ms, sample_peak_dbfs, GodSeparationReport, SpeechBounds,
-    VoiceMetrics, SILENCE_DB_FLOOR,
+    integrated_lufs, measure_reverb_tail_ms, measure_voice_edge_silence_file, sample_peak_dbfs,
+    GodSeparationReport, SpeechBounds, VoiceEdgeSilence, VoiceMetrics, SILENCE_DB_FLOOR,
+    VOICE_EDGE_SILENCE_THRESHOLD_DB, VOICE_EDGE_SILENCE_WARN_SECS,
 };
 pub use playback::{
     audio_clock_position_from_samples, detect_audio_backend_with_inputs,

@@ -26,6 +26,7 @@ use crate::render_batch_resume::{
 };
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_pipeline_backends::resolve_workspace_path;
+use crate::voice_silence_warn::collect_batch_voice_silence_warnings_for_outs;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -129,6 +130,11 @@ pub fn run_render_batch_queue_multi(
     }
     pending_vec.sort_by_key(|e| !e.job.make.eq_ignore_ascii_case("still"));
 
+    let mut warn_outs = own_ckpt_outs.clone();
+    warn_outs.extend(pending_vec.iter().map(|e| e.out_norm.clone()));
+    let voice_silence_warnings =
+        collect_batch_voice_silence_warnings_for_outs(workspace_dir, jobs, &warn_outs);
+
     let all_machines: Vec<String> = seen_names.iter().cloned().collect();
     let sync = Arc::new(SharedSync {
         state: Mutex::new(SharedMultiState {
@@ -199,6 +205,7 @@ pub fn run_render_batch_queue_multi(
         failed: guard.failed.clone(),
         remaining,
         notes: guard.notes.clone(),
+        voice_silence_warnings,
         machines: summaries,
     })
 }

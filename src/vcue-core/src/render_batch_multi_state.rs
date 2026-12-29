@@ -6,6 +6,7 @@ use crate::render_batch_queue::MAX_BATCH_TRIES_PER_JOB;
 use crate::render_batch_resume::{
     active_checkpoint_path, scan_other_machine_active_outputs, OutputClaimGuard,
 };
+use crate::voice_silence_warn::VoiceSilenceWarning;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -26,7 +27,7 @@ pub struct MachineBatchSummary {
     pub fatal_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultiMachineBatchReport {
     pub max_batch_jobs: usize,
     pub total_jobs: usize,
@@ -37,6 +38,8 @@ pub struct MultiMachineBatchReport {
     pub remaining: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice_silence_warnings: Vec<VoiceSilenceWarning>,
     pub machines: Vec<MachineBatchSummary>,
 }
 

@@ -9,6 +9,7 @@ use crate::v4_live_gpu::{
     discard_active_live_gpu_record, dry_run_single_live_gpu_job, inspect_active_live_gpu_job,
     submit_single_live_gpu_job, LiveGpuFilmInputs, LiveGpuRenderMode, SingleLiveGpuJobRequest,
 };
+use crate::voice_silence_warn::append_voice_silence_warnings_human;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -434,8 +435,8 @@ pub(crate) fn cmd_live_gpu_shot(
             Ok(report) => {
                 let graph_pretty = serde_json::to_string_pretty(&report.workflow)
                     .unwrap_or_else(|_| "{}".to_string());
-                let human = format!(
-                    "live-gpu-shot (dry-run): shot={} tier={} target={}:gpu{} endpoint={} {}x{} {}f {}steps seed={}\n{}",
+                let mut human = format!(
+                    "live-gpu-shot (dry-run): shot={} tier={} target={}:gpu{} endpoint={} {}x{} {}f {}steps seed={}",
                     report.shot_id,
                     report.tier.as_str(),
                     report.node_id,
@@ -445,10 +446,12 @@ pub(crate) fn cmd_live_gpu_shot(
                     report.height,
                     report.frames,
                     report.steps,
-                    report.seed,
-                    graph_pretty
+                    report.seed
                 );
-                let data = json!({
+                append_voice_silence_warnings_human(&mut human, &report.voice_silence_warnings);
+                human.push('\n');
+                human.push_str(&graph_pretty);
+                let mut data = json!({
                     "status": "dry_run",
                     "shot_id": report.shot_id,
                     "tier": report.tier.as_str(),
@@ -468,6 +471,9 @@ pub(crate) fn cmd_live_gpu_shot(
                     "role_inputs": report.role_inputs,
                     "workflow": report.workflow,
                 });
+                if !report.voice_silence_warnings.is_empty() {
+                    data["voice_silence_warnings"] = json!(report.voice_silence_warnings);
+                }
                 CommandOutcome::ok("live-gpu-shot", true, data, human)
             }
             Err(e) => CommandOutcome::err("live-gpu-shot", 1, true, e),
@@ -477,7 +483,7 @@ pub(crate) fn cmd_live_gpu_shot(
     let cancel = Arc::new(AtomicBool::new(false));
     match submit_single_live_gpu_job(root, &req, cancel) {
         Ok(report) => {
-            let human = format!(
+            let mut human = format!(
                 "live-gpu-shot ({}): take={} path={} frames={}/{} mismatch={} prompt_id={}",
                 report.shot_id,
                 report.take_id,
@@ -487,6 +493,7 @@ pub(crate) fn cmd_live_gpu_shot(
                 report.frame_count_mismatch,
                 report.prompt_id
             );
+            append_voice_silence_warnings_human(&mut human, &report.voice_silence_warnings);
             CommandOutcome::ok(
                 "live-gpu-shot",
                 false,

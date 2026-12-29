@@ -1,28 +1,13 @@
 //! Single-shot, explicitly user-confirmed live ComfyUI GPU generation orchestrator for `ProjectV4`.
-//!
-//! Enforces all live-GPU safety invariants:
-//! - `ModelCatalog.allow_live_gpu` defaults to `false`; `:18191` is blocked unless explicitly
-//!   opted in via `gpu_policy.json` `"approved_local_endpoint": "http://127.0.0.1:18191"` and
-//!   bound strictly to local nodes (`"local"` / `"local_a6000"`). Remote nodes permit ONLY
-//!   `"approved_endpoint"`.
-//! - Strictly ONE explicit user-clicked job at a time per workspace (`flock` + in-process lock +
-//!   `work/live_gpu_active.json`), preserving `work/live_gpu_active.json` across ALL uncertain
-//!   failures (P0-A), with fail-closed resume and targeted `/queue` + `/interrupt {"prompt_id"}`
-//!   cancellation (P0-B).
-//! - Permanent fail-closed refusal of reserved GPUs (`vcue_model::validate_live_gpu_target`) and
-//!   `gen_08` (original + canonicalized symlink paths across workspace, guidance, audio, sheets,
-//!   blocking passes, plus final serialized JSON re-scan).
-//! - Production external workflow template requirement (P1-1), accurate `LoadImage` graph-wiring
-//!   reporting for `guidance_used` (P1-2), and full request metadata persistence/validation on
-//!   resume (P1-3).
-//! - Reload-merge-save under workspace mutation lock on completion so concurrent edits during
-//!   render survive 100%, and frame-count mismatch protection keeps `selected_take_id` &
-//!   `approved_take_id` safe.
+//! Enforces `allow_live_gpu`, policy-gated loopback endpoints, workspace live-GPU locking with
+//! fail-closed resume/cancel (`work/live_gpu_active.json`), reserved GPU + `gen_08` refusal,
+//! external template & role-bound input validation, and reload-merge-save on completion.
 
 use crate::v4_live_gpu_film::{
     collect_film_guard_paths, compute_incoming_resume_fingerprint, prepare_film_workflow,
     resolve_request_prompt,
 };
+use crate::voice_silence_warn::{check_live_gpu_voice_silence_warnings, VoiceSilenceWarning};
 use crate::v4_live_gpu_lock::{
     check_server_still_knows_job, clear_active_live_gpu_job, create_unique_temp_download_file,
     clear_active_live_gpu_job_and_preserve_orphan, mint_fresh_prompt_id, read_active_live_gpu_job,
@@ -179,7 +164,7 @@ impl SingleLiveGpuJobRequest {
 }
 
 /// Structured result returned after a successful single live GPU render and atomic registration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveGpuSubmitReport {
     pub shot_id: String,
     pub take_id: String,
@@ -193,6 +178,8 @@ pub struct LiveGpuSubmitReport {
     pub frame_count_mismatch: bool,
     pub selected_take_updated: bool,
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice_silence_warnings: Vec<VoiceSilenceWarning>,
     pub width: u32,
     pub height: u32,
     pub approved_take_id_unchanged: bool,
@@ -774,6 +761,12 @@ pub fn submit_single_live_gpu_job(
         .map(|s| s.approved_take_id == prev_approved)
         .unwrap_or(false);
 
+    let voice_silence_warnings = check_live_gpu_voice_silence_warnings(
+        workspace_dir,
+        &shot_latest.id,
+        incoming_fp.steps,
+        &req.mode,
+    );
     Ok(LiveGpuSubmitReport {
         shot_id: shot_latest.id,
         take_id,
@@ -787,6 +780,7 @@ pub fn submit_single_live_gpu_job(
         frame_count_mismatch,
         selected_take_updated,
         warning,
+        voice_silence_warnings,
         width: probed.width,
         height: probed.height,
         approved_take_id_unchanged,

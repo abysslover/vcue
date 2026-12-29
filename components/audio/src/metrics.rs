@@ -1,11 +1,19 @@
 //! Pure-Rust ITU-R BS.1770 K-weighting LUFS, 60 ms autocorrelation F0, reverb tail (-12 dB to
 //! -45 dB ms), VAD speech bounds, and God-vs-narrator acoustic separation checks.
 
-use crate::wav::WavAudio;
+use crate::wav::{read_wav_frames_f32, read_wav_header, WavAudio};
+use crate::{AudioError, AudioResult};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
+use std::fs::File;
+use std::path::Path;
 
 pub const SILENCE_DB_FLOOR: f64 = -120.0;
+/// Threshold (dBFS) below which a 10 ms frame of a 20-step `voice` WAV counts as silence.
+pub const VOICE_EDGE_SILENCE_THRESHOLD_DB: f64 = -40.0;
+/// Single tunable threshold (seconds): leading or trailing silence strictly exceeding this
+/// triggers a non-blocking lip-sync warning for 20-step speaking shots.
+pub const VOICE_EDGE_SILENCE_WARN_SECS: f64 = 0.4;
 
 #[derive(Debug, Clone, Copy)]
 struct BiquadCoeffs {
@@ -480,5 +488,106 @@ pub fn check_god_vs_narrator_separation(
         tail_ratio,
         pre_silence_sec,
         failures,
+    }
+}
+
+/// Measured leading and trailing silence around speech in a WAV file at a fixed dBFS threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VoiceEdgeSilence {
+    pub total_duration_sec: f64,
+    pub leading_silence_sec: f64,
+    pub trailing_silence_sec: f64,
+    pub is_all_silent: bool,
+}
+
+/// Stream a WAV file in bounded chunks and measure leading/trailing silence below `threshold_db`
+/// using 10 ms RMS windows. Entirely silent WAVs (`is_all_silent == true`) are distinguished
+/// cleanly so silent-action shots are never misflagged as speaking shots with bad lip-sync padding.
+pub fn measure_voice_edge_silence_file(
+    path: impl AsRef<Path>,
+    threshold_db: f64,
+) -> AudioResult<VoiceEdgeSilence> {
+    let path = path.as_ref();
+    let hdr = read_wav_header(path)?;
+    let total_duration_sec = hdr.duration_sec();
+    if hdr.total_frames == 0 || hdr.sample_rate == 0 || hdr.channels == 0 {
+        return Ok(VoiceEdgeSilence {
+            total_duration_sec,
+            leading_silence_sec: total_duration_sec,
+            trailing_silence_sec: total_duration_sec,
+            is_all_silent: true,
+        });
+    }
+
+    let mut file = File::open(path).map_err(|source| AudioError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let path_label = path.display().to_string();
+    let ch = hdr.channels as usize;
+    let win_frames = ((hdr.sample_rate as f64) * 0.010).round().max(1.0) as usize;
+    let chunk_frames = win_frames * 100; // ~1s per bounded read
+    let mut raw_buf = Vec::new();
+    let mut samples = Vec::new();
+
+    let mut frame_cursor = 0u64;
+    let mut first_active_frame: Option<u64> = None;
+    let mut last_active_end_frame: u64 = 0;
+
+    while frame_cursor < hdr.total_frames {
+        let got = read_wav_frames_f32(
+            &mut file,
+            &path_label,
+            &hdr,
+            frame_cursor,
+            chunk_frames,
+            &mut raw_buf,
+            &mut samples,
+        )?;
+        if got == 0 {
+            break;
+        }
+        let mut local_start = 0usize;
+        while local_start < got {
+            let local_end = (local_start + win_frames).min(got);
+            let s_lo = local_start * ch;
+            let s_hi = local_end * ch;
+            let slice = &samples[s_lo..s_hi];
+            let mean_sq = slice.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()
+                / (slice.len().max(1) as f64);
+            let rms = mean_sq.sqrt();
+            let db = if rms <= 1e-6 {
+                SILENCE_DB_FLOOR
+            } else {
+                (20.0 * rms.log10()).max(SILENCE_DB_FLOOR)
+            };
+            if db >= threshold_db {
+                let abs_start = frame_cursor + (local_start as u64);
+                let abs_end = frame_cursor + (local_end as u64);
+                if first_active_frame.is_none() {
+                    first_active_frame = Some(abs_start);
+                }
+                last_active_end_frame = abs_end;
+            }
+            local_start = local_end;
+        }
+        frame_cursor += got as u64;
+    }
+
+    let sr = hdr.sample_rate as f64;
+    match first_active_frame {
+        Some(first_f) => Ok(VoiceEdgeSilence {
+            total_duration_sec,
+            leading_silence_sec: (first_f as f64) / sr,
+            trailing_silence_sec: (hdr.total_frames.saturating_sub(last_active_end_frame) as f64)
+                / sr,
+            is_all_silent: false,
+        }),
+        None => Ok(VoiceEdgeSilence {
+            total_duration_sec,
+            leading_silence_sec: total_duration_sec,
+            trailing_silence_sec: total_duration_sec,
+            is_all_silent: true,
+        }),
     }
 }

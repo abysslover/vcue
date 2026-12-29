@@ -8,6 +8,7 @@ use crate::render_batch_queue::{
     inspect_batch_active_checkpoint, load_render_batch_job_files, run_render_batch_queue,
     run_render_batch_queue_multi, RenderBatchQueueConfig,
 };
+use crate::voice_silence_warn::append_voice_silence_warnings_human;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -424,7 +425,7 @@ pub(crate) fn cmd_render_batch_queue(
                     ),
                 );
             }
-            let human = format!(
+            let mut human = format!(
                 "render-batch-queue (dry-run both): gpu1={} local={} total={} to_run={} portions={}",
                 gpu1_rep.endpoint,
                 local_rep.endpoint,
@@ -432,12 +433,12 @@ pub(crate) fn cmd_render_batch_queue(
                 gpu1_rep.to_run_jobs,
                 gpu1_rep.portion_count,
             );
-            return CommandOutcome::ok(
-                "render-batch-queue",
-                true,
-                json!({ "status": "dry_run", "machines": [local_rep, gpu1_rep] }),
-                human,
-            );
+            append_voice_silence_warnings_human(&mut human, &gpu1_rep.voice_silence_warnings);
+            let mut data = json!({ "status": "dry_run", "machines": [local_rep, gpu1_rep] });
+            if !gpu1_rep.voice_silence_warnings.is_empty() {
+                data["voice_silence_warnings"] = json!(gpu1_rep.voice_silence_warnings);
+            }
+            return CommandOutcome::ok("render-batch-queue", true, data, human);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         return match run_render_batch_queue_multi(root, &jobs, &[local_cfg, cfg], cancel) {
@@ -452,6 +453,7 @@ pub(crate) fn cmd_render_batch_queue(
                 if !rep.notes.is_empty() {
                     human.push_str(&format!(" | {}", rep.notes.join("; ")));
                 }
+                append_voice_silence_warnings_human(&mut human, &rep.voice_silence_warnings);
                 CommandOutcome {
                     command: "render-batch-queue".to_string(),
                     ok: all_ok,
@@ -471,7 +473,7 @@ pub(crate) fn cmd_render_batch_queue(
     if opts.dry_run {
         return match dry_run_render_batch_queue(root, &jobs, &cfg) {
             Ok(rep) => {
-                let human = format!(
+                let mut human = format!(
                     "render-batch-queue (dry-run): machine={} target={}:gpu{} endpoint={} total={} to_run={} skipped={} portions={} (max_batch_jobs={})",
                     rep.machine,
                     rep.node_id,
@@ -483,6 +485,7 @@ pub(crate) fn cmd_render_batch_queue(
                     rep.portion_count,
                     rep.max_batch_jobs
                 );
+                append_voice_silence_warnings_human(&mut human, &rep.voice_silence_warnings);
                 CommandOutcome::ok(
                     "render-batch-queue",
                     true,
@@ -511,6 +514,7 @@ pub(crate) fn cmd_render_batch_queue(
             if !rep.notes.is_empty() {
                 human.push_str(&format!(" | {}", rep.notes.join("; ")));
             }
+            append_voice_silence_warnings_human(&mut human, &rep.voice_silence_warnings);
             CommandOutcome {
                 command: "render-batch-queue".to_string(),
                 ok: all_ok,

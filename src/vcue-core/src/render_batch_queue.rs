@@ -38,6 +38,7 @@ use crate::render_batch_resume::{
 use crate::still_image_correction::normalize_lexical_path;
 use crate::v4_live_gpu_lock::mint_fresh_prompt_id;
 use crate::v4_pipeline_backends::resolve_workspace_path;
+use crate::voice_silence_warn::{collect_batch_voice_silence_warnings, VoiceSilenceWarning};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -120,9 +121,11 @@ pub struct BatchDryRunReport {
     pub skipped_existing: usize,
     pub portion_count: usize,
     pub items: Vec<BatchDryRunItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice_silence_warnings: Vec<VoiceSilenceWarning>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchQueueRunReport {
     pub machine: String,
     pub max_batch_jobs: usize,
@@ -136,6 +139,8 @@ pub struct BatchQueueRunReport {
     pub portions_executed: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voice_silence_warnings: Vec<VoiceSilenceWarning>,
 }
 
 /// Validates the entire batch list (policy `max_batch_jobs`, GPU gates, all inputs & graphs
@@ -180,6 +185,7 @@ pub fn dry_run_render_batch_queue(
         pending.push(job.clone());
     }
 
+    let voice_silence_warnings = collect_batch_voice_silence_warnings(workspace_dir, &pending);
     let portions = partition_jobs_into_portions(pending.clone(), cfg.portion_budget_secs);
     Ok(BatchDryRunReport {
         machine: cfg.machine_name.clone(),
@@ -192,6 +198,7 @@ pub fn dry_run_render_batch_queue(
         skipped_existing,
         portion_count: portions.len(),
         items,
+        voice_silence_warnings,
     })
 }
 
@@ -260,6 +267,15 @@ pub fn run_render_batch_queue(
             pending.push(job.clone());
         }
     }
+
+    let mut warn_jobs = pending.clone();
+    for job in jobs {
+        let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
+        if resumed_outs.contains(&out_abs) {
+            warn_jobs.push(job.clone());
+        }
+    }
+    let voice_silence_warnings = collect_batch_voice_silence_warnings(workspace_dir, &warn_jobs);
 
     let mut failed_outs: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut claimed_by_other: Vec<String> = Vec::new();
@@ -594,6 +610,7 @@ pub fn run_render_batch_queue(
         stopped_on_consecutive_errors,
         portions_executed,
         notes,
+        voice_silence_warnings,
     })
 }
 
