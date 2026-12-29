@@ -413,6 +413,25 @@ fn p1_1_and_p1_3_flags_steps_unknown_guidance_and_duplicate_refusals() {
     assert_eq!(std_8.data["workflow"]["2"]["inputs"]["lora_name"], FL2VA_LORA_8STEP);
     assert_eq!(std_8.data["workflow"]["10"]["inputs"]["steps"], 8);
 
+    // --steps combined with --workflow-template MUST be refused (exit 2), never silently ignored
+    let tpl_path = ws.join("tpl.json");
+    fs::write(&tpl_path, "{}").unwrap();
+    let tpl_steps = dispatch(
+        "live-gpu-shot",
+        &json!({
+            "shot": SAMPLE_SHOT1_ID,
+            "workflow_template": tpl_path.display().to_string(),
+            "steps": 8,
+            "endpoint": ep, "confirm_single_click": true
+        }),
+        &dry,
+    );
+    assert_eq!(
+        tpl_steps.exit_code, 2,
+        "--workflow-template + --steps must exit 2: {}",
+        tpl_steps.human_text
+    );
+
     // P1-3: --guidance combined with --seed or --prompt-file MUST refuse with --first guidance!
     for extra in [
         json!({ "shot": SAMPLE_SHOT1_ID, "guidance": img.display().to_string(), "seed": 1, "endpoint": ep, "confirm_single_click": true }),

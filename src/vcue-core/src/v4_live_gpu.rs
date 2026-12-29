@@ -269,6 +269,11 @@ pub fn submit_single_live_gpu_job(
     let template_abs_opt =
         resolve_workflow_template_path(workspace_dir, req.workflow_template_path.as_deref());
     let is_film_mode = matches!(req.mode, LiveGpuRenderMode::FilmGraph(_));
+    if req.steps_override.is_some() && !is_film_mode {
+        return Err(
+            "--steps cannot be used with external --workflow-template or non-film mode".to_string(),
+        );
+    }
     let require_external_template =
         !is_film_mode && (cfg!(not(feature = "test-loopback")) || req.require_external_workflow_template);
 

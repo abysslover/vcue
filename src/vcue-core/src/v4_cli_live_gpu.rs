@@ -308,12 +308,14 @@ pub(crate) fn cmd_live_gpu_shot(
         || !ref_images.is_empty()
         || guide_video.is_some()
         || voice_audio.is_some();
-    if workflow_template.is_some() && has_film_media_flags {
+    if workflow_template.is_some()
+        && (has_film_media_flags || steps_override.is_some() || film_builder_flag)
+    {
         return CommandOutcome::err(
             "live-gpu-shot",
             2,
             opts.dry_run,
-            "--workflow-template cannot be combined with film graph builder flags (--first/--last/--ref/--guide-video/--voice)",
+            "--workflow-template cannot be combined with film graph builder flags (--first/--last/--ref/--guide-video/--voice/--steps/--film-builder)",
         );
     }
 

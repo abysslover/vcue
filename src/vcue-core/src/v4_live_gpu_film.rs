@@ -658,6 +658,11 @@ pub fn dry_run_single_live_gpu_job(
     };
     let template_abs_opt =
         resolve_workflow_template_path(workspace_dir, req.workflow_template_path.as_deref());
+    if req.steps_override.is_some() && !matches!(req.mode, LiveGpuRenderMode::FilmGraph(_)) {
+        return Err(
+            "--steps cannot be used with external --workflow-template or non-film mode".to_string(),
+        );
+    }
 
     let mut guard_paths = collect_all_shot_guard_paths(
         workspace_dir,
