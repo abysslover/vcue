@@ -185,9 +185,20 @@ impl WorkbenchState {
             }
             TextInputTarget::RemarkInput => self.i18n.t("status.remark_input_hint"),
             TextInputTarget::LicoSessionInput => {
+                self.remarks.lico_session_notice = None;
+                self.remarks.lico_session_error = false;
                 "Editing Lico target session name (Enter/Esc to save)"
             }
         };
+        if target != TextInputTarget::LicoSessionInput
+            && (self.remarks.lico_session_notice.is_some()
+                || self.async_ui.lico_verify_worker.is_busy())
+        {
+            if let Some(ref notice) = self.remarks.lico_session_notice {
+                self.status_line = notice.clone();
+            }
+            return;
+        }
         self.status_line = label.to_string();
     }
 

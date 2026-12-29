@@ -6,6 +6,7 @@
 //!   remarks asynchronously (`spawn_lico_remark_send`)
 //! - Supports one-click `WatchRemarkRange` ("Fixed - Watch again") jumping straight to `0. Watch`.
 
+use crate::lico_verify_worker::LicoVerifyDone;
 use crate::state::{WorkbenchState, WorkbenchTab};
 use crate::v4_bgm_actions::format_mm_ss;
 use crate::workspace::resolve_workspace_path;
@@ -13,8 +14,7 @@ use std::path::Path;
 use vcue_core::{
     add_remark_with_about, carry_forward_remark, format_review_ref, get_remarks_lico_session,
     load_remarks, normalize_lico_session_name, populate_remark_context_version, resolve_remark,
-    set_remarks_lico_session, spawn_lico_remark_send, verify_lico_session, LicoSessionCheck,
-    ReviewLoopMode,
+    set_remarks_lico_session, spawn_lico_remark_send, LicoSessionCheck, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext};
@@ -233,7 +233,8 @@ impl WorkbenchState {
         }
     }
 
-    /// Persist `self.remarks.lico_session_input` into `vcue_remarks.json`.
+    /// Persist `self.remarks.lico_session_input` into `vcue_remarks.json` after verifying
+    /// off the UI thread (`LicoVerifyWorker`) so the window never freezes.
     pub(crate) fn action_save_lico_session(&mut self) {
         if self.is_demo {
             self.status_line = self.i18n.t("remarks.demo_blocked").to_string();
@@ -244,38 +245,24 @@ impl WorkbenchState {
             return;
         }
         let norm = normalize_lico_session_name(&self.remarks.lico_session_input);
-        if let Some(ref session) = norm {
-            let check = verify_lico_session(session);
-            if let LicoSessionCheck::NotFound(reason) = check {
-                self.status_line = self.i18n.tf(
-                    "remarks.lico_session_not_found",
-                    &[("session", session), ("reason", &reason)],
-                );
-                return;
-            }
-            match set_remarks_lico_session(&self.workspace_dir, Some(session)) {
-                Ok(saved) => {
-                    self.remarks.lico_session = saved.clone();
-                    self.remarks.lico_session_input = saved.clone().unwrap_or_default();
-                    self.record_remarks_disk_stamp();
-                    let display = saved.as_deref().unwrap_or(session);
-                    self.status_line = match check {
-                        LicoSessionCheck::Found => self
-                            .i18n
-                            .tf("remarks.lico_session_saved", &[("session", display)]),
-                        LicoSessionCheck::Unverified(reason) => self.i18n.tf(
-                            "remarks.lico_session_saved_unverified",
-                            &[("session", display), ("reason", &reason)],
-                        ),
-                        LicoSessionCheck::NotFound(_) => unreachable!(),
-                    };
-                }
-                Err(e) => {
-                    self.status_line = format!("Failed to save Lico session: {e}");
-                }
-            }
+        if norm == self.remarks.lico_session && !self.remarks.lico_session_error {
+            self.remarks.lico_session_input = norm.unwrap_or_default();
             return;
         }
+        if let Some(session) = norm {
+            self.remarks.lico_session_input = session.clone();
+            self.remarks.lico_session_error = false;
+            let checking = self
+                .i18n
+                .tf("remarks.lico_session_checking", &[("session", &session)]);
+            self.status_line = checking.clone();
+            self.remarks.lico_session_notice = Some(checking);
+            self.async_ui.lico_verify_worker.request(session);
+            return;
+        }
+        self.async_ui.lico_verify_worker.cancel();
+        self.remarks.lico_session_notice = None;
+        self.remarks.lico_session_error = false;
         match set_remarks_lico_session(&self.workspace_dir, None) {
             Ok(_) => {
                 self.remarks.lico_session = None;
@@ -285,6 +272,108 @@ impl WorkbenchState {
             }
             Err(e) => {
                 self.status_line = format!("Failed to save Lico session: {e}");
+            }
+        }
+    }
+
+    pub(crate) fn handle_lico_verify_done(&mut self, done: LicoVerifyDone) {
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        match done.check {
+            LicoSessionCheck::NotFound(reason) => {
+                let base = self.i18n.tf(
+                    "remarks.lico_session_not_found",
+                    &[("session", &done.session), ("reason", &reason)],
+                );
+                let msg = match self.remarks.lico_session.as_deref() {
+                    Some(active) => format!("{base} [active: {active}]"),
+                    None => base,
+                };
+                self.remarks.lico_session_input =
+                    self.remarks.lico_session.clone().unwrap_or_default();
+                self.status_line = msg.clone();
+                self.remarks.lico_session_notice = Some(msg);
+                self.remarks.lico_session_error = true;
+            }
+            LicoSessionCheck::Ambiguous { count, ids } => {
+                let cnt_s = count.to_string();
+                let ids_s = ids
+                    .iter()
+                    .map(|s| &s[..s.len().min(7)])
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let base = self.i18n.tf(
+                    "remarks.lico_session_ambiguous",
+                    &[
+                        ("session", &done.session),
+                        ("count", &cnt_s),
+                        ("ids", &ids_s),
+                    ],
+                );
+                let msg = match self.remarks.lico_session.as_deref() {
+                    Some(active) => format!("{base} [active: {active}]"),
+                    None => base,
+                };
+                self.remarks.lico_session_input =
+                    self.remarks.lico_session.clone().unwrap_or_default();
+                self.status_line = msg.clone();
+                self.remarks.lico_session_notice = Some(msg);
+                self.remarks.lico_session_error = true;
+            }
+            LicoSessionCheck::Found { state, .. } => {
+                match set_remarks_lico_session(&self.workspace_dir, Some(&done.session)) {
+                    Ok(saved) => {
+                        self.remarks.lico_session = saved.clone();
+                        self.remarks.lico_session_input = saved.clone().unwrap_or_default();
+                        self.record_remarks_disk_stamp();
+                        let display = saved.as_deref().unwrap_or(&done.session);
+                        self.remarks.lico_session_error = false;
+                        if LicoSessionCheck::is_disconnected_state(state.as_deref()) {
+                            let st = state.as_deref().unwrap_or("disconnected");
+                            let msg = self.i18n.tf(
+                                "remarks.lico_session_saved_state",
+                                &[("session", display), ("state", st)],
+                            );
+                            self.status_line = msg.clone();
+                            self.remarks.lico_session_notice = Some(msg);
+                        } else {
+                            self.status_line = self
+                                .i18n
+                                .tf("remarks.lico_session_saved", &[("session", display)]);
+                            self.remarks.lico_session_notice = None;
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to save Lico session: {e}");
+                        self.status_line = msg.clone();
+                        self.remarks.lico_session_notice = Some(msg);
+                        self.remarks.lico_session_error = true;
+                    }
+                }
+            }
+            LicoSessionCheck::Unverified(reason) => {
+                match set_remarks_lico_session(&self.workspace_dir, Some(&done.session)) {
+                    Ok(saved) => {
+                        self.remarks.lico_session = saved.clone();
+                        self.remarks.lico_session_input = saved.clone().unwrap_or_default();
+                        self.record_remarks_disk_stamp();
+                        let display = saved.as_deref().unwrap_or(&done.session);
+                        let msg = self.i18n.tf(
+                            "remarks.lico_session_saved_unverified",
+                            &[("session", display), ("reason", &reason)],
+                        );
+                        self.status_line = msg.clone();
+                        self.remarks.lico_session_notice = Some(msg);
+                        self.remarks.lico_session_error = false;
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to save Lico session: {e}");
+                        self.status_line = msg.clone();
+                        self.remarks.lico_session_notice = Some(msg);
+                        self.remarks.lico_session_error = true;
+                    }
+                }
             }
         }
     }

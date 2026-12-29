@@ -774,6 +774,10 @@ impl WorkbenchState {
                 changed = true;
             }
         }
+        if let Some(done) = self.async_ui.lico_verify_worker.try_recv() {
+            self.handle_lico_verify_done(done);
+            changed = true;
+        }
         if let Some(err) = self.audio_player.take_last_error() {
             self.status_line = format!("Audio error: {err}");
             changed = true;

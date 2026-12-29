@@ -145,7 +145,7 @@ pub use v4_plan_import::{
 pub use v4_lico_bridge::{
     concise_lico_failure_reason, find_lico_bin, format_lico_remark_message,
     send_remark_to_lico_and_store_reply, spawn_lico_remark_send, verify_lico_session,
-    LicoSessionCheck,
+    verify_lico_session_with_timeout, LicoSessionCheck,
 };
 pub use v4_remarks_ops::{
     add_remark, add_remark_with_about, carry_forward_remark, format_unix_secs_rfc3339,

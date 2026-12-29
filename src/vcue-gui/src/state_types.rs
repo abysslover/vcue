@@ -186,6 +186,8 @@ pub struct RemarksUiState {
     pub selected_about: RemarkAbout,
     pub lico_session: Option<String>,
     pub lico_session_input: String,
+    pub lico_session_notice: Option<String>,
+    pub lico_session_error: bool,
     pub show_drawer: bool,
     pub scroll: usize,
     pub board_filter: u8,
@@ -201,6 +203,8 @@ impl RemarksUiState {
         self.selected_about = RemarkAbout::Video;
         self.lico_session = None;
         self.lico_session_input.clear();
+        self.lico_session_notice = None;
+        self.lico_session_error = false;
         self.show_drawer = false;
         self.scroll = 0;
         self.board_filter = 0;

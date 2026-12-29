@@ -189,6 +189,8 @@ pub(crate) fn paint_remarks_bar(
         1,
         if lico_focused {
             ACCENT_AMBER
+        } else if state.remarks.lico_session_error {
+            0xFFEF_4444
         } else if state.remarks.lico_session.is_some() {
             STATUS_PASS
         } else {

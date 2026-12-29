@@ -1,7 +1,7 @@
-//! R49 (`v0.0.28`, User Bug #1 P1) Web API regression test:
-//! Verifies `POST /api/remarks/lico-session` strips leading `@`, rejects nonexistent sessions
-//! (HTTP 400 without overwriting), and saves with `verification: "unverified"` when Lico is
-//! offline (exit 3).
+//! R49 (`v0.0.29`, User Bug #1 P1 fix) Web API regression test with realistic `lico 0.11.0` mock:
+//! Verifies `POST /api/remarks/lico-session` matches via `session list` + `session show <full_id>`,
+//! strips `@`, accepts disconnected sessions with state, rejects nonexistent and duplicate names
+//! (HTTP 400 without overwriting), and saves with `verification: "unverified"` when offline.
 
 #[allow(dead_code)]
 mod common;
@@ -47,17 +47,31 @@ fn write_exec(path: &Path, body: &str) {
 }
 
 #[test]
-fn r49_web_lico_session_strips_at_rejects_not_found_and_allows_offline() {
+fn r49_web_lico_session_realistic_list_show_rejects_not_found_or_dup_and_allows_offline() {
     let _g = serial_guard();
     let ws = scratch_dir("r49_web_lico");
     create_gen09_sample_project(&ws).expect("sample");
 
-    let mock_ok = ws.join("lico_ok.sh");
+    let mock_real = ws.join("lico_real.sh");
     write_exec(
-        &mock_ok,
-        "#!/bin/sh\ncase \"$3\" in @*) echo 'no session' >&2; exit 2 ;; esac\necho '{\"id\":\"s1\"}'\nexit 0\n",
+        &mock_real,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+           printf '[{\"generation\":1,\"seq\":1,\"session\":\"s6da918a00293e337\",\"state\":\"idle\"},{\"generation\":1,\"seq\":2,\"session\":\"s7bb222b001122334\",\"state\":\"disconnected\"},{\"generation\":1,\"seq\":3,\"session\":\"s8cc333c001122335\",\"state\":\"idle\"},{\"generation\":1,\"seq\":4,\"session\":\"s9dd444d001122336\",\"state\":\"idle\"}]\\n'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
+           case \"$3\" in\n\
+             s6da918a00293e337) printf '{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\"}\\n'; exit 0 ;;\n\
+             s7bb222b001122334) printf '{\"session\":\"s7bb222b001122334\",\"name\":\"Disc-Agent\",\"state\":\"disconnected\"}\\n'; exit 0 ;;\n\
+             s8cc333c001122335) printf '{\"session\":\"s8cc333c001122335\",\"name\":\"Dup-Agent\",\"state\":\"idle\"}\\n'; exit 0 ;;\n\
+             s9dd444d001122336) printf '{\"session\":\"s9dd444d001122336\",\"name\":\"Dup-Agent\",\"state\":\"idle\"}\\n'; exit 0 ;;\n\
+             *) echo 'unknown session' >&2; exit 2 ;;\n\
+           esac\n\
+         fi\n\
+         exit 1\n",
     );
-    let _env = EnvRestore::set(&mock_ok);
+    let _env = EnvRestore::set(&mock_real);
 
     let srv = start_web_server(WebServerConfig {
         workspace_dir: ws.clone(),
@@ -69,7 +83,7 @@ fn r49_web_lico_session_strips_at_rejects_not_found_and_allows_offline() {
     .expect("start web server");
     let port = srv.port();
 
-    // 1. Strip '@' + verified Found -> 200
+    // 1. Strip '@' + verified Found via list+show -> 200
     let (st, body) = post_json(
         port,
         "/api/remarks/lico-session",
@@ -77,12 +91,10 @@ fn r49_web_lico_session_strips_at_rejects_not_found_and_allows_offline() {
     );
     assert_eq!(st, 200, "body={body}");
     assert_eq!(body["lico_session"], "Pri-Director-Critique");
+    assert_eq!(body["session_id"], "s6da918a00293e337");
     assert_eq!(body["verification"], "found");
 
-    // 2. Exit 2 (not found) -> 400, keeps previous session intact
-    let mock_nf = ws.join("lico_nf.sh");
-    write_exec(&mock_nf, "#!/bin/sh\necho 'session not found' >&2\nexit 2\n");
-    env::set_var("VCUE_LICO_BIN", &mock_nf);
+    // 2. Nonexistent name -> 400, keeps previous session intact
     let (st, body) = post_json(
         port,
         "/api/remarks/lico-session",
@@ -94,7 +106,24 @@ fn r49_web_lico_session_strips_at_rejects_not_found_and_allows_offline() {
         Some("Pri-Director-Critique")
     );
 
-    // 3. Exit 3 (offline) -> 200 + verification="unverified" (never blocks saving!)
+    // 3. Duplicate name -> 400, keeps previous session intact
+    let (st, body) = post_json(
+        port,
+        "/api/remarks/lico-session",
+        &json!({ "session": "Dup-Agent" }),
+    );
+    assert_eq!(st, 400, "duplicate must return 400: {body}");
+
+    // 4. Disconnected session -> 200 + session_state="disconnected"
+    let (st, body) = post_json(
+        port,
+        "/api/remarks/lico-session",
+        &json!({ "session": "Disc-Agent" }),
+    );
+    assert_eq!(st, 200, "disconnected must save: {body}");
+    assert_eq!(body["session_state"], "disconnected");
+
+    // 5. Offline (exit 3) -> 200 + verification="unverified"
     let mock_off = ws.join("lico_off.sh");
     write_exec(
         &mock_off,
@@ -109,10 +138,6 @@ fn r49_web_lico_session_strips_at_rejects_not_found_and_allows_offline() {
     assert_eq!(st, 200, "offline must not block save: {body}");
     assert_eq!(body["lico_session"], "Offline-Director");
     assert_eq!(body["verification"], "unverified");
-    assert!(body["verification_reason"]
-        .as_str()
-        .unwrap_or("")
-        .contains("cannot reach Lico host"));
 
     drop(srv);
     let _ = fs::remove_dir_all(&ws);

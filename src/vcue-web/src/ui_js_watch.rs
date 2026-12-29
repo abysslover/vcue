@@ -729,10 +729,11 @@ pub const JS_WATCH: &str = r#####"(function () {
         if (res) {
           W.licoSession = res.lico_session || "";
           W.licoDraft = null;
+          const st = (res.session_state || "").toLowerCase(), disc = st === "disconnected" || st === "stopped" || st === "closed" || st === "dead";
           const msg = !W.licoSession ? t("remarks.lico_session_cleared", "Lico session cleared")
-            : (res.verification === "unverified" ? tf("remarks.lico_session_saved_unverified", { session: W.licoSession, reason: res.verification_reason || "" }, "Lico session saved (unverified)")
-              : tf("remarks.lico_session_saved", { session: W.licoSession }, "Lico session saved"));
-          toast(msg, res.verification === "unverified" ? "warn" : "ok");
+            : res.verification === "unverified" ? tf("remarks.lico_session_saved_unverified", { session: W.licoSession, reason: res.verification_reason || "" }, "Lico session saved (unverified)")
+            : disc ? tf("remarks.lico_session_saved_state", { session: W.licoSession, state: res.session_state }, "Lico session saved") : tf("remarks.lico_session_saved", { session: W.licoSession }, "Lico session saved");
+          toast(msg, (res.verification === "unverified" || disc) ? "warn" : "ok");
           await refreshRemarksOnly();
         }
         return true;

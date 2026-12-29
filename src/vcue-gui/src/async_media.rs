@@ -5,6 +5,7 @@
 //! 2. `FirstFrameWorker`: coalescing worker decoding bounded first-frame / fallback PNG thumbnails
 //!    off the window thread with monotonic `req_id` staleness rejection.
 
+use crate::lico_verify_worker::LicoVerifyWorker;
 use crate::state_types::DiskFileStamp;
 use crate::workspace::load_bounded_png_thumbnail;
 use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ pub(crate) struct AsyncUiState {
     pub first_frame_worker: FirstFrameWorker,
     pub history_save_worker: HistorySaveWorker,
     pub chapter_mix_worker: ChapterMixWorker,
+    pub lico_verify_worker: LicoVerifyWorker,
     pub proxy_loading_take_id: Option<String>,
     pub pending_project_reload_stamp: Option<DiskFileStamp>,
     pub pending_project_reload_at: Option<Instant>,
@@ -51,6 +53,7 @@ impl AsyncUiState {
             first_frame_worker: FirstFrameWorker::new(),
             history_save_worker: HistorySaveWorker::new(),
             chapter_mix_worker: ChapterMixWorker::new(),
+            lico_verify_worker: LicoVerifyWorker::new(),
             proxy_loading_take_id: None,
             pending_project_reload_stamp: None,
             pending_project_reload_at: None,
@@ -66,6 +69,7 @@ impl AsyncUiState {
         self.impact_worker.is_busy()
             || self.first_frame_worker.is_busy()
             || self.chapter_mix_worker.is_busy()
+            || self.lico_verify_worker.is_busy()
             || self.pending_project_reload_stamp.is_some()
             || self.pending_workspace_save
     }

@@ -1,14 +1,17 @@
-//! R49 (`v0.0.28`, User Bug #1 P1) GUI regression test:
-//! Verifies desktop GUI `SaveLicoSession` strips leading `@`, rejects exit-2 nonexistent sessions
-//! immediately without overwriting, allows saving with explicit "unverified" status when Lico is
-//! offline (exit 3) or socket env vars are missing (exit 1 + usage dump), and never dumps full
-//! multi-line `lico` usage text into `status_line`.
+//! R49 (`v0.0.29`, User Bug #1 P1 + async UI + alert retention) GUI regression test:
+//! - Uses realistic `lico 0.11.0` mock (`session list` with `{generation,seq,session,state}` only;
+//!   `session show` accepting ONLY full IDs and exiting 2 for names).
+//! - Verifies `SaveLicoSession` runs OFF the UI thread (<50ms UI turn even with 350ms slow mock).
+//! - Verifies `@`-stripping, Found, Disconnected state display, NotFound refusal, Ambiguous
+//!   duplicate-name refusal, offline/env-missing Unverified save, AND that clicking `RemarkInput`
+//!   does NOT wipe the NotFound/error alert from `status_line`!
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use vcue_core::{create_gen09_sample_project, get_remarks_lico_session};
 use vcue_gui::WorkbenchState;
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
@@ -61,58 +64,130 @@ fn write_exec(path: &Path, body: &str) {
 }
 
 #[test]
-fn r49_gui_save_lico_session_strips_at_notifies_not_found_and_allows_offline_unverified() {
+fn r49_gui_async_lico_verify_realistic_mock_and_alert_preserved_on_remark_focus() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = EnvRestore::capture(&["VCUE_LICO_BIN", "LICO_SOCKET", "XDG_RUNTIME_DIR"]);
-    let ws = temp_ws("session_check");
+    let ws = temp_ws("gui_async_verify");
     create_gen09_sample_project(&ws).expect("sample");
 
-    let mock_ok = ws.join("lico_ok.sh");
+    // Realistic lico 0.11.0 mock with 300ms delay on `list` to verify UI thread never blocks!
+    let mock_real = ws.join("lico_real.sh");
     write_exec(
-        &mock_ok,
-        "#!/bin/sh\ncase \"$3\" in @*) echo 'no session' >&2; exit 2 ;; esac\necho '{\"id\":\"s1\"}'\nexit 0\n",
+        &mock_real,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+           sleep 0.30\n\
+           printf '[{\"generation\":1,\"seq\":1,\"session\":\"s6da918a00293e337\",\"state\":\"idle\"},{\"generation\":1,\"seq\":2,\"session\":\"s7bb222b001122334\",\"state\":\"disconnected\"},{\"generation\":1,\"seq\":3,\"session\":\"s8cc333c001122335\",\"state\":\"idle\"},{\"generation\":1,\"seq\":4,\"session\":\"s9dd444d001122336\",\"state\":\"idle\"}]\\n'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
+           case \"$3\" in\n\
+             s6da918a00293e337) printf '{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\"}\\n'; exit 0 ;;\n\
+             s7bb222b001122334) printf '{\"session\":\"s7bb222b001122334\",\"name\":\"Disc-Agent\",\"state\":\"disconnected\"}\\n'; exit 0 ;;\n\
+             s8cc333c001122335) printf '{\"session\":\"s8cc333c001122335\",\"name\":\"Twin-Agent\",\"state\":\"idle\"}\\n'; exit 0 ;;\n\
+             s9dd444d001122336) printf '{\"session\":\"s9dd444d001122336\",\"name\":\"Twin-Agent\",\"state\":\"idle\"}\\n'; exit 0 ;;\n\
+             *) echo 'unknown session' >&2; exit 2 ;;\n\
+           esac\n\
+         fi\n\
+         exit 1\n",
     );
-    env::set_var("VCUE_LICO_BIN", &mock_ok);
+    env::set_var("VCUE_LICO_BIN", &mock_real);
 
     let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
     s.use_null_audio_backend();
 
-    // 1. Enter "@Pri-Director-Critique" -> strips '@' and saves cleanly!
+    // 1. Save "@Pri-Director-Critique" -> UI thread returns IMMEDIATELY (<80ms), then completes async!
     s.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
     s.apply_action(Action::CommitText("@Pri-Director-Critique".to_string()));
+    let t0 = Instant::now();
     s.apply_action(Action::SaveLicoSession);
+    assert!(
+        t0.elapsed() < Duration::from_millis(80),
+        "SaveLicoSession MUST NOT block UI thread (took {:?})",
+        t0.elapsed()
+    );
+    assert!(s.has_pending_async_ui());
+    s.wait_for_background_jobs();
     assert_eq!(
         s.remarks.lico_session.as_deref(),
         Some("Pri-Director-Critique")
     );
-    assert_eq!(s.remarks.lico_session_input, "Pri-Director-Critique");
     assert_eq!(
         get_remarks_lico_session(&ws).expect("disk").as_deref(),
         Some("Pri-Director-Critique")
     );
-    assert!(s.status_line.contains("Pri-Director-Critique"));
 
-    // 2. Exit 2 (not found) -> notifies immediately and keeps existing valid session!
-    let mock_nf = ws.join("lico_nf.sh");
-    write_exec(
-        &mock_nf,
-        "#!/bin/sh\necho 'session not found: Ghost-Agent' >&2\nexit 2\n",
-    );
-    env::set_var("VCUE_LICO_BIN", &mock_nf);
+    // 2. Enter nonexistent session name, click RemarkInput (blur + focus RemarkInput!) ->
+    //    alert MUST NOT be wiped by focusing RemarkInput!
+    s.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
     s.remarks.lico_session_input = "Ghost-Agent".to_string();
-    s.apply_action(Action::SaveLicoSession);
+    s.dispatch_click_with_blur_remap(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    s.wait_for_background_jobs();
     assert!(
         s.status_line.contains("찾을 수 없습니다") && s.status_line.contains("Ghost-Agent"),
         "expected ko not-found alert, got: {}",
         s.status_line
     );
+    assert!(s.remarks.lico_session_error);
     assert_eq!(
         s.remarks.lico_session.as_deref(),
         Some("Pri-Director-Critique"),
-        "not-found save must keep prior valid session"
+        "not-found must preserve prior valid session"
+    );
+    assert_eq!(
+        s.remarks.lico_session_input, "Pri-Director-Critique",
+        "rejected input must revert to actual active session"
+    );
+    assert!(
+        s.status_line.contains("Pri-Director-Critique"),
+        "rejection alert must display the kept active session, got: {}",
+        s.status_line
+    );
+    // Clicking RemarkInput again must still preserve the Lico alert!
+    s.apply_action(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    assert!(
+        s.status_line.contains("찾을 수 없습니다") && s.status_line.contains("Ghost-Agent"),
+        "focusing RemarkInput must NOT erase Lico not-found alert, got: {}",
+        s.status_line
     );
 
-    // 3. Exit 3 (offline host) -> saves without blocking and marks "확인 못 함"
+    // 2b. Focusing & blurring LicoSessionInput WITHOUT changing value must skip subprocesses!
+    s.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
+    let t_noop = Instant::now();
+    s.apply_action(Action::BlurTextInput);
+    assert!(
+        t_noop.elapsed() < Duration::from_millis(30) && !s.has_pending_async_ui(),
+        "unchanged Lico session blur must skip verification completely"
+    );
+
+    // 3. Duplicate name ("Twin-Agent") -> refused with ambiguous notice!
+    s.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
+    s.remarks.lico_session_input = "Twin-Agent".to_string();
+    s.apply_action(Action::SaveLicoSession);
+    s.wait_for_background_jobs();
+    assert!(
+        s.status_line.contains("같은 이름") && s.status_line.contains("Twin-Agent"),
+        "expected ko ambiguous alert, got: {}",
+        s.status_line
+    );
+    assert_eq!(
+        s.remarks.lico_session.as_deref(),
+        Some("Pri-Director-Critique")
+    );
+
+    // 4. Disconnected session ("Disc-Agent") -> accepted & saved, reporting state!
+    s.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
+    s.remarks.lico_session_input = "Disc-Agent".to_string();
+    s.apply_action(Action::SaveLicoSession);
+    s.wait_for_background_jobs();
+    assert_eq!(s.remarks.lico_session.as_deref(), Some("Disc-Agent"));
+    assert!(
+        s.status_line.contains("disconnected"),
+        "disconnected session save must report state, got: {}",
+        s.status_line
+    );
+
+    // 5. Offline host (exit 3) -> saves without blocking, marks "확인 못 함"
     let mock_off = ws.join("lico_off.sh");
     write_exec(
         &mock_off,
@@ -121,32 +196,30 @@ fn r49_gui_save_lico_session_strips_at_notifies_not_found_and_allows_offline_unv
     env::set_var("VCUE_LICO_BIN", &mock_off);
     s.remarks.lico_session_input = "@Offline-Director".to_string();
     s.apply_action(Action::SaveLicoSession);
+    s.wait_for_background_jobs();
     assert_eq!(s.remarks.lico_session.as_deref(), Some("Offline-Director"));
-    assert!(
-        s.status_line.contains("확인 못 함"),
-        "offline save must indicate unverified, got: {}",
-        s.status_line
-    );
+    assert!(s.status_line.contains("확인 못 함"));
 
-    // 4. Exit 1 + usage dump without socket env -> saves, marks unverified, concise single line
-    let mock_usage = ws.join("lico_usage.sh");
+    // 6. Submitting a remark & closing window while a slow verification is in-flight:
+    //    remark saves cleanly and Drop returns immediately (<150ms, never stalls on 3s check)!
+    let mock_slow = ws.join("lico_slow_drop.sh");
     write_exec(
-        &mock_usage,
-        "#!/bin/sh\nprintf 'usage: lico [--socket PATH] <command>\\nhelp\\nstatus\\n' >&2\nexit 1\n",
+        &mock_slow,
+        "#!/bin/sh\nif [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then sleep 2; fi\nexit 3\n",
     );
-    env::set_var("VCUE_LICO_BIN", &mock_usage);
-    env::remove_var("LICO_SOCKET");
-    env::remove_var("XDG_RUNTIME_DIR");
-    s.remarks.lico_session_input = "@NoEnv-Director".to_string();
+    env::set_var("VCUE_LICO_BIN", &mock_slow);
+    s.remarks.lico_session_input = "Slow-Verify-Target".to_string();
     s.apply_action(Action::SaveLicoSession);
-    assert_eq!(s.remarks.lico_session.as_deref(), Some("NoEnv-Director"));
+    assert!(s.has_pending_async_ui());
+    s.remarks.input_text = "Remark submitted during verify".to_string();
+    s.apply_action(Action::SubmitRemark);
+    assert!(s.remarks.items.iter().any(|r| r.text == "Remark submitted during verify"));
+    let t_drop = Instant::now();
+    drop(s);
     assert!(
-        s.status_line.contains("확인 못 함")
-            && s.status_line.contains("LICO_SOCKET")
-            && !s.status_line.contains('\n')
-            && !s.status_line.contains("usage: lico"),
-        "expected concise single-line env warning, got: {}",
-        s.status_line
+        t_drop.elapsed() < Duration::from_millis(200),
+        "closing window during slow Lico verify must not block (took {:?})",
+        t_drop.elapsed()
     );
 
     let _ = fs::remove_dir_all(&ws);

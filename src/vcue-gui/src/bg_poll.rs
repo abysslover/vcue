@@ -600,7 +600,8 @@ impl WorkbenchState {
             || self.proxy_prefetcher.is_busy()
             || self.async_ui.impact_worker.is_busy()
             || self.async_ui.first_frame_worker.is_busy()
-            || self.async_ui.chapter_mix_worker.is_busy())
+            || self.async_ui.chapter_mix_worker.is_busy()
+            || self.async_ui.lico_verify_worker.is_busy())
             && Instant::now() < deadline
         {
             if !self.poll_background_tasks() {

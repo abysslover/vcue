@@ -317,6 +317,7 @@ fn v10_waveform_drag_range_remark_and_live_lico_reply_hot_reload() {
     state.apply_action(Action::FocusTextInput(TextInputTarget::LicoSessionInput));
     state.apply_action(Action::CommitText("mock-director-agent".to_string()));
     state.apply_action(Action::BlurTextInput);
+    state.wait_for_background_jobs();
     assert_eq!(
         state.remarks.lico_session.as_deref(),
         Some("mock-director-agent")

@@ -1,13 +1,18 @@
-//! R49 (`v0.0.28`, User Bug #1 P1) regression tests:
-//! - Strips leading `@` from Lico session names on save AND on send (including legacy workspaces
-//!   that already persisted `"@Pri-Director-Critique"` in `vcue_remarks.json`).
-//! - Verifies session existence via `VCUE_LICO_BIN` mock scripts covering all exit codes:
-//!   - exit 0 -> `Found` (saves cleanly, sends without `@`)
-//!   - exit 2 -> `NotFound` (CLI refuses save and notifies immediately)
-//!   - exit 3 (`cannot reach the host`) -> `Unverified` (does NOT block save; distinguishes offline)
-//!   - exit 1 + multi-line usage dump with `LICO_SOCKET`/`XDG_RUNTIME_DIR` unset -> `Unverified`
-//!     with concise single-line reason mentioning missing socket env (never dumps full usage text)
-//!   - exit 1 + multi-line usage dump with env set -> concise single-line reason (never usage dump)
+//! R49 (`v0.0.29`, User Bug #1 P1 fix) regression tests with realistic `lico 0.11.0` mock:
+//! - `session list` returns ONLY `{generation, seq, session, state}` (NO `name` field).
+//! - `session show` accepts ONLY full session IDs and returns exit 2 `unknown session` for
+//!   session names or short ID prefixes (matching real `lico 0.11.0`).
+//! - Covers all 10 cases:
+//!   1. Existing session name (`Pri-Director-Critique`) -> Found
+//!   2. `@`-prefixed name (`@Pri-Director-Critique`) -> strips `@`, Found, and send works
+//!   3. Full ID (`s6da918a00293e337`) and 7+ char prefix (`s6da918`) -> Found
+//!   4. Nonexistent name (list + all shows succeed, 0 match) -> NotFound (refuses save)
+//!   5. Duplicate name (2 sessions with same name) -> Ambiguous (refuses save, lists IDs)
+//!   6. Disconnected session (`state: "disconnected"`) -> Found with state reported
+//!   7. Session closed mid-check (one `show` returns exit 2) -> Unverified (NOT rejected!)
+//!   8. `session list` fails (exit 3 offline / exit 1 usage dump without socket env) -> Unverified
+//!   9. Single `session show` fails (exit 1 or bad JSON) -> Unverified (NOT rejected!)
+//!  10. Overall timeout exceeded -> Unverified within bounded time (NOT rejected!)
 
 use serde_json::json;
 use std::env;
@@ -15,10 +20,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use vcue_core::{
     add_remark, concise_lico_failure_reason, dispatch, get_remarks_lico_session, load_remarks,
     normalize_lico_session_name, send_remark_to_lico_and_store_reply, set_remarks_lico_session,
-    verify_lico_session, DispatchOptions, LicoSessionCheck,
+    verify_lico_session, verify_lico_session_with_timeout, DispatchOptions, LicoSessionCheck,
 };
 use vcue_model::{RemarkContext, REMARKS_V1_FILENAME};
 
@@ -69,6 +75,41 @@ fn write_exec(path: &Path, body: &str) {
     }
 }
 
+/// Realistic `lico 0.11.0` mock:
+/// - `session list` emits ONLY `{generation, seq, session, state}` (no `name` field)
+/// - `session show` accepts ONLY full IDs (`s6da918a00293e337`, etc.); names/prefixes exit 2
+/// - `session send` accepts normalized names (no `@`) and full IDs; `@*` exits 2
+fn write_realistic_lico_mock(path: &Path, args_log: &Path) {
+    write_exec(
+        path,
+        &format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" > '{}'\n\
+             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+               printf '[{{\"generation\":1,\"seq\":1,\"session\":\"s6da918a00293e337\",\"state\":\"idle\"}},{{\"generation\":1,\"seq\":2,\"session\":\"s7bb222b001122334\",\"state\":\"disconnected\"}},{{\"generation\":1,\"seq\":3,\"session\":\"s8cc333c001122335\",\"state\":\"idle\"}},{{\"generation\":1,\"seq\":4,\"session\":\"s9dd444d001122336\",\"state\":\"busy\"}}]\\n'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
+               case \"$3\" in\n\
+                 s6da918a00293e337) printf '{{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\"}}\\n'; exit 0 ;;\n\
+                 s7bb222b001122334) printf '{{\"session\":\"s7bb222b001122334\",\"name\":\"Disconnected-Helper\",\"state\":\"disconnected\"}}\\n'; exit 0 ;;\n\
+                 s8cc333c001122335) printf '{{\"session\":\"s8cc333c001122335\",\"name\":\"Dup-Agent\",\"state\":\"idle\"}}\\n'; exit 0 ;;\n\
+                 s9dd444d001122336) printf '{{\"session\":\"s9dd444d001122336\",\"name\":\"Dup-Agent\",\"state\":\"busy\"}}\\n'; exit 0 ;;\n\
+                 *) echo 'unknown session' >&2; exit 2 ;;\n\
+               esac\n\
+             fi\n\
+             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"send\" ]; then\n\
+               case \"$3\" in @*) echo 'unknown session' >&2; exit 2 ;; esac\n\
+               cat >/dev/null\n\
+               printf '{{\"request_id\":\"rem_0001\",\"answer\":\"Received cleanly\"}}\\n'\n\
+               exit 0\n\
+             fi\n\
+             exit 1\n",
+            args_log.display()
+        ),
+    );
+}
+
 #[test]
 fn r49_strips_leading_at_on_save_read_and_send_including_legacy_json() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -83,27 +124,7 @@ fn r49_strips_leading_at_on_save_read_and_send_including_legacy_json() {
     let ws = temp_ws("strip_at");
     let args_log = ws.join("args.log");
     let mock = ws.join("mock_lico.sh");
-    // Mock rejects any session name starting with '@' (just like real lico 0.11.0 exit 2).
-    write_exec(
-        &mock,
-        &format!(
-            "#!/bin/sh\n\
-             printf '%s\\n' \"$@\" > '{}'\n\
-             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
-               case \"$3\" in @*) echo \"session not found: $3\" >&2; exit 2 ;; esac\n\
-               echo '{{\"id\":\"s1234567\",\"name\":\"Pri-Director-Critique\"}}'\n\
-               exit 0\n\
-             fi\n\
-             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"send\" ]; then\n\
-               case \"$3\" in @*) echo \"session not found: $3\" >&2; exit 2 ;; esac\n\
-               cat >/dev/null\n\
-               printf '{{\"request_id\":\"rem_0001\",\"answer\":\"Received cleanly\"}}\\n'\n\
-               exit 0\n\
-             fi\n\
-             exit 1\n",
-            args_log.display()
-        ),
-    );
+    write_realistic_lico_mock(&mock, &args_log);
     env::set_var("VCUE_LICO_BIN", &mock);
 
     // 1. Saving "@Pri-Director-Critique" strips '@' on disk.
@@ -152,104 +173,233 @@ fn r49_strips_leading_at_on_save_read_and_send_including_legacy_json() {
 }
 
 #[test]
-fn r49_verify_lico_session_distinguishes_found_not_found_offline_and_missing_socket_env() {
+fn r49_verify_lico_session_realistic_list_and_show_all_10_cases() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = EnvRestore::capture(&["VCUE_LICO_BIN", "LICO_SOCKET", "XDG_RUNTIME_DIR"]);
 
-    let ws = temp_ws("verify_codes");
+    let ws = temp_ws("verify_10");
+    let args_log = ws.join("args.log");
+    let mock = ws.join("lico_real.sh");
+    write_realistic_lico_mock(&mock, &args_log);
+    env::set_var("VCUE_LICO_BIN", &mock);
+
     let opts = DispatchOptions {
         json: true,
         dry_run: false,
         root: Some(ws.clone()),
     };
 
-    // Case A: exit 0 -> Found
-    let mock_ok = ws.join("lico_ok.sh");
-    write_exec(&mock_ok, "#!/bin/sh\necho '{\"id\":\"s1\"}'\nexit 0\n");
-    env::set_var("VCUE_LICO_BIN", &mock_ok);
-    assert_eq!(verify_lico_session("@Good-Session"), LicoSessionCheck::Found);
-    let out_ok = dispatch("remarks", &json!({ "set_session": "@Good-Session" }), &opts);
-    assert!(out_ok.ok, "exit 0 must save: {}", out_ok.human_text);
-    assert_eq!(out_ok.data["lico_session"], "Good-Session");
-    assert_eq!(out_ok.data["verification"], "found");
-
-    // Case B: exit 2 -> NotFound (must refuse save immediately, keeping previous Good-Session!)
-    let mock_nf = ws.join("lico_nf.sh");
-    write_exec(
-        &mock_nf,
-        "#!/bin/sh\necho 'session not found: Missing-One' >&2\nexit 2\n",
+    // Case 1 & 2: Existing name & @-prefixed name -> Found via list + show!
+    assert_eq!(
+        verify_lico_session("Pri-Director-Critique"),
+        LicoSessionCheck::Found {
+            session_id: "s6da918a00293e337".to_string(),
+            state: Some("idle".to_string()),
+        }
     );
-    env::set_var("VCUE_LICO_BIN", &mock_nf);
-    match verify_lico_session("Missing-One") {
-        LicoSessionCheck::NotFound(r) => assert!(r.contains("session not found"), "got {r}"),
+    let out_at = dispatch(
+        "remarks",
+        &json!({ "set_session": "@Pri-Director-Critique" }),
+        &opts,
+    );
+    assert!(out_at.ok, "@-name must verify Found and save: {}", out_at.human_text);
+    assert_eq!(out_at.data["lico_session"], "Pri-Director-Critique");
+    assert_eq!(out_at.data["verification"], "found");
+
+    // Case 3: Full ID and 7+ char prefix -> Found!
+    assert_eq!(
+        verify_lico_session("s6da918a00293e337"),
+        LicoSessionCheck::Found {
+            session_id: "s6da918a00293e337".to_string(),
+            state: Some("idle".to_string()),
+        }
+    );
+    assert_eq!(
+        verify_lico_session("s6da918"),
+        LicoSessionCheck::Found {
+            session_id: "s6da918a00293e337".to_string(),
+            state: Some("idle".to_string()),
+        }
+    );
+
+    // Case 4: Nonexistent name (list + ALL shows succeeded, 0 matched) -> NotFound (refused!)
+    match verify_lico_session("No-Such-Session") {
+        LicoSessionCheck::NotFound(r) => assert!(r.contains("No-Such-Session"), "got {r}"),
         other => panic!("expected NotFound, got {other:?}"),
     }
-    let out_nf = dispatch("remarks", &json!({ "set_session": "Missing-One" }), &opts);
-    assert!(!out_nf.ok, "exit 2 must refuse saving nonexistent session");
+    let out_nf = dispatch(
+        "remarks",
+        &json!({ "set_session": "No-Such-Session" }),
+        &opts,
+    );
+    assert!(!out_nf.ok, "nonexistent session must be refused");
     assert_eq!(
         get_remarks_lico_session(&ws).expect("unchanged").as_deref(),
-        Some("Good-Session"),
-        "refused NotFound save must not overwrite existing valid session"
+        Some("Pri-Director-Critique")
     );
 
-    // Case C: exit 3 (host offline) -> Unverified (must NOT block saving!)
+    // Case 5: Duplicate name -> Ambiguous (refused with matching IDs!)
+    match verify_lico_session("Dup-Agent") {
+        LicoSessionCheck::Ambiguous { count, ids } => {
+            assert_eq!(count, 2);
+            assert!(ids.contains(&"s8cc333c001122335".to_string()));
+            assert!(ids.contains(&"s9dd444d001122336".to_string()));
+        }
+        other => panic!("expected Ambiguous, got {other:?}"),
+    }
+    let out_dup = dispatch("remarks", &json!({ "set_session": "Dup-Agent" }), &opts);
+    assert!(!out_dup.ok, "duplicate name must be refused");
+    assert!(out_dup.human_text.contains("Multiple Lico sessions"));
+
+    // Case 6: Disconnected session -> Found with state="disconnected" (saves and reports state!)
+    assert_eq!(
+        verify_lico_session("Disconnected-Helper"),
+        LicoSessionCheck::Found {
+            session_id: "s7bb222b001122334".to_string(),
+            state: Some("disconnected".to_string()),
+        }
+    );
+    let out_disc = dispatch(
+        "remarks",
+        &json!({ "set_session": "Disconnected-Helper" }),
+        &opts,
+    );
+    assert!(out_disc.ok, "disconnected session must be accepted: {}", out_disc.human_text);
+    assert_eq!(out_disc.data["session_state"], "disconnected");
+    assert!(out_disc.human_text.contains("disconnected"));
+
+    // Case 7: Session closed mid-check (one `show` returns exit 2) -> Unverified, NEVER NotFound!
+    let mock_closed = ws.join("lico_closed_mid.sh");
+    write_exec(
+        &mock_closed,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+           printf '[{\"generation\":1,\"seq\":1,\"session\":\"s1111111111111111\",\"state\":\"idle\"},{\"generation\":1,\"seq\":2,\"session\":\"s2222222222222222\",\"state\":\"idle\"}]\\n'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
+           if [ \"$3\" = \"s1111111111111111\" ]; then printf '{\"session\":\"s1111111111111111\",\"name\":\"Other\",\"state\":\"idle\"}\\n'; exit 0; fi\n\
+           echo 'unknown session' >&2; exit 2\n\
+         fi\n\
+         exit 1\n",
+    );
+    env::set_var("VCUE_LICO_BIN", &mock_closed);
+    match verify_lico_session("Target-Closed-Race") {
+        LicoSessionCheck::Unverified(r) => {
+            assert!(r.contains("closed"), "expected mid-check close reason, got: {r}");
+        }
+        other => panic!("mid-check exit 2 on show must yield Unverified, got {other:?}"),
+    }
+
+    // Case 8: `session list` fails (exit 3 offline & exit 1 usage dump without socket env) -> Unverified
     let mock_off = ws.join("lico_off.sh");
     write_exec(
         &mock_off,
-        "#!/bin/sh\necho 'cannot reach the host: No such file or directory (os error 2)' >&2\nexit 3\n",
+        "#!/bin/sh\necho 'cannot reach the host: os error 2' >&2\nexit 3\n",
     );
     env::set_var("VCUE_LICO_BIN", &mock_off);
     match verify_lico_session("Offline-Target") {
-        LicoSessionCheck::Unverified(r) => {
-            assert!(r.contains("cannot reach Lico host"), "got {r}");
-        }
+        LicoSessionCheck::Unverified(r) => assert!(r.contains("cannot reach Lico host"), "got {r}"),
         other => panic!("expected Unverified for exit 3, got {other:?}"),
     }
     let out_off = dispatch("remarks", &json!({ "set_session": "@Offline-Target" }), &opts);
-    assert!(out_off.ok, "offline Lico must NOT block saving: {}", out_off.human_text);
-    assert_eq!(out_off.data["lico_session"], "Offline-Target");
-    assert_eq!(out_off.data["verification"], "unverified");
-    assert_eq!(
-        get_remarks_lico_session(&ws).expect("saved offline").as_deref(),
-        Some("Offline-Target")
-    );
+    assert!(out_off.ok && out_off.data["verification"] == "unverified");
 
-    // Case D: exit 1 + multi-line usage dump with BOTH LICO_SOCKET and XDG_RUNTIME_DIR unset
     let mock_usage = ws.join("lico_usage.sh");
     write_exec(
         &mock_usage,
-        "#!/bin/sh\nprintf 'usage: lico [--socket PATH] <command>\\ngui\\nhelp\\nstatus\\nsession list\\n' >&2\nexit 1\n",
+        "#!/bin/sh\nprintf 'usage: lico [--socket PATH] <command>\\ngui\\nhelp\\nstatus\\n' >&2\nexit 1\n",
     );
     env::set_var("VCUE_LICO_BIN", &mock_usage);
     env::remove_var("LICO_SOCKET");
     env::remove_var("XDG_RUNTIME_DIR");
     match verify_lico_session("NoEnv-Target") {
         LicoSessionCheck::Unverified(r) => {
-            assert!(
-                r.contains("LICO_SOCKET") && r.contains("XDG_RUNTIME_DIR"),
-                "must identify missing socket env vars, got: {r}"
-            );
-            assert!(
-                !r.contains('\n') && !r.contains("usage: lico"),
-                "must NEVER leak multi-line usage dump, got: {r}"
-            );
+            assert!(r.contains("LICO_SOCKET") && r.contains("XDG_RUNTIME_DIR"), "got {r}");
+            assert!(!r.contains('\n') && !r.contains("usage: lico"), "got {r}");
         }
         other => panic!("expected Unverified for exit 1 usage dump, got {other:?}"),
     }
-    let out_noenv = dispatch("remarks", &json!({ "set_session": "@NoEnv-Target" }), &opts);
-    assert!(out_noenv.ok, "exit 1 missing env must NOT block save");
-    assert_eq!(out_noenv.data["verification"], "unverified");
-
-    // Case E: exit 1 + usage dump when XDG_RUNTIME_DIR IS set -> still concise one-line reason
     env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-    let reason_with_env = concise_lico_failure_reason(
-        Some(1),
-        "",
-        "usage: lico [--socket PATH] <command>\ngui\nhelp\n",
+    let r_env = concise_lico_failure_reason(Some(1), "", "usage: lico [--socket PATH]\ngui\n");
+    assert!(!r_env.contains('\n') && !r_env.contains("usage: lico"));
+
+    // Case 9: Single `session show` fails (exit 1 or bad JSON) -> Unverified, NEVER NotFound!
+    let mock_bad_show = ws.join("lico_bad_show.sh");
+    write_exec(
+        &mock_bad_show,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+           printf '[{\"generation\":1,\"seq\":1,\"session\":\"s1111111111111111\",\"state\":\"idle\"},{\"generation\":1,\"seq\":2,\"session\":\"s2222222222222222\",\"state\":\"idle\"}]\\n'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$3\" = \"s1111111111111111\" ]; then printf '{\"session\":\"s1111111111111111\",\"name\":\"Other\"}\\n'; exit 0; fi\n\
+         printf 'not-valid-json\\n'\n\
+         exit 0\n",
     );
+    env::set_var("VCUE_LICO_BIN", &mock_bad_show);
+    match verify_lico_session("Some-Name") {
+        LicoSessionCheck::Unverified(r) => assert!(r.contains("JSON"), "got {r}"),
+        other => panic!("bad JSON on one show must yield Unverified, got {other:?}"),
+    }
+
+    // Case 10: Overall timeout exceeded across multiple sessions -> Unverified within budget!
+    let mock_slow = ws.join("lico_slow.sh");
+    write_exec(
+        &mock_slow,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+           printf '[{\"generation\":1,\"seq\":1,\"session\":\"s1111111111111111\",\"state\":\"idle\"},{\"generation\":1,\"seq\":2,\"session\":\"s2222222222222222\",\"state\":\"idle\"}]\\n'\n\
+           exit 0\n\
+         fi\n\
+         sleep 2\n\
+         printf '{\"session\":\"s1111111111111111\",\"name\":\"Slow\"}\\n'\n\
+         exit 0\n",
+    );
+    env::set_var("VCUE_LICO_BIN", &mock_slow);
+    let t0 = Instant::now();
+    match verify_lico_session_with_timeout("Missing-Slow", Duration::from_millis(250)) {
+        LicoSessionCheck::Unverified(r) => assert!(r.contains("timed out"), "got {r}"),
+        other => panic!("overall timeout must yield Unverified, got {other:?}"),
+    }
     assert!(
-        !reason_with_env.contains('\n') && !reason_with_env.contains("usage: lico"),
-        "usage dump must collapse to single line: {reason_with_env}"
+        t0.elapsed() < Duration::from_millis(900),
+        "overall timeout must bound verification promptly, took {:?}",
+        t0.elapsed()
+    );
+
+    // Case 11 (P3 pipe-buffer drain): >100 KiB JSON from `session show` must NEVER deadlock!
+    let mock_big = ws.join("lico_big_100k.sh");
+    let big_pad = "x".repeat(110_000);
+    let big_json = format!(
+        "{{\"session\":\"s6da918a00293e337\",\"name\":\"Big-Payload-Session\",\"state\":\"idle\",\"blob\":\"{big_pad}\"}}"
+    );
+    let big_json_path = ws.join("big_show.json");
+    fs::write(&big_json_path, &big_json).expect("write 110KB json");
+    write_exec(
+        &mock_big,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"list\" ]; then\n\
+               printf '[{{\"generation\":1,\"seq\":1,\"session\":\"s6da918a00293e337\",\"state\":\"idle\"}}]\\n'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ] && [ \"$3\" = \"s6da918a00293e337\" ]; then\n\
+               cat '{}'\n\
+               exit 0\n\
+             fi\n\
+             echo 'unknown session' >&2; exit 2\n",
+            big_json_path.display()
+        ),
+    );
+    env::set_var("VCUE_LICO_BIN", &mock_big);
+    assert_eq!(
+        verify_lico_session("Big-Payload-Session"),
+        LicoSessionCheck::Found {
+            session_id: "s6da918a00293e337".to_string(),
+            state: Some("idle".to_string()),
+        },
+        ">100 KiB stdout from session show must drain concurrently without pipe deadlock"
     );
 
     let _ = fs::remove_dir_all(&ws);

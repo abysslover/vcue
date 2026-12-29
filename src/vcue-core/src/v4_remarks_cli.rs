@@ -177,25 +177,54 @@ pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> 
             };
         };
         let check = verify_lico_session(&norm);
-        if let LicoSessionCheck::NotFound(reason) = check {
-            return CommandOutcome::err(
-                "remarks",
-                1,
-                false,
-                format!("Lico session '{norm}' not found: {reason}"),
-            );
+        match &check {
+            LicoSessionCheck::NotFound(reason) => {
+                return CommandOutcome::err(
+                    "remarks",
+                    1,
+                    false,
+                    format!("Lico session '{norm}' not found: {reason}"),
+                );
+            }
+            LicoSessionCheck::Ambiguous { count, ids } => {
+                let id_list = ids.join(", ");
+                return CommandOutcome::err(
+                    "remarks",
+                    1,
+                    false,
+                    format!("Multiple Lico sessions named '{norm}' ({count}: {id_list}); use full session ID"),
+                );
+            }
+            LicoSessionCheck::Found { .. } | LicoSessionCheck::Unverified(_) => {}
         }
         return match set_remarks_lico_session(root, Some(&norm)) {
             Ok(saved) => match check {
-                LicoSessionCheck::Found => CommandOutcome::ok(
-                    "remarks",
-                    false,
-                    json!({ "status": "ok", "lico_session": saved, "verification": "found" }),
-                    format!(
-                        "remarks: lico_session set to {}",
-                        saved.as_deref().unwrap_or("<none>")
-                    ),
-                ),
+                LicoSessionCheck::Found { session_id, state } => {
+                    let human = if LicoSessionCheck::is_disconnected_state(state.as_deref()) {
+                        format!(
+                            "remarks: lico_session set to {} (state: {})",
+                            saved.as_deref().unwrap_or("<none>"),
+                            state.as_deref().unwrap_or("disconnected")
+                        )
+                    } else {
+                        format!(
+                            "remarks: lico_session set to {}",
+                            saved.as_deref().unwrap_or("<none>")
+                        )
+                    };
+                    CommandOutcome::ok(
+                        "remarks",
+                        false,
+                        json!({
+                            "status": "ok",
+                            "lico_session": saved,
+                            "session_id": session_id,
+                            "session_state": state,
+                            "verification": "found",
+                        }),
+                        human,
+                    )
+                }
                 LicoSessionCheck::Unverified(reason) => CommandOutcome::ok(
                     "remarks",
                     false,
@@ -210,7 +239,7 @@ pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> 
                         saved.as_deref().unwrap_or("<none>")
                     ),
                 ),
-                LicoSessionCheck::NotFound(_) => unreachable!(),
+                LicoSessionCheck::NotFound(_) | LicoSessionCheck::Ambiguous { .. } => unreachable!(),
             },
             Err(e) => CommandOutcome::err("remarks", 1, false, e),
         };

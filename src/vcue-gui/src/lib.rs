@@ -9,6 +9,7 @@ mod async_media_ops;
 mod bg_poll;
 pub mod bg_worker;
 mod disk_watch;
+mod lico_verify_worker;
 pub mod paint;
 mod paint_blocking;
 mod paint_blocking_center;

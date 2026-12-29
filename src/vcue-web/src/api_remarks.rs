@@ -220,15 +220,28 @@ fn handle_set_lico_session(
     };
 
     let check = verify_lico_session(&session);
-    if let LicoSessionCheck::NotFound(reason) = check {
-        return HttpResponse::bad_request(format!("Lico session '{session}' not found: {reason}"));
+    match &check {
+        LicoSessionCheck::NotFound(reason) => {
+            return HttpResponse::bad_request(format!(
+                "Lico session '{session}' not found: {reason}"
+            ));
+        }
+        LicoSessionCheck::Ambiguous { count, ids } => {
+            let id_list = ids.join(", ");
+            return HttpResponse::bad_request(format!(
+                "Multiple Lico sessions named '{session}' ({count}: {id_list}); use full session ID"
+            ));
+        }
+        LicoSessionCheck::Found { .. } | LicoSessionCheck::Unverified(_) => {}
     }
 
     match set_remarks_lico_session(&ws, Some(&session)) {
         Ok(saved) => match check {
-            LicoSessionCheck::Found => HttpResponse::ok_json(&json!({
+            LicoSessionCheck::Found { session_id, state } => HttpResponse::ok_json(&json!({
                 "ok": true,
                 "lico_session": saved,
+                "session_id": session_id,
+                "session_state": state,
                 "verification": "found",
             })),
             LicoSessionCheck::Unverified(reason) => HttpResponse::ok_json(&json!({
@@ -237,7 +250,7 @@ fn handle_set_lico_session(
                 "verification": "unverified",
                 "verification_reason": reason,
             })),
-            LicoSessionCheck::NotFound(_) => unreachable!(),
+            LicoSessionCheck::NotFound(_) | LicoSessionCheck::Ambiguous { .. } => unreachable!(),
         },
         Err(e) => HttpResponse::bad_request(e),
     }
