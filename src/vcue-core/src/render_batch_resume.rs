@@ -107,17 +107,30 @@ pub(crate) struct OutputClaimGuard {
 }
 
 impl OutputClaimGuard {
+    fn claim_lock_path(workspace_dir: &Path, out_norm: &Path) -> PathBuf {
+        let digest = sha256_bytes(out_norm.to_string_lossy().as_bytes());
+        workspace_dir
+            .join("work")
+            .join("render_batch_claims")
+            .join(format!("{}.lock", &digest[..16]))
+    }
+
+    /// Returns `true` if another process currently holds the per-output claim lock for `out_norm`.
+    pub(crate) fn is_claimed_by_other(workspace_dir: &Path, out_norm: &Path) -> bool {
+        let lock_path = Self::claim_lock_path(workspace_dir, out_norm);
+        if !lock_path.exists() {
+            return false;
+        }
+        matches!(GpuMachineLock::try_acquire_path(&lock_path), Err(JobError::Task(_)))
+    }
+
     pub(crate) fn try_claim(
         workspace_dir: &Path,
         out_rel: &str,
         machine: &str,
     ) -> Result<Option<Self>, String> {
         let out_norm = normalize_lexical_path(&resolve_workspace_path(workspace_dir, out_rel));
-        let digest = sha256_bytes(out_norm.to_string_lossy().as_bytes());
-        let lock_path = workspace_dir
-            .join("work")
-            .join("render_batch_claims")
-            .join(format!("{}.lock", &digest[..16]));
+        let lock_path = Self::claim_lock_path(workspace_dir, &out_norm);
         match GpuMachineLock::try_acquire_path(&lock_path) {
             Ok(lock) => {
                 let meta = json!({

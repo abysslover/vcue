@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use vcue_job::crypto::canonical_json;
 use vcue_job::{
-    build_film_graph, build_still_image_graph, is_valid_h3_frame_count,
+    build_film_graph, build_still_image_graph, canonical_gpu_machine_name, is_valid_h3_frame_count,
     resolve_live_gpu_endpoint_for_node, validate_compiled_comfy_graph,
     validate_no_forbidden_episode, validate_no_reserved_gpu, validate_payload_no_forbidden_episode,
     ExpectedMediaKind, FilmGraphSpec, LiveComfyAdapter, LiveGpuTimeouts, RenderBatchJob,
@@ -69,6 +69,14 @@ pub(crate) fn validate_per_job_gpu_gates(
     workspace_dir: &Path,
     cfg: &RenderBatchQueueConfig,
 ) -> Result<String, String> {
+    let m_canon = canonical_gpu_machine_name(&cfg.machine_name);
+    let n_canon = canonical_gpu_machine_name(&cfg.target_node_id);
+    if m_canon != n_canon {
+        return Err(format!(
+            "render-batch-queue refused: machine '{}' (lock '{}') does not match target node '{}' (lock '{}')",
+            cfg.machine_name, m_canon, cfg.target_node_id, n_canon
+        ));
+    }
     let catalog = load_or_default_catalog(workspace_dir)?;
     if !catalog.allow_live_gpu {
         return Err(

@@ -99,7 +99,7 @@ pub fn canonical_gpu_machine_name(node_or_machine: &str) -> String {
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
-                c
+                c.to_ascii_lowercase()
             } else {
                 '_'
             }

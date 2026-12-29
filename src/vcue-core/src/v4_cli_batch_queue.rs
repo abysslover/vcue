@@ -287,7 +287,7 @@ pub(crate) fn cmd_render_batch_queue(
             let m_canon = canonical_gpu_machine_name(machine);
             if node_explicit {
                 let n_canon = canonical_gpu_machine_name(&cfg.target_node_id);
-                if (m_canon == "local") != (n_canon == "local") {
+                if m_canon != n_canon {
                     return CommandOutcome::err(
                         "render-batch-queue",
                         2,
@@ -298,8 +298,12 @@ pub(crate) fn cmd_render_batch_queue(
                         ),
                     );
                 }
-            } else if m_canon == "local" {
-                cfg.target_node_id = "local_a6000".to_string();
+            } else {
+                cfg.target_node_id = if m_canon == "local" {
+                    "local_a6000".to_string()
+                } else {
+                    m_canon.clone()
+                };
             }
             cfg.machine_name = m_canon;
         }
@@ -367,9 +371,33 @@ pub(crate) fn cmd_render_batch_queue(
     }
 
     if run_both {
+        let primary_canon = canonical_gpu_machine_name(&cfg.target_node_id);
+        if primary_canon == "local" {
+            return CommandOutcome::err(
+                "render-batch-queue",
+                2,
+                opts.dry_run,
+                format!(
+                    "conflicting flags: --machine both requires a non-local primary --node (got '{}')",
+                    cfg.target_node_id
+                ),
+            );
+        }
+        let local_node = local_node_arg.unwrap_or_else(|| "local_a6000".to_string());
+        if canonical_gpu_machine_name(&local_node) != "local" {
+            return CommandOutcome::err(
+                "render-batch-queue",
+                2,
+                opts.dry_run,
+                format!(
+                    "conflicting flags: --machine both requires a local --local-node ('local' or 'local_a6000', got '{local_node}')"
+                ),
+            );
+        }
+        cfg.machine_name = primary_canon;
         let mut local_cfg = cfg.clone();
         local_cfg.machine_name = "local".to_string();
-        local_cfg.target_node_id = local_node_arg.unwrap_or_else(|| "local_a6000".to_string());
+        local_cfg.target_node_id = local_node;
         local_cfg.target_gpu_index = 0;
         local_cfg.target_endpoint.clear();
         local_cfg.approved_endpoint.clear();
@@ -385,6 +413,17 @@ pub(crate) fn cmd_render_batch_queue(
                 Ok(r) => r,
                 Err(e) => return CommandOutcome::err("render-batch-queue", 1, true, e),
             };
+            if gpu1_rep.endpoint.trim_end_matches('/') == local_rep.endpoint.trim_end_matches('/') {
+                return CommandOutcome::err(
+                    "render-batch-queue",
+                    2,
+                    true,
+                    format!(
+                        "conflicting endpoints: --machine both resolved both machines to '{}'",
+                        gpu1_rep.endpoint
+                    ),
+                );
+            }
             let human = format!(
                 "render-batch-queue (dry-run both): gpu1={} local={} total={} to_run={} portions={}",
                 gpu1_rep.endpoint,

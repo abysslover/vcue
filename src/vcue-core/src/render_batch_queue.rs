@@ -236,7 +236,7 @@ pub fn run_render_batch_queue(
 ) -> Result<BatchQueueRunReport, String> {
     let max_batch_jobs = validate_policy_batch_limit(jobs.len())?;
     let initial_endpoint = validate_per_job_gpu_gates(workspace_dir, cfg)?;
-    let ckpt_path = active_checkpoint_path(workspace_dir, &cfg.machine_name);
+    let ckpt_path = active_checkpoint_path(workspace_dir, &cfg.target_node_id);
 
     let mut resumed = 0usize;
     let mut completed = 0usize;
@@ -246,7 +246,7 @@ pub fn run_render_batch_queue(
     let mut stopped_on_consecutive_errors = false;
     let mut consecutive_errors = 0u32;
     let mut portions_executed = 0usize;
-    let mut resumed_out_norm: Option<PathBuf> = None;
+    let mut resumed_outs: BTreeSet<PathBuf> = BTreeSet::new();
 
     {
         let _gpu_lock = acquire_batch_lock(cfg)?;
@@ -260,7 +260,7 @@ pub fn run_render_batch_queue(
         )? {
             resumed += 1;
             completed += 1;
-            resumed_out_norm = Some(normalize_lexical_path(&resolve_workspace_path(
+            resumed_outs.insert(normalize_lexical_path(&resolve_workspace_path(
                 workspace_dir,
                 &resumed_out,
             )));
@@ -268,15 +268,16 @@ pub fn run_render_batch_queue(
     }
 
     let mut pending = Vec::new();
-    let other_active = scan_other_machine_active_outputs(workspace_dir, &[&cfg.machine_name]);
+    let other_active = scan_other_machine_active_outputs(workspace_dir, &[&cfg.target_node_id]);
+    let mut externally_pending_outs: BTreeSet<PathBuf> = other_active.keys().cloned().collect();
     for job in jobs {
         let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
-        if resumed_out_norm.as_ref() == Some(&out_abs) {
+        if resumed_outs.contains(&out_abs) {
             continue;
         }
         if out_abs.is_file() {
             skipped_existing += 1;
-        } else if other_active.contains_key(&out_abs) {
+        } else if externally_pending_outs.contains(&out_abs) {
             remaining.push(job.out.clone());
         } else {
             pending.push(job.clone());
@@ -299,6 +300,25 @@ pub fn run_render_batch_queue(
         }
 
         let _gpu_lock = acquire_batch_lock(cfg)?;
+        // R34 P1: always re-check active checkpoint after acquiring the machine lock.
+        if ckpt_path.is_file() {
+            let ep_now = validate_per_job_gpu_gates(workspace_dir, cfg)?;
+            if let Some(resumed_out) = try_resume_active_checkpoint(
+                workspace_dir,
+                jobs,
+                cfg,
+                &ep_now,
+                &ckpt_path,
+                &cancel,
+            )? {
+                resumed += 1;
+                completed += 1;
+                resumed_outs.insert(normalize_lexical_path(&resolve_workspace_path(
+                    workspace_dir,
+                    &resumed_out,
+                )));
+            }
+        }
         portions_executed += 1;
 
         let mut q: VecDeque<(RenderBatchJob, u32)> =
@@ -314,21 +334,40 @@ pub fn run_render_batch_queue(
                 break;
             }
             let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
+            if resumed_outs.contains(&out_abs) {
+                consecutive_deferrals = 0;
+                continue;
+            }
             if out_abs.is_file() {
                 skipped_existing += 1;
                 consecutive_deferrals = 0;
                 continue;
             }
 
-            if scan_other_machine_active_outputs(workspace_dir, &[&cfg.machine_name])
-                .contains_key(&out_abs)
-            {
+            let other_active_now =
+                scan_other_machine_active_outputs(workspace_dir, &[&cfg.target_node_id]);
+            if other_active_now.contains_key(&out_abs) {
+                externally_pending_outs.insert(out_abs);
                 remaining.push(job.out);
                 consecutive_deferrals = 0;
                 continue;
             }
 
-            let dep_failed = job_input_paths(workspace_dir, &job)
+            let inputs = job_input_paths(workspace_dir, &job);
+            let dep_external = inputs.iter().any(|p| {
+                !p.is_file()
+                    && (externally_pending_outs.contains(p)
+                        || other_active_now.contains_key(p)
+                        || OutputClaimGuard::is_claimed_by_other(workspace_dir, p))
+            });
+            if dep_external {
+                externally_pending_outs.insert(out_abs);
+                remaining.push(job.out);
+                consecutive_deferrals = 0;
+                continue;
+            }
+
+            let dep_failed = inputs
                 .into_iter()
                 .find_map(|p| {
                     (!p.is_file())
@@ -377,10 +416,11 @@ pub fn run_render_batch_queue(
             }
             consecutive_deferrals = 0;
 
-            let claim = match OutputClaimGuard::try_claim(workspace_dir, &job.out, &cfg.machine_name)
+            let claim = match OutputClaimGuard::try_claim(workspace_dir, &job.out, &cfg.target_node_id)
             {
                 Ok(Some(c)) => c,
                 Ok(None) => {
+                    externally_pending_outs.insert(out_abs);
                     claimed_by_other.push(job.out);
                     continue;
                 }
@@ -391,10 +431,11 @@ pub fn run_render_batch_queue(
                 skipped_existing += 1;
                 continue;
             }
-            if scan_other_machine_active_outputs(workspace_dir, &[&cfg.machine_name])
+            if scan_other_machine_active_outputs(workspace_dir, &[&cfg.target_node_id])
                 .contains_key(&out_abs)
             {
                 drop(claim);
+                externally_pending_outs.insert(out_abs);
                 remaining.push(job.out);
                 continue;
             }
@@ -560,18 +601,20 @@ pub fn run_render_batch_queue(
 }
 
 pub(crate) fn acquire_batch_lock(cfg: &RenderBatchQueueConfig) -> Result<GpuMachineLock, String> {
+    let lock_machine = canonical_gpu_machine_name(&cfg.target_node_id);
     match &cfg.lock_path_override {
         Some(p) => GpuMachineLock::acquire_path(p).map_err(|e| e.to_string()),
-        None => GpuMachineLock::acquire_for_machine(&cfg.machine_name).map_err(|e| e.to_string()),
+        None => GpuMachineLock::acquire_for_machine(&lock_machine).map_err(|e| e.to_string()),
     }
 }
 
 pub(crate) fn try_acquire_batch_lock(
     cfg: &RenderBatchQueueConfig,
 ) -> Result<Option<GpuMachineLock>, String> {
+    let lock_machine = canonical_gpu_machine_name(&cfg.target_node_id);
     let res = match &cfg.lock_path_override {
         Some(p) => GpuMachineLock::try_acquire_path(p),
-        None => GpuMachineLock::try_acquire_for_machine(&cfg.machine_name),
+        None => GpuMachineLock::try_acquire_for_machine(&lock_machine),
     };
     match res {
         Ok(lock) => Ok(Some(lock)),
@@ -587,6 +630,12 @@ pub(crate) fn run_one_batch_job(
     ckpt_path: &Path,
     cancel: &AtomicBool,
 ) -> Result<Option<f64>, BatchJobError> {
+    if ckpt_path.is_file() {
+        return Err(BatchJobError::Uncertain(format!(
+            "refusing to overwrite existing active batch checkpoint {} ({BATCH_DISCARD_HINT})",
+            ckpt_path.display()
+        )));
+    }
     let endpoint = validate_per_job_gpu_gates(workspace_dir, cfg).map_err(BatchJobError::Permanent)?;
     // Validate job locally BEFORE any upload so bad shot_id/args/out fail permanently with 0 HTTP calls
     validate_and_prepare_job(workspace_dir, job, None, None, false)
