@@ -358,10 +358,9 @@ impl WorkbenchState {
         };
         let d_s = dirs.len().to_string();
         let f_s = entries.len().to_string();
+        self.async_ui.startup_workers.ext_picker.cancel();
         self.file_picker = Some(FilePickerState { kind, current_dir, dirs, entries, scroll: 0 });
-        self.status_line = self
-            .i18n
-            .tf("status.picker_opened", &[("dirs", &d_s), ("files", &f_s)]);
+        self.status_line = self.i18n.tf("status.picker_opened", &[("dirs", &d_s), ("files", &f_s)]);
     }
 
     fn navigate_picker_to(&mut self, target_dir: PathBuf, workspace_mode: bool) {
@@ -424,6 +423,7 @@ impl WorkbenchState {
         let Some((kind, dir)) = self.file_picker.take().map(|fp| (fp.kind, fp.current_dir)) else {
             return;
         };
+        self.async_ui.startup_workers.ext_picker.cancel();
         match kind {
             FilePickerKind::ProjectFolder => self.reload_workspace_dir(&dir),
             FilePickerKind::EpisodeFolder => self.import_episode_folder(&dir),
@@ -432,15 +432,14 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_pick_browser_file(&mut self, idx: usize) {
-        let Some((kind, path)) = self
-            .file_picker
-            .as_ref()
-            .and_then(|fp| fp.entries.get(idx).map(|p| (fp.kind, p.clone())))
-        else {
+        let Some((kind, path)) = self.file_picker.as_ref().and_then(|fp| {
+            fp.entries.get(idx).map(|p| (fp.kind, p.clone()))
+        }) else {
             self.status_line = "Selected file not found".to_string();
             return;
         };
         self.file_picker = None;
+        self.async_ui.startup_workers.ext_picker.cancel();
         self.import_selected_path(kind, &path);
     }
 

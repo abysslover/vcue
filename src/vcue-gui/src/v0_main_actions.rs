@@ -685,6 +685,7 @@ impl WorkbenchState {
             }
         } else if self.file_picker.is_some() {
             self.file_picker = None;
+            self.async_ui.startup_workers.ext_picker.cancel();
             if !self.should_preserve_status_line() {
                 self.status_line = self.i18n.t("status.picker_closed").to_string();
             }

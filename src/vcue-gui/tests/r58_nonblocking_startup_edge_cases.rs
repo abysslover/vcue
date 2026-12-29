@@ -646,3 +646,110 @@ fn r58_p3_1_open_folder_returns_to_main_tab_and_cleared_audio_cache_shows_pendin
     let _ = fs::remove_dir_all(&ws1);
     let _ = fs::remove_dir_all(&ws2);
 }
+
+#[test]
+fn r58_p2_keyframe_png_binds_shot_in_zero_sheet_ws_and_cancels_on_switch() {
+    let _guard = path_env_lock();
+    let ws = temp_dir("p2_keyframe_png");
+    write_two_shot_project(&ws, "Zero Sheet Workspace");
+    let kf_png = ws.join("ext_repair_kf.png");
+    fs::write(&kf_png, b"\x89PNG\r\n\x1a\nfake_keyframe_png_payload").expect("write kf png");
+
+    let fake_bin_dir = temp_dir("fake_zenity_kf");
+    let pid_file = fake_bin_dir.join("zenity.pid");
+    let trigger_file = fake_bin_dir.join("release.flag");
+    let fake_zenity = fake_bin_dir.join("zenity");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\necho '{}'\n",
+        pid_file.display(),
+        trigger_file.display(),
+        kf_png.display(),
+    );
+    fs::write(&fake_zenity, script).expect("write fake zenity");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_zenity, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let orig_path = env::var_os("PATH").unwrap_or_default();
+    env::set_var("PATH", format!("{}:{}", fake_bin_dir.display(), orig_path.to_string_lossy()));
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    state.set_async_io_enabled(true);
+    assert!(state.project.sheets.is_empty(), "workspace must have 0 character sheets");
+
+    // Case 1: Unchanged shot in 0-sheet workspace -> KeyframePng succeeds and sets selected_keyframe_path.
+    state.apply_action(Action::SelectShot(0));
+    state.apply_action(Action::OpenFilePicker(FilePickerKind::KeyframePng));
+    state.apply_action(Action::LaunchExternalFilePicker);
+    let dl1 = Instant::now() + Duration::from_secs(3);
+    while !pid_file.exists() && Instant::now() < dl1 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(pid_file.exists(), "fake zenity must spawn for Case 1");
+    fs::write(&trigger_file, b"go").expect("release zenity 1");
+    assert!(wait_until(
+        &mut state,
+        Duration::from_secs(5),
+        |s| !s.is_ext_picker_busy() && s.file_picker.is_none()
+    ));
+    assert!(
+        state.selected_keyframe_path.is_some(),
+        "KeyframePng must work in a 0-sheet workspace when shot is unchanged (status: {})",
+        state.status_line
+    );
+
+    // Case 2: User switches from Shot 0 to Shot 1 before zenity returns -> cancels cleanly, never attaches to Shot 1.
+    state.selected_keyframe_path = None;
+    let _ = fs::remove_file(&pid_file);
+    let _ = fs::remove_file(&trigger_file);
+    state.apply_action(Action::SelectShot(0));
+    state.apply_action(Action::OpenFilePicker(FilePickerKind::KeyframePng));
+    state.apply_action(Action::LaunchExternalFilePicker);
+    let dl2 = Instant::now() + Duration::from_secs(3);
+    while !pid_file.exists() && Instant::now() < dl2 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(pid_file.exists(), "fake zenity must spawn for Case 2");
+    state.apply_action(Action::SelectShot(1));
+    fs::write(&trigger_file, b"go").expect("release zenity 2");
+    assert!(wait_until(
+        &mut state,
+        Duration::from_secs(5),
+        |s| !s.is_ext_picker_busy() && s.file_picker.is_none()
+    ));
+    assert_eq!(
+        state.selected_keyframe_path, None,
+        "KeyframePng must NOT attach to newly selected shot after switching shots"
+    );
+    assert_eq!(state.status_line, "External file selection cancelled");
+
+    // Case 3: Replacing picker via OpenFilePicker cancels/kills any running zenity child.
+    let _ = fs::remove_file(&pid_file);
+    let _ = fs::remove_file(&trigger_file);
+    state.apply_action(Action::OpenFilePicker(FilePickerKind::KeyframePng));
+    state.apply_action(Action::LaunchExternalFilePicker);
+    let dl3 = Instant::now() + Duration::from_secs(3);
+    while !pid_file.exists() && Instant::now() < dl3 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let child_pid: u32 = fs::read_to_string(&pid_file)
+        .expect("read pid")
+        .trim()
+        .parse()
+        .expect("parse pid");
+    state.apply_action(Action::OpenFilePicker(FilePickerKind::VideoMp4));
+    let kill_dl = Instant::now() + Duration::from_secs(2);
+    while Path::new(&format!("/proc/{child_pid}")).exists() && Instant::now() < kill_dl {
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        !Path::new(&format!("/proc/{child_pid}")).exists(),
+        "replacing file_picker via OpenFilePicker must kill spawned zenity (pid {child_pid})"
+    );
+
+    env::set_var("PATH", orig_path);
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&fake_bin_dir);
+}

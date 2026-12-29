@@ -344,6 +344,7 @@ impl WorkbenchState {
             .is_some_and(|fp| fp.kind == FilePickerKind::ProjectFolder)
         {
             self.file_picker = None;
+            self.async_ui.startup_workers.ext_picker.cancel();
         }
         self.focused_text_input = None;
         self.ime_preedit = None;

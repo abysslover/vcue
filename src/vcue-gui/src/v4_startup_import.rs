@@ -51,7 +51,7 @@ impl WorkbenchState {
     }
 
     /// Launch `zenity`/`kdialog` on a background thread so the VCUE window stays responsive,
-    /// capturing the exact target workspace/shot/line/sheet ID at launch time.
+    /// capturing the exact target workspace/shot/line ID at launch time.
     pub(crate) fn start_async_external_picker(
         &mut self,
         kind: FilePickerKind,
@@ -67,7 +67,6 @@ impl WorkbenchState {
             workspace_dir: self.workspace_dir.clone(),
             shot_id: self.current_shot().map(|s| s.id.clone()),
             line_id: self.project.lines.get(self.selected_line).map(|l| l.id.clone()),
-            sheet_id: self.current_sheet().map(|s| s.id.clone()),
         };
         self.async_ui.startup_workers.ext_picker.launch(
             kind,
@@ -171,29 +170,15 @@ impl WorkbenchState {
                 }
             }
             FilePickerKind::KeyframePng => {
-                let Some(ref target_shid) = target.sheet_id else {
-                    return;
-                };
-                let Some(target_idx) = self
-                    .project
-                    .sheets
-                    .iter()
-                    .position(|s| &s.id == target_shid)
-                else {
+                let Some(ref target_sid) = target.shot_id else {
                     self.status_line = "External file selection cancelled".to_string();
                     return;
                 };
-                let cur_shid = self.current_sheet().map(|s| s.id.clone());
-                self.selected_sheet = target_idx;
-                self.import_selected_path(kind, &path);
-                if cur_shid.as_deref() != Some(target_shid.as_str()) {
-                    if let Some(prev_idx) = cur_shid
-                        .as_deref()
-                        .and_then(|sid| self.project.sheets.iter().position(|s| s.id == sid))
-                    {
-                        self.selected_sheet = prev_idx;
-                    }
+                if self.current_shot().map(|s| s.id.as_str()) != Some(target_sid.as_str()) {
+                    self.status_line = "External file selection cancelled".to_string();
+                    return;
                 }
+                self.import_selected_path(kind, &path);
             }
             _ => self.import_selected_path(kind, &path),
         }

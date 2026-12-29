@@ -161,6 +161,7 @@ impl WorkbenchState {
         self.proxy_take_id = None;
         self.take_hash_cache.clear();
         self.file_picker = None;
+        self.async_ui.startup_workers.ext_picker.cancel();
         self.focused_text_input = None;
         self.ime_preedit = None;
         self.text_cursor.reset_active();
@@ -312,6 +313,7 @@ impl WorkbenchState {
         self.proxy_window = None;
         self.proxy_take_id = None;
         self.file_picker = None;
+        self.async_ui.startup_workers.ext_picker.cancel();
         self.focused_text_input = None;
         self.ime_preedit = None;
         self.text_cursor.reset_active();

@@ -6,6 +6,7 @@
 use crate::i18n::{push_json_string, JsonCursor, DEFAULT_LANG};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_RECENT_PROJECTS: usize = 8;
 pub const MAX_RECENT_PLANS: usize = 8;
@@ -185,12 +186,15 @@ impl UserPrefs {
             }
         }
         let payload = self.to_json();
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(
-            ".{}.tmp.{}",
+            ".{}.tmp.{}.{}",
             path.file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("prefs.json"),
-            std::process::id()
+            std::process::id(),
+            seq,
         );
         let tmp_path = path.with_file_name(tmp_name);
         fs::write(&tmp_path, payload.as_bytes()).map_err(|e| e.to_string())?;

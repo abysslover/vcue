@@ -274,7 +274,6 @@ pub(crate) struct ExternalPickerTarget {
     pub workspace_dir: PathBuf,
     pub shot_id: Option<String>,
     pub line_id: Option<String>,
-    pub sheet_id: Option<String>,
 }
 
 pub(crate) enum ExternalPickerOutcome {
