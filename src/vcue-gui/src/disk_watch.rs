@@ -673,6 +673,7 @@ impl WorkbenchState {
         };
 
         let saved_shot_id = self.current_shot().map(|s| s.id.clone());
+        let saved_compare_take_id = self.compare_take_id.clone();
         let saved_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
         let saved_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
         let saved_playhead = self.playhead_frame;
@@ -734,6 +735,15 @@ impl WorkbenchState {
         // Never run full-workspace SHA-256 on the UI thread during hot-reload: fast impact now + async worker.
         self.refresh_change_impact_async();
         self.sync_shot_context_inner(Some(preserved_frame), false);
+        // P2-3: preserve the take the user was actively previewing across external disk saves.
+        if let (Some(prev_cid), Some(cur_shot)) = (saved_compare_take_id, self.current_shot()) {
+            if self.project.take(&prev_cid).is_some_and(|t| t.shot_id == cur_shot.id)
+                && self.compare_take_id.as_deref() != Some(prev_cid.as_str())
+            {
+                self.compare_take_id = Some(prev_cid);
+                self.request_proxy_frame_async(self.playhead_frame);
+            }
+        }
 
         let tl = self.chapter_timeline();
         let clamp_opt = |opt: Option<u32>| opt.map(|g| tl.clamp_global(g));

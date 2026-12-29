@@ -10,6 +10,7 @@ use crate::ModelError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Dynamically computed freshness status of a take against current line audio and sheet views.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +591,25 @@ impl ProjectV4 {
         self.compute_change_impact_inner(Some(&mut disk))
     }
 
+    /// Cancellable variant of [`Self::compute_change_impact_on_disk`]: aborts mid-hash and
+    /// returns `None` as soon as `cancel` becomes `true` so UI shutdown never stalls.
+    pub fn compute_change_impact_on_disk_cancellable(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+    ) -> Option<ChangeImpactReport> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut disk = DiskVerifyContext::with_cancel(root, cancel);
+        let report = self.compute_change_impact_inner(Some(&mut disk));
+        if cancel.load(Ordering::Relaxed) {
+            None
+        } else {
+            Some(report)
+        }
+    }
+
     fn compute_change_impact_inner(
         &self,
         mut disk: Option<&mut DiskVerifyContext<'_>>,
@@ -615,6 +635,9 @@ impl ProjectV4 {
         }
 
         for shot in ordered_shots {
+            if disk.as_deref().is_some_and(DiskVerifyContext::is_cancelled) {
+                break;
+            }
             if !shot.is_selected_approved() {
                 unapproved_shot_ids.push(shot.id.clone());
             }

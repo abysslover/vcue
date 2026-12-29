@@ -35,7 +35,11 @@ pub(crate) fn paint_video_tab(
 ) {
     let gap = 12.0;
     let total_w = bounds[2] - bounds[0];
-    let right_w = (total_w * 0.34).clamp(380.0, 460.0);
+    let right_w = if total_w < 1120.0 {
+        (total_w * 0.31).clamp(296.0, 350.0)
+    } else {
+        (total_w * 0.34).clamp(370.0, 450.0)
+    };
     let left: Rect = [bounds[0], bounds[1], bounds[2] - right_w - gap, bounds[3]];
     let right: Rect = [left[2] + gap, bounds[1], bounds[2], bounds[3]];
 
@@ -90,17 +94,17 @@ fn paint_preview_and_timeline(
 
     // 5. Continuous Review Viewport + Always-Visible Per-Shot Version List (outside Repair drawer)
     let bottom_controls_h = 198.0;
-    let preview_bottom = (bounds[3] - bottom_controls_h).max(y + 130.0);
-    if lw >= 600.0 {
+    let preview_bottom = (bounds[3] - bottom_controls_h).max(y + 96.0);
+    if lw >= 540.0 {
         let ver_gap = 8.0;
-        let ver_w = (lw * 0.37).clamp(285.0, 390.0);
-        let vp_right = (lx + lw - ver_w - ver_gap).max(lx + 260.0);
+        let ver_w = (lw * 0.41).clamp(264.0, 400.0);
+        let vp_right = (lx + lw - ver_w - ver_gap).max(lx + 220.0);
         let preview_rect: Rect = [lx, y, vp_right, preview_bottom];
         let versions_rect: Rect = [vp_right + ver_gap, y, lx + lw, preview_bottom];
         paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
         paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
     } else {
-        let split_h = ((preview_bottom - y) * 0.54).max(96.0);
+        let split_h = ((preview_bottom - y) * 0.48).max(72.0);
         let preview_rect: Rect = [lx, y, lx + lw, y + split_h];
         let versions_rect: Rect = [lx, y + split_h + 6.0, lx + lw, preview_bottom];
         paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);

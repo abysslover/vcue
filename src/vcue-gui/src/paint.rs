@@ -257,18 +257,35 @@ fn paint_header(
     rect(buf, width, height, 0, 0, width as i32, header_h as i32, SURFACE);
     hline(buf, width, height, 0, header_h as i32 - 1, width as i32, BORDER);
 
+    let compact = width < 1340;
     let demo_tag = if i18n.t("app.title_demo").contains("데모") {
         "[데모]"
     } else {
         "[Demo]"
     };
-    let title_owned = vcue_core::build_ident::top_bar_badge(state.is_demo, demo_tag);
+    let full_badge = vcue_core::build_ident::top_bar_badge(state.is_demo, demo_tag);
+    let title_owned = if width < 1160 {
+        full_badge.replace(" final)", ")")
+    } else {
+        full_badge
+    };
     let title = title_owned.as_str();
     let title_color = if state.is_demo || vcue_core::build_ident::is_dirty() {
         ACCENT_AMBER
     } else {
         TEXT_PRIMARY
     };
+    let badge_scale: u16 = if width < 1160 {
+        118
+    } else if state.is_demo {
+        142
+    } else {
+        136
+    };
+    let title_w = (controls.width(fs, title) * (badge_scale as f32 / 100.0))
+        .ceil()
+        .max(120.0);
+    let title_clip = (14.0 + title_w + 8.0).min(width as f32 * 0.34) as i32;
     controls.text_styled(
         fs,
         swash,
@@ -276,21 +293,20 @@ fn paint_header(
         width,
         height,
         14.0,
-        14.0,
-        175,
+        15.0,
+        title_clip,
         title,
         true,
-        if state.is_demo { 190 } else { 176 },
+        badge_scale,
         color_from_argb(title_color),
     );
 
-    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme (fits cleanly at 1280px+)
-    let compact = width < 1340;
-    let theme_w = if compact { 56.0 } else { 60.0 };
-    let diag_w = if compact { 72.0 } else { 78.0 };
-    let lang_w = if compact { 48.0 } else { 58.0 };
-    let open_w = if compact { 52.0 } else { 58.0 };
-    let imp_w = 86.0;
+    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme
+    let theme_w = if compact { 52.0 } else { 60.0 };
+    let diag_w = if compact { 66.0 } else { 78.0 };
+    let lang_w = if compact { 46.0 } else { 58.0 };
+    let open_w = if compact { 48.0 } else { 58.0 };
+    let imp_w = if width < 1160 { 72.0 } else { 86.0 };
 
     let theme_x = width as f32 - theme_w - 10.0;
     let diag_x = theme_x - diag_w - 5.0;
@@ -298,10 +314,10 @@ fn paint_header(
     let open_x = lang_x - open_w - 5.0;
     let imp_x = open_x - imp_w - 5.0;
 
-    let mut tx = if state.is_demo { 206.0 } else { 192.0 };
+    let mut tx = (title_clip as f32 + 6.0).max(if state.is_demo { 206.0 } else { 180.0 });
     let tab_gap = 3.0;
-    let max_tabs_right = (imp_x - 8.0).max(tx + 360.0);
-    let avail_tabs_w = (max_tabs_right - tx - tab_gap * ((WorkbenchTab::ALL.len() - 1) as f32)).max(280.0);
+    let max_tabs_right = (imp_x - 8.0).max(tx + 280.0);
+    let avail_tabs_w = (max_tabs_right - tx - tab_gap * ((WorkbenchTab::ALL.len() - 1) as f32)).max(240.0);
     let mut raw_widths: Vec<f32> = WorkbenchTab::ALL
         .iter()
         .map(|tab| {

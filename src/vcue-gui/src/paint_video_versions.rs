@@ -16,6 +16,34 @@ use vcue_gui_primitives::{
     TEXT_PRIMARY,
 };
 
+/// Shorten a long take ID in the middle while strictly preserving its distinguishing trailing
+/// characters (e.g. `_imp_0268`, `_batch_0003`) whenever it does not fit in `max_px`.
+pub(crate) fn fit_take_id_preserving_tail(
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    take_id: &str,
+    max_px: f32,
+) -> String {
+    if controls.width(fs, take_id) <= max_px {
+        return take_id.to_string();
+    }
+    let chars: Vec<char> = take_id.chars().collect();
+    if chars.len() <= 14 {
+        return take_id.to_string();
+    }
+    let tail_keep = 12.min(chars.len() - 2);
+    let tail: String = chars[chars.len() - tail_keep..].iter().collect();
+    let max_head = chars.len().saturating_sub(tail_keep + 2);
+    for head_len in (2..=max_head).rev() {
+        let head: String = chars[..head_len].iter().collect();
+        let cand = format!("{head}...{tail}");
+        if controls.width(fs, &cand) <= max_px {
+            return cand;
+        }
+    }
+    format!("...{tail}")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_shot_versions_panel(
     state: &WorkbenchState,
@@ -30,8 +58,8 @@ pub(crate) fn paint_shot_versions_panel(
     let i18n = &state.i18n;
     let x0 = bounds[0];
     let y0 = bounds[1];
-    let w = (bounds[2] - bounds[0]).max(180.0);
-    let h = (bounds[3] - bounds[1]).max(120.0);
+    let w = (bounds[2] - bounds[0]).max(160.0);
+    let h = (bounds[3] - bounds[1]).max(48.0);
 
     rect(
         buf,
@@ -65,10 +93,12 @@ pub(crate) fn paint_shot_versions_panel(
     let inner_w = (inner_r - inner_x).max(120.0);
     let mut y = y0 + 6.0;
 
-    // Header row + scroll controls
-    let card_h = 68.0;
-    let card_gap = 5.0;
-    let list_top_est = y + 40.0;
+    // Header row + scroll controls (compact when vertical space is tight, e.g. 1024x700)
+    let compact_v = h < 190.0;
+    let show_hint = !compact_v;
+    let card_h = if compact_v { 60.0 } else { 68.0 };
+    let card_gap = if compact_v { 4.0 } else { 5.0 };
+    let list_top_est = y + if show_hint { 39.0 } else { 23.0 };
     let avail_h = (bounds[3] - pad - list_top_est).max(card_h);
     let visible_slots = ((avail_h + card_gap) / (card_h + card_gap))
         .floor()
@@ -125,21 +155,23 @@ pub(crate) fn paint_shot_versions_panel(
     );
     y += 22.0;
 
-    controls.text_styled(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        inner_x,
-        y,
-        inner_r as i32,
-        i18n.t("video.versions.hint"),
-        false,
-        72,
-        color_from_argb(TEXT_MUTED),
-    );
-    y += 17.0;
+    if show_hint {
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            inner_x,
+            y,
+            inner_r as i32,
+            i18n.t("video.versions.hint"),
+            false,
+            72,
+            color_from_argb(TEXT_MUTED),
+        );
+        y += 17.0;
+    }
 
     if entries.is_empty() {
         controls.text_wrapped(
@@ -211,59 +243,48 @@ pub(crate) fn paint_shot_versions_panel(
         // registered afterward takes hit-test precedence on its own rect.
         controls.target(card, Action::PreviewShotTake(entry.take_id.clone()));
 
-        // Row 1: Origin pill + Tier pill + Take ID
-        let r1_y = y + 4.0;
-        let mut rx = inner_x + 6.0;
+        // Row 1 (full width): Take ID preserving distinguishing end number + compact Origin pill
+        let r1_y = y + 3.0;
         let (orig_bg, orig_ink) = match entry.origin {
             ShotVersionOrigin::Imported => (0xFF28_344A, TEXT_PRIMARY),
             ShotVersionOrigin::VcueGenerated => (ACCENT_BLUE, TEXT_PRIMARY),
             ShotVersionOrigin::BatchQueue => (ACCENT_PURPLE, TEXT_PRIMARY),
             ShotVersionOrigin::Repair => (ACCENT_AMBER, 0xFF0A_0D12),
         };
-        rx += controls.pill(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            rx,
-            r1_y,
-            &entry.origin_label,
-            orig_bg,
-            color_from_argb(orig_ink),
-        ) + 4.0;
-
-        rx += controls.pill(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            rx,
-            r1_y,
-            &entry.tier_label,
-            SURFACE_ALT,
-            color_from_argb(TEXT_PRIMARY),
-        ) + 5.0;
-
+        let orig_w = (controls.width(fs, &entry.origin_label) + 12.0).ceil();
+        let orig_x = (inner_r - orig_w - 5.0).max(inner_x + 120.0);
+        let id_max_px = (orig_x - (inner_x + 6.0) - 6.0).max(90.0);
+        let display_id = fit_take_id_preserving_tail(controls, fs, &entry.take_id, id_max_px);
         controls.text_styled(
             fs,
             swash,
             buf,
             width,
             height,
-            rx,
+            inner_x + 6.0,
             r1_y + 1.0,
-            (inner_r - 6.0) as i32,
-            &entry.take_id,
+            (orig_x - 4.0) as i32,
+            &display_id,
             true,
-            74,
+            76,
             color_from_argb(TEXT_PRIMARY),
         );
+        controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            orig_x,
+            r1_y,
+            &entry.origin_label,
+            orig_bg,
+            color_from_argb(orig_ink),
+        );
 
-        // Row 2: File mtime (or Unknown) + Seed
-        let r2_y = y + 25.0;
-        let meta_line = format!("{} | {}", entry.time_label, entry.seed_label);
+        // Row 2: Tier + File mtime (or Unknown) + Seed
+        let r2_y = y + if compact_v { 21.0 } else { 24.0 };
+        let meta_line = format!("{} | {} | {}", entry.tier_label, entry.time_label, entry.seed_label);
         controls.text_styled(
             fs,
             swash,
@@ -280,7 +301,7 @@ pub(crate) fn paint_shot_versions_panel(
         );
 
         // Row 3: Selected / Approved / Viewing badges on left + dedicated "Use This Version" button on right
-        let r3_y = y + 43.0;
+        let r3_y = y + if compact_v { 37.0 } else { 43.0 };
         let choose_lbl = i18n.t("video.versions.choose_btn");
         let chosen_lbl = i18n.t("video.versions.chosen_pill");
         let btn_lbl = if entry.is_selected {

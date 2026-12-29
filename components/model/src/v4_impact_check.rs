@@ -1,12 +1,13 @@
 //! Disk verification context and shot first-frame validation/staleness helpers
 //! used by `v4_impact`.
 
-use crate::io::sha256_file;
+use crate::io::{sha256_file, sha256_file_cancellable};
 use crate::v4::{FileRef, Recipe, Shot, FIRST_FRAME_NONE_SENTINEL};
 use crate::v4_tiers::QualityTier;
 use crate::ModelError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone)]
 enum DiskReadResult {
@@ -25,6 +26,7 @@ pub(crate) enum DiskCheck {
 
 pub(crate) struct DiskVerifyContext<'a> {
     root: &'a Path,
+    cancel: Option<&'a AtomicBool>,
     hash_cache: BTreeMap<String, DiskReadResult>,
     pub(crate) missing_files: BTreeSet<String>,
     pub(crate) disk_changed_files: BTreeSet<String>,
@@ -34,13 +36,32 @@ impl<'a> DiskVerifyContext<'a> {
     pub(crate) fn new(root: &'a Path) -> Self {
         Self {
             root,
+            cancel: None,
             hash_cache: BTreeMap::new(),
             missing_files: BTreeSet::new(),
             disk_changed_files: BTreeSet::new(),
         }
     }
 
+    pub(crate) fn with_cancel(root: &'a Path, cancel: &'a AtomicBool) -> Self {
+        Self {
+            root,
+            cancel: Some(cancel),
+            hash_cache: BTreeMap::new(),
+            missing_files: BTreeSet::new(),
+            disk_changed_files: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn check(&mut self, file: &FileRef) -> DiskCheck {
+        if self.is_cancelled() {
+            return DiskCheck::Ok;
+        }
         let result = if let Some(cached) = self.hash_cache.get(&file.path) {
             cached.clone()
         } else {
@@ -50,6 +71,17 @@ impl<'a> DiskVerifyContext<'a> {
                 let abs = self.root.join(&file.path);
                 if !abs.exists() {
                     DiskReadResult::Missing
+                } else if let Some(cancel) = self.cancel {
+                    match sha256_file_cancellable(&abs, cancel) {
+                        Ok(Some(sha)) => DiskReadResult::Hash(sha),
+                        Ok(None) => return DiskCheck::Ok,
+                        Err(ModelError::Io { source, .. })
+                            if source.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            DiskReadResult::Missing
+                        }
+                        Err(e) => DiskReadResult::IoError(e.to_string()),
+                    }
                 } else {
                     match sha256_file(&abs) {
                         Ok(sha) => DiskReadResult::Hash(sha),

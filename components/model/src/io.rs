@@ -3,7 +3,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -266,6 +266,18 @@ pub fn sha256_bytes(data: &[u8]) -> String {
 
 /// Streams a file from disk and returns its lowercase hex SHA-256 digest (pure Rust, Layer 0).
 pub fn sha256_file(path: &Path) -> Result<String, ModelError> {
+    let dummy = AtomicBool::new(false);
+    Ok(sha256_file_cancellable(path, &dummy)?.unwrap_or_default())
+}
+
+/// Cancellable streaming SHA-256 over 64 KiB chunks; returns `Ok(None)` as soon as `cancel` flips.
+pub fn sha256_file_cancellable(
+    path: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, ModelError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
     let mut file = File::open(path).map_err(|source| ModelError::Io {
         path: path.display().to_string(),
         source,
@@ -273,6 +285,9 @@ pub fn sha256_file(path: &Path) -> Result<String, ModelError> {
     let mut hasher = Sha256::new();
     let mut chunk = [0u8; 64 * 1024];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let n = file.read(&mut chunk).map_err(|source| ModelError::Io {
             path: path.display().to_string(),
             source,
@@ -282,5 +297,5 @@ pub fn sha256_file(path: &Path) -> Result<String, ModelError> {
         }
         hasher.update(&chunk[..n]);
     }
-    Ok(hasher.finalize_hex())
+    Ok(Some(hasher.finalize_hex()))
 }

@@ -116,14 +116,16 @@ impl ChangeImpactWorker {
                     if req.cancel.load(Ordering::SeqCst) {
                         continue;
                     }
-                    let report = req
+                    if let Some(report) = req
                         .project
-                        .compute_change_impact_on_disk(&req.workspace_dir);
-                    if !req.cancel.load(Ordering::SeqCst) {
-                        let _ = tx_done.send(ImpactDone {
-                            req_id: req.req_id,
-                            report,
-                        });
+                        .compute_change_impact_on_disk_cancellable(&req.workspace_dir, &req.cancel)
+                    {
+                        if !req.cancel.load(Ordering::SeqCst) {
+                            let _ = tx_done.send(ImpactDone {
+                                req_id: req.req_id,
+                                report,
+                            });
+                        }
                     }
                 }
             })

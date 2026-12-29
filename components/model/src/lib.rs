@@ -17,7 +17,8 @@ pub mod v4_tiers;
 pub use assets::*;
 pub use cluster::*;
 pub use io::{
-    load_json, save_json_atomic, save_json_versioned, sha256_bytes, sha256_file, SaveReport,
+    load_json, save_json_atomic, save_json_versioned, sha256_bytes, sha256_file,
+    sha256_file_cancellable, SaveReport,
 };
 pub use story::*;
 pub use timeline::*;
