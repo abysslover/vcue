@@ -104,7 +104,23 @@ pub(crate) fn validate_and_prepare_job(
     job: &RenderBatchJob,
     upload: Option<(&str, &str, LiveGpuTimeouts, &AtomicBool)>,
 ) -> Result<PreparedBatchJob, String> {
-    let out_abs = resolve_workspace_path(workspace_dir, &job.out);
+    let expected_ext = if job.make.eq_ignore_ascii_case("still") {
+        "png"
+    } else if job.make.eq_ignore_ascii_case("film") {
+        "mp4"
+    } else {
+        return Err(format!(
+            "unsupported batch job make '{}' for '{}' (expected 'still' or 'film')",
+            job.make, job.out
+        ));
+    };
+    let out_abs = crate::still_image_correction::validate_safe_user_output_path(
+        workspace_dir,
+        Path::new(&job.out),
+        expected_ext,
+        "batch job out",
+        &[],
+    )?;
     validate_no_forbidden_episode("", "", &[workspace_dir, out_abs.as_path()], &[&job.out])
         .map_err(|e| e.to_string())?;
 
@@ -187,48 +203,67 @@ pub(crate) fn validate_and_prepare_job(
             push_role(format!("image:{}", idx + 1), fref);
             push_inp(fref.clone());
         }
-        let width = args
-            .get("w")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32)
-            .unwrap_or(DEFAULT_STILL_WIDTH);
-        let height = args
-            .get("h")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32)
-            .unwrap_or(DEFAULT_STILL_HEIGHT);
+        let width = match args.get("w") {
+            Some(v) => {
+                let raw = v
+                    .as_u64()
+                    .ok_or_else(|| format!("still job '{}' invalid args.w", job.out))?;
+                u32::try_from(raw)
+                    .map_err(|_| format!("still job '{}' args.w out of range: {raw}", job.out))?
+            }
+            None => DEFAULT_STILL_WIDTH,
+        };
+        let height = match args.get("h") {
+            Some(v) => {
+                let raw = v
+                    .as_u64()
+                    .ok_or_else(|| format!("still job '{}' invalid args.h", job.out))?;
+                u32::try_from(raw)
+                    .map_err(|_| format!("still job '{}' args.h out of range: {raw}", job.out))?
+            }
+            None => DEFAULT_STILL_HEIGHT,
+        };
         let mut spec = StillImageGraphSpec::new(prompt.clone(), remote_imgs, seed);
         spec.width = width;
         spec.height = height;
         let wf = build_still_image_graph(&spec).map_err(|e| e.to_string())?;
         (ExpectedMediaKind::Png, wf)
     } else if job.make.eq_ignore_ascii_case("film") {
-        let width = args
+        let raw_w = args
             .get("w")
             .and_then(Value::as_u64)
-            .ok_or_else(|| format!("film job '{}' missing args.w", job.out))?
-            as u32;
-        let height = args
+            .ok_or_else(|| format!("film job '{}' missing args.w", job.out))?;
+        let width = u32::try_from(raw_w)
+            .map_err(|_| format!("film job '{}' args.w out of range: {raw_w}", job.out))?;
+        let raw_h = args
             .get("h")
             .and_then(Value::as_u64)
-            .ok_or_else(|| format!("film job '{}' missing args.h", job.out))?
-            as u32;
-        let frames = args
+            .ok_or_else(|| format!("film job '{}' missing args.h", job.out))?;
+        let height = u32::try_from(raw_h)
+            .map_err(|_| format!("film job '{}' args.h out of range: {raw_h}", job.out))?;
+        let raw_n = args
             .get("n")
             .and_then(Value::as_u64)
-            .ok_or_else(|| format!("film job '{}' missing args.n", job.out))?
-            as u32;
+            .ok_or_else(|| format!("film job '{}' missing args.n", job.out))?;
+        let frames = u32::try_from(raw_n)
+            .map_err(|_| format!("film job '{}' args.n out of range: {raw_n}", job.out))?;
         if !is_valid_h3_frame_count(frames) {
             return Err(format!(
                 "film job '{}' frame count {frames} does not satisfy 5 + 17k",
                 job.out
             ));
         }
-        let steps = args
-            .get("steps")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32)
-            .unwrap_or(8);
+        let steps = match args.get("steps") {
+            Some(v) => {
+                let raw = v
+                    .as_u64()
+                    .ok_or_else(|| format!("film job '{}' invalid args.steps", job.out))?;
+                u32::try_from(raw).map_err(|_| {
+                    format!("film job '{}' args.steps out of range: {raw}", job.out)
+                })?
+            }
+            None => 8,
+        };
 
         let opt_str = |k: &str| -> Option<String> {
             args.get(k)

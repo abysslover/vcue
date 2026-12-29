@@ -3,11 +3,13 @@
 
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::still_image_correction::{
-    build_still_correction_jobs, dry_run_single_live_still_job, parse_ed_shorthand_spec,
-    submit_single_live_still_job, CorrectionPromptStyle, SingleLiveStillRequest,
+    absolutize_lexical_path, build_still_correction_jobs, dry_run_single_live_still_job,
+    parse_correction_prompt_style, parse_ed_shorthand_spec_with_options,
+    submit_single_live_still_job, validate_safe_user_output_path, write_bytes_create_new,
+    CorrectionPromptStyle, SingleLiveStillRequest,
 };
+use crate::v4_live_gpu::{discard_active_live_gpu_record, inspect_active_live_gpu_job};
 use serde_json::{json, Value};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -45,6 +47,21 @@ fn collect_string_list(args: &Value, key: &str, flag: &str) -> Result<Vec<String
     Ok(out)
 }
 
+fn parse_nonempty_str_opt(args: &Value, key: &str, flag: &str) -> Result<Option<String>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    let s = match val {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(format!("flag {flag} requires a string value")),
+    };
+    if s.is_empty() {
+        return Err(format!("flag {flag} requires a non-empty value"));
+    }
+    Ok(Some(s))
+}
+
 fn parse_u64_opt(args: &Value, key: &str, flag: &str) -> Result<Option<u64>, String> {
     let Some(val) = args.get(key) else {
         return Ok(None);
@@ -59,7 +76,16 @@ fn parse_u64_opt(args: &Value, key: &str, flag: &str) -> Result<Option<u64>, Str
             .map(Some)
             .map_err(|_| format!("invalid integer for {flag}: '{s}'"));
     }
-    Err(format!("flag {flag} requires an integer"))
+    Err(format!("flag {flag} requires a non-negative integer"))
+}
+
+fn parse_u32_opt(args: &Value, key: &str, flag: &str) -> Result<Option<u32>, String> {
+    match parse_u64_opt(args, key, flag)? {
+        Some(v) => u32::try_from(v)
+            .map(Some)
+            .map_err(|_| format!("{flag} value out of range: {v}")),
+        None => Ok(None),
+    }
 }
 
 const ALLOWED_LIVE_GPU_STILL_KEYS: &[&str] = &[
@@ -71,6 +97,7 @@ const ALLOWED_LIVE_GPU_STILL_KEYS: &[&str] = &[
     "style",
     "image",
     "seed",
+    "start_seed",
     "width",
     "height",
     "node",
@@ -78,8 +105,19 @@ const ALLOWED_LIVE_GPU_STILL_KEYS: &[&str] = &[
     "endpoint",
     "max_wait_secs",
     "confirm_single_click",
+    "discard_active",
     "write_jobs",
     "spec",
+];
+
+const ALLOWED_WRITE_JOBS_KEYS: &[&str] = &[
+    "write_jobs",
+    "spec",
+    "style",
+    "seed",
+    "start_seed",
+    "width",
+    "height",
 ];
 
 pub(crate) fn cmd_live_gpu_still(
@@ -87,6 +125,9 @@ pub(crate) fn cmd_live_gpu_still(
     args: &Value,
     opts: &DispatchOptions,
 ) -> CommandOutcome {
+    let root_abs = absolutize_lexical_path(root);
+    let root = root_abs.as_path();
+
     if let Some(map) = args.as_object() {
         for key in map.keys() {
             if !ALLOWED_LIVE_GPU_STILL_KEYS.contains(&key.as_str()) {
@@ -99,13 +140,96 @@ pub(crate) fn cmd_live_gpu_still(
             }
         }
     }
-    // Mode 1: Pure local correction job-list builder (replaces `ed.py`)
-    if let Some(out_jobs) = args
-        .get("write_jobs")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+
+    // Mode 1: Pure local correction job-list builder (replaces `ed.py` and `edit.py`)
+    if args.get("write_jobs").is_some() {
+        if let Some(map) = args.as_object() {
+            for key in map.keys() {
+                if !ALLOWED_WRITE_JOBS_KEYS.contains(&key.as_str()) {
+                    return CommandOutcome::err(
+                        "live-gpu-still",
+                        2,
+                        opts.dry_run,
+                        format!(
+                            "flag '--{}' cannot be combined with --write-jobs",
+                            key.replace('_', "-")
+                        ),
+                    );
+                }
+            }
+        }
+        let out_jobs = match parse_nonempty_str_opt(args, "write_jobs", "--write-jobs") {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                return CommandOutcome::err(
+                    "live-gpu-still",
+                    2,
+                    opts.dry_run,
+                    "flag --write-jobs requires a non-empty .json path",
+                )
+            }
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+        let out_abs = match validate_safe_user_output_path(
+            root,
+            Path::new(&out_jobs),
+            "json",
+            "--write-jobs",
+            &[],
+        ) {
+            Ok(p) => p,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+        let style = match parse_nonempty_str_opt(args, "style", "--style") {
+            Ok(Some(raw)) => match parse_correction_prompt_style(&raw) {
+                Ok(s) => s,
+                Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+            },
+            Ok(None) => CorrectionPromptStyle::CameraCorrection,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+        let seed_opt = match parse_u64_opt(args, "seed", "--seed") {
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+        let start_seed_opt = match parse_u64_opt(args, "start_seed", "--start-seed") {
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+        if seed_opt.is_some() && start_seed_opt.is_some() {
+            return CommandOutcome::err(
+                "live-gpu-still",
+                2,
+                opts.dry_run,
+                "specify only one of --seed or --start-seed with --write-jobs",
+            );
+        }
+        let start_seed = start_seed_opt.or(seed_opt).unwrap_or(1);
+        let width_opt = match parse_u32_opt(args, "width", "--width") {
+            Ok(Some(0)) => {
+                return CommandOutcome::err(
+                    "live-gpu-still",
+                    2,
+                    opts.dry_run,
+                    "--width must be >= 1",
+                )
+            }
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+        let height_opt = match parse_u32_opt(args, "height", "--height") {
+            Ok(Some(0)) => {
+                return CommandOutcome::err(
+                    "live-gpu-still",
+                    2,
+                    opts.dry_run,
+                    "--height must be >= 1",
+                )
+            }
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        };
+
         let raw_specs = match collect_string_list(args, "spec", "--spec") {
             Ok(v) => v,
             Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
@@ -120,8 +244,12 @@ pub(crate) fn cmd_live_gpu_still(
         }
         let mut entries = Vec::with_capacity(raw_specs.len());
         for raw in &raw_specs {
-            match parse_ed_shorthand_spec(root, raw) {
-                Ok(e) => entries.push(e),
+            match parse_ed_shorthand_spec_with_options(root, raw, start_seed, style) {
+                Ok(mut e) => {
+                    e.width = width_opt;
+                    e.height = height_opt;
+                    entries.push(e);
+                }
                 Err(err) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, err),
             }
         }
@@ -129,24 +257,9 @@ pub(crate) fn cmd_live_gpu_still(
             Ok(j) => j,
             Err(e) => return CommandOutcome::err("live-gpu-still", 1, opts.dry_run, e),
         };
-        let out_abs = if Path::new(out_jobs).is_absolute() {
-            PathBuf::from(out_jobs)
-        } else {
-            root.join(out_jobs)
-        };
         if !opts.dry_run {
-            if let Some(parent) = out_abs.parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    return CommandOutcome::err(
-                        "live-gpu-still",
-                        1,
-                        false,
-                        format!("create dir {}: {e}", parent.display()),
-                    );
-                }
-            }
             let text = serde_json::to_string_pretty(&jobs).unwrap_or_else(|_| "[]".into());
-            if let Err(e) = fs::write(&out_abs, text) {
+            if let Err(e) = write_bytes_create_new(&out_abs, text.as_bytes()) {
                 return CommandOutcome::err(
                     "live-gpu-still",
                     1,
@@ -172,7 +285,16 @@ pub(crate) fn cmd_live_gpu_still(
         );
     }
 
-    // Mode 2: Live single-still GPU submission (`comfy.py::still()`)
+    if args.get("start_seed").is_some() || args.get("spec").is_some() {
+        return CommandOutcome::err(
+            "live-gpu-still",
+            2,
+            opts.dry_run,
+            "--start-seed and --spec can only be used with --write-jobs",
+        );
+    }
+
+    // Mode 2: Live single-still GPU submission (`comfy.py::still()`) or `--discard-active`
     let confirmed = args
         .get("confirm_single_click")
         .and_then(Value::as_bool)
@@ -186,6 +308,39 @@ pub(crate) fn cmd_live_gpu_still(
         );
     }
 
+    let discard_active = args
+        .get("discard_active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if discard_active {
+        if opts.dry_run {
+            let had_active = inspect_active_live_gpu_job(root).ok().flatten().is_some();
+            return CommandOutcome::ok(
+                "live-gpu-still",
+                true,
+                json!({
+                    "status": "dry_run",
+                    "discard_active": true,
+                    "had_active_job": had_active,
+                }),
+                format!("live-gpu-still --discard-active (dry-run): had_active_job={had_active}"),
+            );
+        }
+        return match discard_active_live_gpu_record(root, confirmed) {
+            Ok(discarded) => CommandOutcome::ok(
+                "live-gpu-still",
+                false,
+                json!({
+                    "status": "ok",
+                    "discard_active": true,
+                    "discarded": discarded,
+                }),
+                format!("live-gpu-still --discard-active: discarded={discarded}"),
+            ),
+            Err(e) => CommandOutcome::err("live-gpu-still", 1, false, e),
+        };
+    }
+
     let images: Vec<PathBuf> = match collect_string_list(args, "image", "--image") {
         Ok(v) => v.into_iter().map(PathBuf::from).collect(),
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
@@ -195,85 +350,122 @@ pub(crate) fn cmd_live_gpu_still(
         Ok(None) => 1,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    let width = match parse_u64_opt(args, "width", "--width") {
-        Ok(Some(v)) => v as u32,
+    let width = match parse_u32_opt(args, "width", "--width") {
+        Ok(Some(0)) => {
+            return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, "--width must be >= 1")
+        }
+        Ok(Some(v)) => v,
         Ok(None) => DEFAULT_STILL_WIDTH,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    let height = match parse_u64_opt(args, "height", "--height") {
-        Ok(Some(v)) => v as u32,
+    let height = match parse_u32_opt(args, "height", "--height") {
+        Ok(Some(0)) => {
+            return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, "--height must be >= 1")
+        }
+        Ok(Some(v)) => v,
         Ok(None) => DEFAULT_STILL_HEIGHT,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
 
+    let explicit_style = match parse_nonempty_str_opt(args, "style", "--style") {
+        Ok(Some(raw)) => match parse_correction_prompt_style(&raw) {
+            Ok(s) => Some(s),
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        },
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+
+    let pf_opt = match parse_nonempty_str_opt(args, "prompt_file", "--prompt-file") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let change_opt = match parse_nonempty_str_opt(args, "change", "--change") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let prompt_opt = match parse_nonempty_str_opt(args, "prompt", "--prompt") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+
+    let prompt_sources = usize::from(pf_opt.is_some())
+        + usize::from(change_opt.is_some())
+        + usize::from(prompt_opt.is_some());
+    if prompt_sources > 1 {
+        return CommandOutcome::err(
+            "live-gpu-still",
+            2,
+            opts.dry_run,
+            "specify only one of --prompt-file, --change, or --prompt",
+        );
+    }
+    if prompt_sources == 0 {
+        return CommandOutcome::err(
+            "live-gpu-still",
+            2,
+            opts.dry_run,
+            "live-gpu-still requires one of --prompt-file, --change, or --prompt",
+        );
+    }
+    if explicit_style.is_some() && change_opt.is_none() {
+        return CommandOutcome::err(
+            "live-gpu-still",
+            2,
+            opts.dry_run,
+            "--style can only be used with --change or --write-jobs",
+        );
+    }
+
     let mut req = SingleLiveStillRequest::new(images, seed).with_explicit_user_click();
     req.width = width;
     req.height = height;
-    req.shot_id = args
-        .get("shot")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    req.out_path = args
-        .get("out")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    if let Some(pf) = args
-        .get("prompt_file")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    req.shot_id = match parse_nonempty_str_opt(args, "shot", "--shot") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    req.out_path = match parse_nonempty_str_opt(args, "out", "--out") {
+        Ok(v) => v.map(PathBuf::from),
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    if let Some(pf) = pf_opt {
         req.prompt_file = Some(PathBuf::from(pf));
         req.prompt_style = CorrectionPromptStyle::Verbatim;
-    }
-    if let Some(change) = args
-        .get("change")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req.prompt_text = Some(change.to_string());
-        req.prompt_style = match args.get("style").and_then(Value::as_str) {
-            Some("natural") => CorrectionPromptStyle::NaturalCorrection,
-            Some("raw") => CorrectionPromptStyle::Verbatim,
-            _ => CorrectionPromptStyle::CameraCorrection,
-        };
-    } else if let Some(p) = args
-        .get("prompt")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req.prompt_text = Some(p.to_string());
+    } else if let Some(change) = change_opt {
+        req.prompt_text = Some(change);
+        req.prompt_style = explicit_style.unwrap_or(CorrectionPromptStyle::CameraCorrection);
+    } else if let Some(p) = prompt_opt {
+        req.prompt_text = Some(p);
         req.prompt_style = CorrectionPromptStyle::Verbatim;
     }
-    if let Some(node) = args
-        .get("node")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req.target_node_id = node.to_string();
-    }
-    match parse_u64_opt(args, "gpu", "--gpu") {
-        Ok(Some(g)) => req.target_gpu_index = g as u32,
+
+    match parse_nonempty_str_opt(args, "node", "--node") {
+        Ok(Some(node)) => req.target_node_id = node,
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     }
-    if let Some(secs) = args.get("max_wait_secs").and_then(Value::as_u64) {
-        req.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400));
+    match parse_u32_opt(args, "gpu", "--gpu") {
+        Ok(Some(g)) => req.target_gpu_index = g,
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     }
-    if let Some(ep) = args
-        .get("endpoint")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        req = req.with_approved_endpoint(ep);
+    match parse_u64_opt(args, "max_wait_secs", "--max-wait-secs") {
+        Ok(Some(0)) => {
+            return CommandOutcome::err(
+                "live-gpu-still",
+                2,
+                opts.dry_run,
+                "--max-wait-secs must be >= 1",
+            )
+        }
+        Ok(Some(secs)) => req.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400)),
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    }
+    match parse_nonempty_str_opt(args, "endpoint", "--endpoint") {
+        Ok(Some(ep)) => req = req.with_approved_endpoint(ep),
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     }
 
     if opts.dry_run {

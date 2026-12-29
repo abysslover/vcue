@@ -96,9 +96,11 @@ pub fn read_self_rss_kib() -> u64 {
 }
 
 fn workspace_root(opts: &DispatchOptions) -> PathBuf {
-    opts.root
+    let raw = opts
+        .root
         .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    crate::still_image_correction_jobs::absolutize_lexical_path(&raw)
 }
 
 pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOutcome {
@@ -714,6 +716,21 @@ fn cmd_import_director(root: &Path, args: &Value, opts: &DispatchOptions) -> Com
     }
 }
 
+/// Parse CLI arguments (starting with subcommand name) and return the structured [`CommandOutcome`].
+pub fn run_cli_outcome(raw_args: &[String]) -> CommandOutcome {
+    let Some(cmd_id) = raw_args.first().map(String::as_str) else {
+        return CommandOutcome::err("", 2, false, "missing command");
+    };
+    let (opts, args_val) = match parse_cli_flags(&raw_args[1..]) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            let dry = raw_args.iter().any(|a| a == "--dry-run");
+            return CommandOutcome::err(cmd_id, 2, dry, msg);
+        }
+    };
+    dispatch(cmd_id, &args_val, &opts)
+}
+
 /// Parse CLI arguments and execute the matching `vcue-core` command.
 pub fn run_cli(raw_args: &[String]) -> i32 {
     if raw_args.is_empty() || raw_args.iter().any(|a| a == "--help" || a == "-h" || a == "help") {
@@ -725,27 +742,9 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
         return 0;
     }
 
-    let cmd_id = raw_args[0].as_str();
     let want_json = raw_args.iter().any(|a| a == "--json");
-    let (opts, args_val) = match parse_cli_flags(&raw_args[1..]) {
-        Ok(parsed) => parsed,
-        Err(msg) => {
-            let dry = raw_args.iter().any(|a| a == "--dry-run");
-            let out = CommandOutcome::err(cmd_id, 2, dry, msg);
-            if want_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&out.data).unwrap_or_else(|_| "{}".into())
-                );
-            } else {
-                eprintln!("{}", out.human_text);
-            }
-            return 2;
-        }
-    };
-
-    let outcome = dispatch(cmd_id, &args_val, &opts);
-    if opts.json {
+    let outcome = run_cli_outcome(raw_args);
+    if want_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&outcome.data).unwrap_or_else(|_| "{}".into())

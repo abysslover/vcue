@@ -342,6 +342,7 @@ pub fn submit_single_live_gpu_job(
         frames: Some(incoming_fp.frames),
         input_sha256s: &incoming_fp.input_sha256s,
         role_inputs: &incoming_fp.role_inputs,
+        out_path: None,
     };
 
     let mut resumed_existing_job = false;
@@ -486,6 +487,7 @@ pub fn submit_single_live_gpu_job(
             height: Some(incoming_fp.height),
             frames: Some(incoming_fp.frames),
             role_inputs: prepared.role_inputs.clone(),
+            out_path: None,
         };
         write_active_live_gpu_job(workspace_dir, &active_rec)?;
 

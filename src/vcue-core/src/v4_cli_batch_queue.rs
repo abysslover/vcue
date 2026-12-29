@@ -43,6 +43,32 @@ fn collect_job_files(args: &Value) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+fn parse_u64_opt(args: &Value, key: &str, flag: &str) -> Result<Option<u64>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    if let Some(n) = val.as_u64() {
+        return Ok(Some(n));
+    }
+    if let Some(s) = val.as_str() {
+        return s
+            .trim()
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| format!("invalid integer for {flag}: '{s}'"));
+    }
+    Err(format!("flag {flag} requires a non-negative integer"))
+}
+
+fn parse_u32_opt(args: &Value, key: &str, flag: &str) -> Result<Option<u32>, String> {
+    match parse_u64_opt(args, key, flag)? {
+        Some(v) => u32::try_from(v)
+            .map(Some)
+            .map_err(|_| format!("{flag} value out of range: {v}")),
+        None => Ok(None),
+    }
+}
+
 const ALLOWED_RENDER_BATCH_QUEUE_KEYS: &[&str] = &[
     "jobs",
     "node",
@@ -99,8 +125,10 @@ pub(crate) fn cmd_render_batch_queue(
     {
         cfg.machine_name = machine.to_string();
     }
-    if let Some(gpu) = args.get("gpu").and_then(Value::as_u64) {
-        cfg.target_gpu_index = gpu as u32;
+    match parse_u32_opt(args, "gpu", "--gpu") {
+        Ok(Some(gpu)) => cfg.target_gpu_index = gpu,
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
     if let Some(ep) = args
         .get("endpoint")
@@ -110,17 +138,39 @@ pub(crate) fn cmd_render_batch_queue(
     {
         cfg = cfg.with_approved_endpoint(ep);
     }
-    if let Some(budget) = args.get("budget_secs").and_then(Value::as_f64) {
+    if let Some(val) = args.get("budget_secs") {
+        let Some(budget) = val.as_f64().filter(|v| v.is_finite() && *v > 0.0) else {
+            return CommandOutcome::err(
+                "render-batch-queue",
+                2,
+                opts.dry_run,
+                "flag --budget-secs requires a positive number",
+            );
+        };
         cfg.portion_budget_secs = budget;
     }
-    if let Some(pause_ms) = args.get("pause_ms").and_then(Value::as_u64) {
-        cfg.portion_release_pause_ms = pause_ms;
+    match parse_u64_opt(args, "pause_ms", "--pause-ms") {
+        Ok(Some(pause_ms)) => cfg.portion_release_pause_ms = pause_ms,
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
-    if let Some(retry_ms) = args.get("retry_delay_ms").and_then(Value::as_u64) {
-        cfg.retry_delay_ms = retry_ms;
+    match parse_u64_opt(args, "retry_delay_ms", "--retry-delay-ms") {
+        Ok(Some(retry_ms)) => cfg.retry_delay_ms = retry_ms,
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
-    if let Some(secs) = args.get("max_wait_secs").and_then(Value::as_u64) {
-        cfg.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400));
+    match parse_u64_opt(args, "max_wait_secs", "--max-wait-secs") {
+        Ok(Some(0)) => {
+            return CommandOutcome::err(
+                "render-batch-queue",
+                2,
+                opts.dry_run,
+                "--max-wait-secs must be >= 1",
+            )
+        }
+        Ok(Some(secs)) => cfg.timeouts.max_wait = Duration::from_secs(secs.clamp(1, 86_400)),
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
 
     if opts.dry_run {

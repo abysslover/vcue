@@ -65,6 +65,8 @@ pub struct LiveGpuActiveJob {
     pub frames: Option<u32>,
     #[serde(default)]
     pub role_inputs: Vec<RoleBoundInput>,
+    #[serde(default)]
+    pub out_path: Option<String>,
 }
 
 impl LiveGpuActiveJob {
@@ -428,7 +430,7 @@ pub fn validate_live_media_file(
     }
 }
 
-const RESUME_ACTION_HINT: &str = "collect previous result (resume with original prompt/tier) or cancel/discard (--discard-active) / 이전 결과 받기(원래 프롬프트/등급으로 재개) 또는 취소/기록 폐기(--discard-active)";
+const RESUME_ACTION_HINT: &str = "collect previous result (resume with original prompt/tier/out) or cancel/discard (--discard-active --confirm-single-click) / 이전 결과 받기(원래 프롬프트/등급/경로로 재개) 또는 취소/기록 폐기(--discard-active --confirm-single-click)";
 
 pub(crate) struct ResumeMatchSpec<'a> {
     pub shot_id: &'a str,
@@ -443,6 +445,7 @@ pub(crate) struct ResumeMatchSpec<'a> {
     pub frames: Option<u32>,
     pub input_sha256s: &'a [String],
     pub role_inputs: &'a [RoleBoundInput],
+    pub out_path: Option<&'a str>,
 }
 
 pub(crate) fn validate_resume_request_matches(
@@ -483,6 +486,12 @@ pub(crate) fn validate_resume_request_matches(
         return Err(format!(
             "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active seed {} != requested seed {}; {RESUME_ACTION_HINT}",
             prev.shot_id, prev.prompt_id, prev.seed, incoming.seed
+        ));
+    }
+    if prev.out_path.as_deref() != incoming.out_path {
+        return Err(format!(
+            "active live GPU job mismatch for shot '{}' (prompt_id='{}'): active out_path {:?} != requested out_path {:?}; {RESUME_ACTION_HINT}",
+            prev.shot_id, prev.prompt_id, prev.out_path, incoming.out_path
         ));
     }
     if let (Some(ps), Some(is)) = (prev.steps, incoming.steps) {

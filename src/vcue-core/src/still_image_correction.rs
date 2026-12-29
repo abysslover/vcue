@@ -3,9 +3,12 @@
 //! explicit output PNG).
 
 pub use crate::still_image_correction_jobs::{
-    build_still_correction_jobs, format_correction_prompt, parse_ed_shorthand_spec,
-    CorrectionPromptStyle, StillCorrectionEntry, StillCorrectionJobItem, CORRECTION_CAMERA_SUFFIX,
-    CORRECTION_KEEP_PREFIX, CORRECTION_NATURAL_SUFFIX,
+    absolutize_lexical_path, build_still_correction_jobs, format_correction_prompt,
+    parse_correction_prompt_style, parse_ed_shorthand_spec, parse_ed_shorthand_spec_with_options,
+    preserve_bytes_unique, validate_safe_user_output_path, write_bytes_create_new,
+    write_still_no_overwrite_or_preserve, CorrectionPromptStyle, StillCorrectionEntry,
+    StillCorrectionJobItem, CORRECTION_CAMERA_SUFFIX, CORRECTION_KEEP_PREFIX,
+    CORRECTION_NATURAL_SUFFIX,
 };
 use crate::v4_keyframe_ops::attach_shot_first_frame;
 use crate::v4_live_gpu_film::{read_and_validate_prompt_file, validate_and_hash_image_file};
@@ -156,7 +159,7 @@ fn resolve_still_prompt(
 fn validate_still_preflight(
     workspace_dir: &Path,
     req: &SingleLiveStillRequest,
-) -> Result<(String, String, Option<FileRef>), String> {
+) -> Result<(String, String, Option<FileRef>, Option<PathBuf>), String> {
     if !req.explicit_user_confirmed {
         return Err(
             "live GPU still submission refused: explicit single-click confirmation required"
@@ -166,6 +169,17 @@ fn validate_still_preflight(
     if req.shot_id.is_none() && req.out_path.is_none() {
         return Err("live-gpu-still requires --shot <id> or --out <path.png>".to_string());
     }
+    let resolved_out_abs = if let Some(ref out_p) = req.out_path {
+        Some(validate_safe_user_output_path(
+            workspace_dir,
+            out_p,
+            "png",
+            "--out",
+            &req.images,
+        )?)
+    } else {
+        None
+    };
     let catalog = load_or_default_catalog(workspace_dir)?;
     if !catalog.allow_live_gpu {
         return Err(
@@ -196,8 +210,8 @@ fn validate_still_preflight(
     if let Some(ref pf) = req.prompt_file {
         guard_paths.push(resolve_workspace_path(workspace_dir, &pf.to_string_lossy()));
     }
-    if let Some(ref out_p) = req.out_path {
-        guard_paths.push(resolve_workspace_path(workspace_dir, &out_p.to_string_lossy()));
+    if let Some(ref out_abs) = resolved_out_abs {
+        guard_paths.push(out_abs.clone());
     }
     for img in &req.images {
         guard_paths.push(resolve_workspace_path(workspace_dir, &img.to_string_lossy()));
@@ -216,7 +230,7 @@ fn validate_still_preflight(
         }
     }
 
-    Ok((endpoint, prompt, prompt_file_ref))
+    Ok((endpoint, prompt, prompt_file_ref, resolved_out_abs))
 }
 
 fn prepare_still_workflow(
@@ -311,8 +325,10 @@ pub fn dry_run_single_live_still_job(
     workspace_dir: &Path,
     req: &SingleLiveStillRequest,
 ) -> Result<LiveStillDryRunReport, String> {
-    let (endpoint, prompt, prompt_file_ref) = validate_still_preflight(workspace_dir, req)?;
-    let prepared = prepare_still_workflow(workspace_dir, req, prompt, prompt_file_ref, None)?;
+    let ws_abs = absolutize_lexical_path(workspace_dir);
+    let (endpoint, prompt, prompt_file_ref, _resolved_out) =
+        validate_still_preflight(&ws_abs, req)?;
+    let prepared = prepare_still_workflow(&ws_abs, req, prompt, prompt_file_ref, None)?;
     Ok(LiveStillDryRunReport {
         shot_id: req.shot_id.clone(),
         node_id: req.target_node_id.clone(),
@@ -339,12 +355,18 @@ pub fn submit_single_live_still_job(
     if cancel.load(Ordering::SeqCst) {
         return Err("live GPU still submission cancelled before start".to_string());
     }
-    let (endpoint, prompt, prompt_file_ref) = validate_still_preflight(workspace_dir, req)?;
+    let ws_abs = absolutize_lexical_path(workspace_dir);
+    let workspace_dir = ws_abs.as_path();
+    let (endpoint, prompt, prompt_file_ref, resolved_out_abs) =
+        validate_still_preflight(workspace_dir, req)?;
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
     let shot_label = req.shot_id.as_deref().unwrap_or("standalone_still");
+    let out_path_key = resolved_out_abs
+        .as_ref()
+        .map(|p| p.display().to_string());
 
     // Pre-hash incoming images locally to support strict resume validation (seed, width, height,
-    // ordered reference images) before checking work/live_gpu_active.json.
+    // ordered reference images, --shot, and --out) before checking work/live_gpu_active.json.
     let mut incoming_shas = Vec::new();
     let mut incoming_roles = Vec::new();
     if let Some(ref pf) = prompt_file_ref {
@@ -374,6 +396,7 @@ pub fn submit_single_live_still_job(
         frames: None,
         input_sha256s: &incoming_shas,
         role_inputs: &incoming_roles,
+        out_path: out_path_key.as_deref(),
     };
 
     let mut resumed_existing_job = false;
@@ -450,6 +473,7 @@ pub fn submit_single_live_still_job(
                 height: Some(req.height),
                 frames: None,
                 role_inputs: prepared.role_inputs.clone(),
+                out_path: out_path_key.clone(),
             };
             write_active_live_gpu_job(workspace_dir, &active_rec)?;
 
@@ -572,50 +596,83 @@ pub fn submit_single_live_still_job(
     let mut final_abs = PathBuf::new();
 
     if let Some(ref sid) = req.shot_id {
-        let _ws_lock = WorkspaceLockGuard::acquire(workspace_dir)?;
-        let (mut project, mut history) = load_v4_workspace(workspace_dir)?;
-        let prev_approved = project
-            .shot(sid)
-            .ok_or_else(|| format!("shot '{sid}' was deleted while still render ran"))?
-            .approved_take_id
-            .clone();
-        let prev_approved_kf = project
-            .shot(sid)
-            .and_then(|s| s.approved_first_frame_id.clone());
+        let mut preserve_orphan = |reason: String| -> String {
+            let saved_note = match preserve_bytes_unique(
+                &workspace_dir.join("work"),
+                &format!("orphan_still_{sid}"),
+                "png",
+                &output.bytes,
+            ) {
+                Ok(p) => format!("generated PNG preserved at '{}'", p.display()),
+                Err(pe) => format!("failed to preserve PNG under work/: {pe}"),
+            };
+            let _ = fs::remove_file(&tmp_path);
+            tmp_guard.disarm();
+            clear_active_live_gpu_job(workspace_dir);
+            format!("{reason}; {saved_note} and active job record cleared")
+        };
+        let _ws_lock = match WorkspaceLockGuard::acquire(workspace_dir) {
+            Ok(g) => g,
+            Err(e) => return Err(preserve_orphan(e)),
+        };
+        let (mut project, mut history) = match load_v4_workspace(workspace_dir) {
+            Ok(pair) => pair,
+            Err(e) => return Err(preserve_orphan(e)),
+        };
+        let Some(shot_now) = project.shot(sid) else {
+            return Err(preserve_orphan(format!(
+                "shot '{sid}' was deleted while still render ran"
+            )));
+        };
+        let prev_approved = shot_now.approved_take_id.clone();
+        let prev_approved_kf = shot_now.approved_first_frame_id.clone();
 
-        let cand = attach_shot_first_frame(
+        let cand = match attach_shot_first_frame(
             workspace_dir,
             &mut project,
             &mut history,
             sid,
             &tmp_path,
             Some(recipe),
-        )?;
-        save_v4_workspace_pair_unlocked(workspace_dir, &project, &history)?;
+        ) {
+            Ok(c) => c,
+            Err(e) => return Err(preserve_orphan(e)),
+        };
+        if let Err(e) = save_v4_workspace_pair_unlocked(workspace_dir, &project, &history) {
+            return Err(preserve_orphan(e));
+        }
 
         let shot_after = project.shot(sid);
-        approved_unchanged = shot_after.map(|s| s.approved_first_frame_id == prev_approved_kf)
+        approved_unchanged = shot_after
+            .map(|s| s.approved_first_frame_id == prev_approved_kf)
             .unwrap_or(false)
-            && shot_after.map(|s| s.approved_take_id == prev_approved).unwrap_or(false);
+            && shot_after
+                .map(|s| s.approved_take_id == prev_approved)
+                .unwrap_or(false);
         final_rel = cand.image.path.clone();
         final_abs = workspace_dir.join(&cand.image.path);
         candidate_id = Some(cand.id);
     }
 
-    if let Some(ref out_p) = req.out_path {
-        let dest = resolve_workspace_path(workspace_dir, &out_p.to_string_lossy());
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("create output dir {}: {e}", parent.display()))?;
+    if let Some(ref dest) = resolved_out_abs {
+        let (saved_path, collided) =
+            write_still_no_overwrite_or_preserve(workspace_dir, dest, &output.bytes)?;
+        if collided {
+            let _ = fs::remove_file(&tmp_path);
+            tmp_guard.disarm();
+            clear_active_live_gpu_job(workspace_dir);
+            return Err(format!(
+                "output path '{}' appeared while still render ran (original file untouched); generated PNG preserved at '{}'",
+                dest.display(),
+                saved_path.display()
+            ));
         }
-        fs::copy(&tmp_path, &dest)
-            .map_err(|e| format!("copy still PNG to {}: {e}", dest.display()))?;
         if final_rel.is_empty() {
-            final_rel = dest
+            final_rel = saved_path
                 .strip_prefix(workspace_dir)
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| dest.to_string_lossy().replace('\\', "/"));
-            final_abs = dest;
+                .unwrap_or_else(|_| saved_path.to_string_lossy().replace('\\', "/"));
+            final_abs = saved_path;
         }
     }
 
