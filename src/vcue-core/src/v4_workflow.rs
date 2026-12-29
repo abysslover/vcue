@@ -255,6 +255,38 @@ pub fn save_v4_workspace(
     save_v4_workspace_pair(root, project, history)
 }
 
+/// Verify that `take_id`'s on-disk MP4 exists and matches its recorded `video.sha256`
+/// before allowing approval (blocks missing or tampered/swapped MP4s across CLI, Web, and GUI).
+pub fn verify_take_video_for_approval(
+    root: &Path,
+    project: &ProjectV4,
+    take_id: &str,
+) -> Result<(), String> {
+    let take = project
+        .take(take_id)
+        .ok_or_else(|| format!("selected take '{take_id}' not found"))?;
+    let abs = resolve_workspace_path(root, &take.video.path);
+    if !abs.is_file() {
+        return Err(format!(
+            "cannot approve take '{take_id}': video file missing on disk ({})",
+            take.video.path
+        ));
+    }
+    let actual_sha = vcue_model::sha256_file(&abs).map_err(|e| {
+        format!(
+            "cannot approve take '{take_id}': failed to read video file '{}': {e}",
+            take.video.path
+        )
+    })?;
+    if actual_sha != take.video.sha256 {
+        return Err(format!(
+            "cannot approve take '{take_id}': video file modified on disk (SHA-256 mismatch: expected {}, actual {})",
+            take.video.sha256, actual_sha
+        ));
+    }
+    Ok(())
+}
+
 /// Apply shot selected-take approval in memory (validating shot/take ownership and pushing undo).
 /// Returns `(approved_take_id, changed)` where `changed == false` if already approved.
 pub fn apply_approve_selected_take_in_memory(
@@ -291,15 +323,34 @@ pub fn apply_approve_selected_take_in_memory(
     Ok((sel_id, true))
 }
 
+/// Verify the selected take's on-disk MP4 SHA-256 and then apply approval in memory.
+pub fn apply_approve_selected_take_verified_in_memory(
+    root: &Path,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    shot_id: &str,
+) -> Result<(String, bool), String> {
+    let sel_id = project
+        .shot(shot_id)
+        .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
+        .selected_take_id
+        .clone()
+        .ok_or_else(|| format!("shot '{shot_id}' has no selected_take_id to approve"))?;
+    verify_take_video_for_approval(root, project, &sel_id)?;
+    apply_approve_selected_take_in_memory(project, history, shot_id)
+}
+
 /// Approve the currently selected take on `shot_id` (making `shot.is_selected_approved() == true`),
-/// pushing an undo snapshot and atomically saving `vcue_project.json` + `vcue_history.json`.
+/// verifying on-disk MP4 SHA-256, pushing an undo snapshot, and atomically saving
+/// `vcue_project.json` + `vcue_history.json`.
 pub fn approve_selected_take(
     root: &Path,
     project: &mut ProjectV4,
     history: &mut ProjectHistoryV4,
     shot_id: &str,
 ) -> Result<String, String> {
-    let (sel_id, changed) = apply_approve_selected_take_in_memory(project, history, shot_id)?;
+    let (sel_id, changed) =
+        apply_approve_selected_take_verified_in_memory(root, project, history, shot_id)?;
     if changed {
         save_v4_workspace_pair(root, project, history)?;
     }

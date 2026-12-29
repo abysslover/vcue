@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use vcue_core::{
-    apply_approve_selected_take_in_memory, collect_shot_recipe_inputs_for_tier,
+    apply_approve_selected_take_verified_in_memory, collect_shot_recipe_inputs_for_tier,
     validate_shot_ready_for_video_tier,
 };
 use vcue_job::{plan_production_phase, ModelStage, ProductionPhase};
@@ -605,6 +605,9 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
         Err(e) => return HttpResponse::bad_request(e),
     };
 
+    let old_project = st.project.clone();
+    let old_history = st.history.clone();
+
     if let Some(ref tid) = take_override {
         let Some(t) = st.project.take(tid) else {
             return HttpResponse::bad_request(format!("unknown take_id '{tid}'"));
@@ -626,6 +629,7 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
             .shot(&shot_id)
             .and_then(|s| s.selected_take_id.clone());
         let Some(sel_id) = sel else {
+            st.project = old_project;
             return HttpResponse::bad_request("shot has no selected take to approve");
         };
         let prev = st.project.clone();
@@ -636,21 +640,29 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
         }
         sel_id
     } else {
-        let old_project = st.project.clone();
-        let old_history = st.history.clone();
+        let workspace_dir = st.workspace_dir.clone();
         let res = {
             let WebStudioState {
                 ref mut project,
                 ref mut history,
                 ..
             } = *st;
-            apply_approve_selected_take_in_memory(project, history, &shot_id)
+            apply_approve_selected_take_verified_in_memory(
+                &workspace_dir,
+                project,
+                history,
+                &shot_id,
+            )
         };
         let (id, changed) = match res {
             Ok(v) => v,
-            Err(e) => return HttpResponse::bad_request(e),
+            Err(e) => {
+                st.project = old_project;
+                st.history = old_history;
+                return HttpResponse::bad_request(e);
+            }
         };
-        if changed {
+        if changed || take_override.is_some() {
             if let Err(e) = st.persist_workspace() {
                 st.project = old_project;
                 st.history = old_history;
