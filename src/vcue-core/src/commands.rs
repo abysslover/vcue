@@ -12,6 +12,7 @@ use crate::v4_cli::{
 };
 use crate::v4_cli_batch_queue::cmd_render_batch_queue;
 use crate::v4_cli_live_gpu::cmd_live_gpu_shot;
+use crate::v4_cli_segments::{cmd_assemble_segments, cmd_rain_guide};
 use crate::v4_cli_still::cmd_live_gpu_still;
 use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
@@ -140,6 +141,8 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "live-gpu-shot" => cmd_live_gpu_shot(&root, args, opts),
         "live-gpu-still" => cmd_live_gpu_still(&root, args, opts),
         "render-batch-queue" => cmd_render_batch_queue(&root, args, opts),
+        "rain-guide" => cmd_rain_guide(&root, args, opts),
+        "assemble-segments" => cmd_assemble_segments(&root, args, opts),
         _ => CommandOutcome::err(cmd_id, 2, opts.dry_run, "unhandled command"),
     }
 }

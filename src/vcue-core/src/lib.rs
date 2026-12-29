@@ -9,6 +9,8 @@ mod render_batch_multi;
 mod render_batch_prepare;
 pub mod render_batch_queue;
 mod render_batch_resume;
+pub mod segmented_film_assembly;
+mod segmented_film_stitch;
 pub mod still_image_correction;
 mod still_image_correction_jobs;
 pub mod v4_bgm_duck;
@@ -21,6 +23,7 @@ mod v4_cli;
 mod v4_cli_batch_queue;
 mod v4_cli_live_gpu;
 mod v4_cli_pipeline;
+mod v4_cli_segments;
 mod v4_cli_still;
 mod v4_crud;
 mod v4_draft_slate;
@@ -65,6 +68,16 @@ pub use render_batch_queue::{
     run_render_batch_queue_multi, BatchDryRunItem, BatchDryRunReport, BatchQueueRunReport,
     MachineBatchSummary, MultiMachineBatchReport, RenderBatchQueueConfig,
     MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
+};
+pub use segmented_film_assembly::{
+    build_segmented_film_jobs, detect_speech_frame_span, extract_segment_frame_png,
+    h3_grid_frames, plan_talk_segment_bounds, plan_two_part_mid_pin_trims,
+    register_stitched_segmented_take, slice_guide_video_segment, stitch_segmented_film,
+    write_silent_wav, write_talk_speech_wav, RegisteredSegmentedTake, SegmentAssemblyProvenance,
+    SegmentFirstImage, SegmentProvenanceEntry, SegmentSpec, SegmentVoice, SegmentedFilmPlan,
+    SpeechFrameSpan, StitchedFilmReport, TalkSegmentBounds, DEFAULT_SEGMENT_FPS,
+    DEFAULT_SILENCE_CHANNELS, DEFAULT_SILENCE_SAMPLE_RATE, DEFAULT_SPEECH_FADE_OUT_MS,
+    DEFAULT_SPEECH_RMS_THRESHOLD,
 };
 pub use still_image_correction::{
     build_still_correction_jobs, dry_run_single_live_still_job, format_correction_prompt,

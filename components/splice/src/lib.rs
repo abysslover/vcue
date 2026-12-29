@@ -5,6 +5,7 @@ pub mod pipeline;
 pub mod png_io;
 pub mod proxy;
 mod proxy_decoder;
+pub mod rain_guide_video;
 pub mod repair;
 pub mod ring_buffer;
 pub mod seam;
@@ -37,6 +38,12 @@ pub use proxy::{
     probe_video_info_cancellable, read_process_hwm_kib, AnchorCandidateFrame, PlaybackRssReport,
     ProxyDecoder, ProxyFrame, ProxyFrameWindow, ProxyVideoInfo, DEFAULT_PROXY_RING_FRAMES,
     DEFAULT_PROXY_RING_MAX_BYTES, PROXY_HEIGHT, PROXY_WIDTH,
+};
+pub use rain_guide_video::{
+    apply_rain_streaks_rgb24, generate_rain_guide_mp4, inject_rain_guide_prompt, RainGuideBase,
+    RainGuideConfig, RainGuideResult, DEFAULT_RAIN_ALPHA, DEFAULT_RAIN_GUIDE_FPS,
+    DEFAULT_RAIN_GUIDE_HEIGHT, DEFAULT_RAIN_GUIDE_WIDTH, DEFAULT_RAIN_SEED,
+    DEFAULT_RAIN_STREAK_COUNT, RAIN_GUIDE_PROMPT_LINE,
 };
 pub use repair::{
     plan_one_take_repair, plan_one_take_repair_timeline, timeline_to_local_repair_range,

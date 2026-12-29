@@ -198,8 +198,20 @@ pub fn all_commands() -> Vec<CommandSpec> {
         spec(
             "render-batch-queue",
             "Run a policy-capped sequential GPU batch queue (q.py/go.py) with skip-existing, flock portions, and crash resume",
-            "vcue render-batch-queue --root <dir> --jobs <jobs.json>... [--node gpu1] [--gpu 0] [--endpoint <url>] [--budget-secs 80] [--max-wait-secs <n>] [--json] [--dry-run]",
+            "vcue render-batch-queue --root <dir> --jobs <jobs.json>... [--node gpu1] [--machine gpu1|local|both] [--gpu 0] [--endpoint <url>] [--budget-secs 80] [--max-wait-secs <n>] [--json] [--dry-run]",
             &["vcue-model", "vcue-job", "vcue-splice"],
+        ),
+        spec(
+            "rain-guide",
+            "Generate a deterministic rain-streak motion guide MP4 (streaks.py) from a base video or still image",
+            "vcue rain-guide --root <dir> (--base-video <mp4> | --base-image <png> --frames <n>) --out <guide.mp4> [--alpha 0.30] [--count 520] [--seed 7] [--width 672] [--height 384] [--json] [--dry-run]",
+            &["vcue-splice"],
+        ),
+        spec(
+            "assemble-segments",
+            "Plan, emit jobs for, or stitch multi-segment shots (talk.py & parts.py family) with silent WAVs and full provenance",
+            "vcue assemble-segments --root <dir> --mode detect-speech|emit-jobs|stitch [--plan <plan.json>] [--out <mp4>] [--out-jobs <jobs.json>] [--shot <id>] [--voice <wav> --frames <n>] [--json] [--dry-run]",
+            &["vcue-model", "vcue-job", "vcue-audio", "vcue-splice"],
         ),
         spec(
             "commands",
