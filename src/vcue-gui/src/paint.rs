@@ -18,7 +18,8 @@ use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
     controls::{Action, Controls, Rect},
     pixels::{color_from_argb, hline, rect, rect_border},
-    theme, ACCENT_AMBER, ACCENT_BLUE, BORDER, SURFACE, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
+    theme, ACCENT_AMBER, ACCENT_BLUE, BORDER, STATUS_FAIL, SURFACE, SURFACE_ALT, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 
 pub fn render_to_buffer(
@@ -65,6 +66,26 @@ pub fn render_to_buffer(
                 content_top,
                 content_right,
                 (content_bottom - 120.0).max(content_top + 52.0),
+            ],
+        );
+        content_top += banner_h + 10.0;
+    }
+
+    if let Some(save_err) = state.disk_save_error().filter(|_| !state.is_demo) {
+        let banner_h = paint_save_error_banner(
+            state,
+            save_err,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [
+                content_left,
+                content_top,
+                content_right,
+                (content_bottom - 120.0).max(content_top + 64.0),
             ],
         );
         content_top += banner_h + 10.0;
@@ -238,6 +259,126 @@ fn paint_load_errors_banner(
         false,
         84,
         color_from_argb(TEXT_PRIMARY),
+    );
+    total_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_save_error_banner(
+    state: &WorkbenchState,
+    reason: &str,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) -> f32 {
+    let i18n = &state.i18n;
+    let btn_w = 104.0;
+    let inner_w = (bounds[2] - bounds[0] - btn_w - 42.0).max(120.0);
+    let title = i18n.t("header.save_error_title");
+    let reason_line = i18n.tf("header.save_error_reason", &[("reason", reason)]);
+    let hint = i18n.t("header.save_error_hint");
+    let (_, h1) = controls.measure_wrapped(fs, title, true, 90, inner_w);
+    let (_, h2) = controls.measure_wrapped(fs, &reason_line, false, 84, inner_w);
+    let (_, h3) = controls.measure_wrapped(fs, hint, false, 80, inner_w);
+    let max_h = (bounds[3] - bounds[1]).max(64.0);
+    let total_h = (h1 + h2 + h3 + 22.0).min(max_h);
+    let r: Rect = [bounds[0], bounds[1], bounds[2], bounds[1] + total_h];
+
+    rect(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        (r[2] - r[0]) as i32,
+        (r[3] - r[1]) as i32,
+        0xFF34_161A,
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        (r[2] - r[0]) as i32,
+        (r[3] - r[1]) as i32,
+        1,
+        STATUS_FAIL,
+    );
+    rect(
+        buf,
+        width,
+        height,
+        r[0] as i32,
+        r[1] as i32,
+        5,
+        (r[3] - r[1]) as i32,
+        STATUS_FAIL,
+    );
+
+    let drawn_h1 = controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        r[0] + 14.0,
+        r[1] + 6.0,
+        inner_w,
+        r[3] - 4.0,
+        title,
+        true,
+        90,
+        color_from_argb(STATUS_FAIL),
+    );
+    let drawn_h2 = controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        r[0] + 14.0,
+        r[1] + 9.0 + drawn_h1,
+        inner_w,
+        r[3] - 4.0,
+        &reason_line,
+        false,
+        84,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        r[0] + 14.0,
+        r[1] + 12.0 + drawn_h1 + drawn_h2,
+        inner_w,
+        r[3] - 4.0,
+        hint,
+        false,
+        80,
+        color_from_argb(TEXT_MUTED),
+    );
+
+    let btn_y = r[1] + ((total_h - 30.0) * 0.5).max(8.0);
+    let btn_rect: Rect = [r[2] - btn_w - 12.0, btn_y, r[2] - 12.0, btn_y + 30.0];
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        btn_rect,
+        i18n.t("header.retry_save"),
+        STATUS_FAIL,
+        color_from_argb(TEXT_PRIMARY),
+        Action::SaveTimeline,
     );
     total_h
 }
@@ -468,9 +609,15 @@ fn paint_footer(
     let (running, review_needed) = state.human_summary_counts();
     let undo_s = state.undo_depth().to_string();
     let undo_lbl = i18n.tf("footer.undo_count", &[("count", &undo_s)]);
+    let has_save_err = state.disk_save_error().is_some() && !state.is_demo;
+    let save_note = if has_save_err {
+        i18n.t("status.save_failed_note")
+    } else {
+        state.auto_saved_note.as_str()
+    };
     let left_text = format!(
         "{} | {} | {}",
-        state.status_line, state.auto_saved_note, undo_lbl
+        state.status_line, save_note, undo_lbl
     );
     let run_s = running.to_string();
     let rev_s = review_needed.to_string();
@@ -480,6 +627,14 @@ fn paint_footer(
     let right_w = 620.0;
     let right_x = (width as f32 - right_w - 12.0).max(380.0);
     let left_clip = (right_x as i32 - 14).max(160);
+
+    let left_color = if has_save_err {
+        STATUS_FAIL
+    } else if state.is_demo {
+        ACCENT_AMBER
+    } else {
+        TEXT_PRIMARY
+    };
 
     controls.text_styled(
         fs,
@@ -491,9 +646,9 @@ fn paint_footer(
         (y0 + 8) as f32,
         left_clip,
         &left_text,
-        false,
+        has_save_err,
         82,
-        color_from_argb(if state.is_demo { ACCENT_AMBER } else { TEXT_PRIMARY }),
+        color_from_argb(left_color),
     );
     controls.text_styled(
         fs,

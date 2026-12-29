@@ -8,6 +8,7 @@ mod async_media;
 mod async_media_ops;
 mod bg_poll;
 pub mod bg_worker;
+mod disk_save_guard;
 mod disk_watch;
 mod lico_verify_worker;
 pub mod paint;

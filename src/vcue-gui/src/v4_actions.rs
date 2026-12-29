@@ -38,7 +38,10 @@ impl WorkbenchState {
         self.history.playhead_frame = self.playhead_frame;
         self.async_ui.history_save_worker.cancel_pending_and_wait();
         let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
-        if self.history.save_atomic(&hist_path).is_ok() && !self.dirty {
+        if self.history.save_atomic(&hist_path).is_ok()
+            && !self.dirty
+            && self.v0.disk_save_error.is_none()
+        {
             self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
         }
     }
@@ -55,7 +58,7 @@ impl WorkbenchState {
         self.async_ui
             .history_save_worker
             .request(hist_path, self.history.clone());
-        if !self.dirty {
+        if !self.dirty && self.v0.disk_save_error.is_none() {
             self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
         }
     }
@@ -77,7 +80,9 @@ impl WorkbenchState {
                 .join(format!(".{HISTORY_V4_FILENAME}.fast.{}", std::process::id()));
             if std::fs::write(&tmp, &bytes).is_ok() {
                 if std::fs::rename(&tmp, &hist_path).is_ok() {
-                    self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+                    if !self.dirty && self.v0.disk_save_error.is_none() {
+                        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+                    }
                 } else {
                     let _ = std::fs::remove_file(&tmp);
                 }
@@ -778,14 +783,16 @@ impl WorkbenchState {
             self.status_line = self.i18n.t("status.demo_save_disabled").to_string();
             return;
         }
-        match self.persist_workspace() {
-            Ok(()) => {
-                self.status_line = self.i18n.tf(
-                    "status.saved_pair",
-                    &[("proj", PROJECT_V4_FILENAME), ("hist", HISTORY_V4_FILENAME)],
-                );
+        if !self.dirty && self.v0.disk_save_error.is_some() {
+            self.v0.project_disk_stamp = None;
+            if self.poll_external_disk_changes() && self.v0.disk_save_error.is_none() {
+                return;
             }
-            Err(e) => self.status_line = e,
+        }
+        match self.persist_workspace() {
+            Ok(()) => self.status_line = self.i18n.tf("status.saved_pair", &[("proj", PROJECT_V4_FILENAME), ("hist", HISTORY_V4_FILENAME)]),
+            Err(e) if self.v0.disk_save_error.is_none() => self.status_line = e,
+            Err(_) => {}
         }
     }
 }

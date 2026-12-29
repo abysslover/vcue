@@ -483,6 +483,7 @@ impl WorkbenchState {
             Ok(res) => {
                 self.async_ui.pending_workspace_save = false;
                 self.async_ui.next_save_retry_at = None;
+                self.clear_disk_save_error();
                 res
             }
             Err(e) if is_lock_busy_err(&e) => {
@@ -491,7 +492,10 @@ impl WorkbenchState {
                 self.status_line = self.i18n.t("status.save_waiting_lock").to_string();
                 return Err(e);
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.record_disk_save_error(e.clone(), true);
+                return Err(e);
+            }
         };
         if let (Some(base), Some(disk_proj)) = (merge_base, merged_disk_proj) {
             if base != disk_proj {
@@ -587,26 +591,24 @@ impl WorkbenchState {
         let cur_rem_stamp = file_disk_stamp(&rem_path);
         let mut changed = false;
 
-        if cur_proj_stamp.is_some() && cur_proj_stamp != self.v0.project_disk_stamp {
-            if debounce.is_zero() {
+        if cur_proj_stamp != self.v0.project_disk_stamp {
+            if cur_proj_stamp.is_none() {
                 self.async_ui.pending_project_reload_stamp = None;
                 self.async_ui.pending_project_reload_at = None;
-                if self.hot_reload_external_project(cur_proj_stamp) {
-                    changed = true;
-                }
+                self.v0.project_disk_stamp = None;
+                self.record_disk_save_error(format!("{PROJECT_V4_FILENAME} missing or unreadable on disk"), false);
+                changed = true;
+            } else if debounce.is_zero() {
+                self.async_ui.pending_project_reload_stamp = None;
+                self.async_ui.pending_project_reload_at = None;
+                changed |= self.hot_reload_external_project(cur_proj_stamp);
             } else if self.async_ui.pending_project_reload_stamp != cur_proj_stamp {
                 self.async_ui.pending_project_reload_stamp = cur_proj_stamp;
                 self.async_ui.pending_project_reload_at = Some(Instant::now());
-            } else if self
-                .async_ui
-                .pending_project_reload_at
-                .is_some_and(|t| t.elapsed() >= debounce)
-            {
+            } else if self.async_ui.pending_project_reload_at.is_some_and(|t| t.elapsed() >= debounce) {
                 let stamp = self.async_ui.pending_project_reload_stamp.take();
                 self.async_ui.pending_project_reload_at = None;
-                if self.hot_reload_external_project(stamp) {
-                    changed = true;
-                }
+                changed |= self.hot_reload_external_project(stamp);
             }
         } else {
             self.async_ui.pending_project_reload_stamp = None;
@@ -614,9 +616,7 @@ impl WorkbenchState {
         }
 
         if cur_rem_stamp != self.v0.remarks_disk_stamp {
-            if self.hot_reload_external_remarks(cur_rem_stamp) {
-                changed = true;
-            }
+            changed |= self.hot_reload_external_remarks(cur_rem_stamp);
         }
         changed
     }
@@ -627,10 +627,13 @@ impl WorkbenchState {
     }
 
     fn hot_reload_external_project(&mut self, new_stamp: Option<DiskFileStamp>) -> bool {
-        let Ok((new_project, new_history, _hist_warn)) =
-            load_v4_workspace_recovering_history(&self.workspace_dir)
-        else {
-            return false;
+        let (new_project, new_history, _hist_warn) = match load_v4_workspace_recovering_history(&self.workspace_dir) {
+            Ok(v) => v,
+            Err(e) => {
+                self.record_disk_save_error(format!("Failed to load {PROJECT_V4_FILENAME}: {e}"), false);
+                self.v0.project_disk_stamp = new_stamp;
+                return true;
+            }
         };
 
         let saved_shot_id = self.current_shot().map(|s| s.id.clone());
@@ -654,9 +657,10 @@ impl WorkbenchState {
         let prev_mix_key = self.current_chapter_mix_input_key();
 
         let prev_base = self.v0.last_saved_project_snapshot.clone();
-        let had_pending_save = self.async_ui.pending_workspace_save;
+        let had_disk_error = self.v0.disk_save_error.is_some();
+        let preserve_local = self.async_ui.pending_workspace_save || self.dirty;
         let disk_changed_from_base = prev_base.as_ref().is_some_and(|b| b != &new_project);
-        if had_pending_save {
+        if preserve_local {
             // Preserve pending local mutations via 3-way merge against external disk state!
             merge_external_disk_history(&new_history, &mut self.history);
             merge_external_disk_project(
@@ -762,21 +766,16 @@ impl WorkbenchState {
         if saved_playing && !keep_live_audio && !self.bgm_preview_playing && !self.is_demo {
             self.ensure_and_play_active_review_audio();
         }
-        self.dirty = had_pending_save;
-
+        self.finish_reloaded_disk_save_state(preserve_local, had_disk_error);
         if self.active_tab == crate::state::WorkbenchTab::Main && audio_changed {
             self.ensure_v0_waveform_cached();
         }
         self.refresh_remarks_from_disk();
         self.clamp_active_text_cursor();
-
-        let kept_shot = self
-            .current_shot()
-            .map(|s| s.id.clone())
-            .unwrap_or_else(|| "-".to_string());
-        self.status_line = self
-            .i18n
-            .tf("v0.reloaded_external", &[("shot", &kept_shot)]);
+        if self.v0.disk_save_error.is_none() {
+            let kept_shot = self.current_shot().map(|s| s.id.clone()).unwrap_or_else(|| "-".to_string());
+            self.status_line = self.i18n.tf("v0.reloaded_external", &[("shot", &kept_shot)]);
+        }
         true
     }
 

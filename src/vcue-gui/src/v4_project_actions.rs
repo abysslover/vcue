@@ -127,15 +127,7 @@ impl WorkbenchState {
         let code = self.i18n.cycle_language();
         self.prefs.lang = code;
         self.save_prefs_best_effort();
-        if self.is_demo {
-            self.auto_saved_note = self.i18n.t("status.demo_save_disabled").to_string();
-        } else if self.missing_project {
-            self.auto_saved_note = self.i18n.t("status.no_project_note").to_string();
-        } else if !self.project_loaded {
-            self.auto_saved_note = self.i18n.t("status.save_blocked_note").to_string();
-        } else {
-            self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-        }
+        self.refresh_auto_saved_note();
         let lbl = self.i18n.active_label().to_string();
         self.status_line = self.i18n.tf("status.language_changed", &[("label", &lbl)]);
     }

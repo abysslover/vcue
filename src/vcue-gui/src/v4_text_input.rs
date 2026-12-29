@@ -165,7 +165,7 @@ impl WorkbenchState {
     fn mark_text_dirty(&mut self) {
         self.dirty = true;
         if !self.is_demo && self.project_loaded {
-            self.auto_saved_note = self.i18n.t("status.unsaved").to_string();
+            self.refresh_auto_saved_note();
         }
     }
 
@@ -247,10 +247,9 @@ impl WorkbenchState {
                     self.dirty = true;
                     self.auto_saved_note = self.i18n.t("status.save_waiting_lock").to_string();
                 }
-                Err(e) => {
+                Err(_e) => {
                     self.dirty = true;
-                    self.auto_saved_note = self.i18n.t("status.unsaved").to_string();
-                    self.status_line = e;
+                    self.refresh_auto_saved_note();
                     return;
                 }
             }
