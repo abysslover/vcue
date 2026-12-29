@@ -630,7 +630,7 @@ impl WorkbenchState {
             Ok(()) => {
                 self.note_non_text_mutation();
                 self.refresh_tier_summary();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.dirty = false;
                 self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
                 self.status_line = format!(
@@ -664,6 +664,18 @@ impl WorkbenchState {
             self.status_line = format!("[데모] 샷 '{}' 승인 완료 (테이크 {sel_id})", shot.title);
             return;
         }
+        if let Some(sel_id) = shot.selected_take_id.as_deref() {
+            if let Some(sel_take) = self.project.take(sel_id).cloned() {
+                self.invalidate_take_hash_cache(sel_id);
+                if !self.verify_take_video_hash_on_disk(&sel_take) {
+                    self.clear_proxy_for_take(sel_id);
+                    self.playing = false;
+                    self.audio_player.pause();
+                    self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
+                    return;
+                }
+            }
+        }
         let old_project = self.project.clone();
         let old_history = self.history.clone();
         let res = apply_approve_selected_take_in_memory(
@@ -680,7 +692,7 @@ impl WorkbenchState {
         match res {
             Ok(sel_id) => {
                 self.note_non_text_mutation();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.dirty = false;
                 self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
                 self.status_line = format!("Approved shot '{}' (take {sel_id})", shot.title);

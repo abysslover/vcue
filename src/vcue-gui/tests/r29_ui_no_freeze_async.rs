@@ -301,30 +301,61 @@ fn slow_read_shows_loading_protects_request_id_coalesces_saves_and_blocks_tamper
         "no duplicate reload after coalesced burst settles"
     );
 
-    // 3. Tampered MP4 file on disk MUST still be strictly blocked (never decoded/displayed!)
+    // 3. Tampered MP4 file on disk MUST still be strictly blocked (never decoded/displayed and
+    //    NEVER approved before or after async hash verification finishes!)
     s.wait_for_background_jobs();
-    let tamper_idx = other_idx;
+    // Pick an unapproved shot so we prove tampered MP4 cannot become approved before or after check
+    let tamper_idx = s
+        .project
+        .chapter
+        .shot_ids
+        .iter()
+        .position(|sid| s.project.shot(sid).is_some_and(|sh| sh.approved_take_id.is_none()))
+        .expect("sample workspace has an unapproved shot");
+    let switch_away_idx = if tamper_idx == 0 { 1 } else { 0 };
+    s.apply_action(Action::SelectShot(switch_away_idx));
+    s.wait_for_background_jobs();
+
     let shot_take = s
         .project
         .takes
         .iter()
         .find(|t| t.shot_id == s.project.chapter.shot_ids[tamper_idx])
-        .expect("other shot take")
+        .expect("unapproved shot take")
         .clone();
     let tampered_path: PathBuf = ws.join(&shot_take.video.path);
     let mut corrupted = fs::read(&tampered_path).expect("read shot mp4");
     corrupted.push(0xFF);
     fs::write(&tampered_path, &corrupted).expect("tamper mp4 on disk");
 
+    s.set_async_io_test_delay(Duration::from_millis(220));
     s.apply_action(Action::SelectShot(tamper_idx));
+    assert!(s.current_shot().unwrap().approved_take_id.is_none());
     assert!(
         s.current_proxy_frame().is_none(),
         "unverified/tampered take must never display a frame before hash check"
+    );
+    // Attempt approval BEFORE async background verification completes -> MUST be blocked!
+    s.apply_action(Action::ApproveSelectedTake);
+    assert!(
+        s.current_shot().unwrap().approved_take_id.is_none(),
+        "tampered MP4 must NEVER be approved before verification finishes"
+    );
+    assert!(
+        s.status_line.contains("SHA-256 mismatch"),
+        "expected tamper warning on premature approve, got: {}",
+        s.status_line
     );
     s.wait_for_background_jobs();
     assert!(
         s.current_proxy_frame().is_none(),
         "tampered MP4 must stay blocked after async hash verification"
+    );
+    // Attempt approval AFTER async verification completes -> MUST still be blocked!
+    s.apply_action(Action::ApproveSelectedTake);
+    assert!(
+        s.current_shot().unwrap().approved_take_id.is_none(),
+        "tampered MP4 must NEVER be approved after verification finishes"
     );
     assert!(
         s.status_line.contains("SHA-256 mismatch"),
