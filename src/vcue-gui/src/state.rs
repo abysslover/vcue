@@ -718,7 +718,7 @@ impl WorkbenchState {
         let frame = preserve_frame.unwrap_or(0).min(dur.saturating_sub(1));
         self.playhead_frame = frame;
         self.history.playhead_frame = frame;
-        self.sync_clock.seek_frame(frame as u64);
+        self.seek_sync_clock_for_local_frame(frame);
 
         if let Some(rep) = self.active_repair_for_shot().cloned() {
             self.history.active_repair_id = Some(rep.id.clone());
@@ -765,7 +765,7 @@ impl WorkbenchState {
         if prepare_audio && self.playing {
             self.refresh_shot_audio_player();
         } else {
-            self.audio_player.stop();
+            self.audio_player.clear_source();
             self.async_ui.audio_player_dirty = true;
         }
         self.refresh_blocking_eval();

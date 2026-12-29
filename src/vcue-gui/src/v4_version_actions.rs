@@ -15,6 +15,7 @@ use crate::state::WorkbenchState;
 use crate::workspace::resolve_workspace_path;
 use std::fs;
 use std::time::UNIX_EPOCH;
+use vcue_audio::AudioSinkBackend;
 use vcue_model::{QualityTier, Take, TakeOrigin};
 
 /// User-facing origin classification for a shot take.
@@ -186,8 +187,9 @@ impl WorkbenchState {
         self.compare_take_id = Some(take.id.clone());
         self.playhead_frame = keep_frame;
         self.history.playhead_frame = keep_frame;
-        self.sync_clock.seek_frame(keep_frame as u64);
         self.clear_seam_loop();
+        self.clear_stale_review_range_for_shot(self.selected_shot);
+        self.seek_sync_clock_for_local_frame(keep_frame);
         self.proxy_prefetcher.reset();
         self.request_proxy_frame_async(keep_frame);
         if self.status_line == TAMPERED_CANDIDATE_MSG {
@@ -198,14 +200,23 @@ impl WorkbenchState {
         self.request_selected_shot_first_frames_async();
         self.record_review_position();
 
-        // Start playback on the previewed version without blocking on audio mix rebuilds.
+        // Start playback on the previewed version. Never play stale audio from a prior shot.
         self.playing = true;
         self.review.review_frame_accum = 0.0;
-        if self.review.review_speed.is_realtime()
-            && !self.audio_muted
-            && self.audio_player.has_loaded_audio()
-        {
-            let _ = self.audio_player.play_from_frame(keep_frame);
+        if self.review.review_speed.is_realtime() && !self.audio_muted {
+            if self.async_ui.audio_player_dirty && !self.is_demo {
+                if self.audio_player.state().backend != AudioSinkBackend::NullHeadless {
+                    self.refresh_shot_audio_player();
+                } else {
+                    self.audio_player.clear_source();
+                    self.async_ui.audio_player_dirty = false;
+                }
+            }
+            if self.audio_player.has_loaded_audio() {
+                let _ = self.audio_player.play_from_frame(keep_frame);
+            }
+        } else {
+            self.audio_player.pause();
         }
 
         let frame_s = keep_frame.to_string();
@@ -264,8 +275,11 @@ impl WorkbenchState {
         self.compare_take_id = Some(take.id.clone());
         self.playhead_frame = keep_frame;
         self.history.playhead_frame = keep_frame;
-        self.sync_clock.seek_frame(keep_frame as u64);
         self.clear_seam_loop();
+        self.seek_sync_clock_for_local_frame(keep_frame);
+        if self.playing && self.audio_player.has_loaded_audio() {
+            self.audio_player.seek_frame(keep_frame);
+        }
         self.proxy_prefetcher.reset();
         self.request_proxy_frame_async(keep_frame);
         let tampered = self.status_line == TAMPERED_CANDIDATE_MSG;

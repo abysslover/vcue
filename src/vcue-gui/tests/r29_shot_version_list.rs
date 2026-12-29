@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use vcue_audio::{write_wav_pcm16, WavAudio};
 use vcue_gui::{
     classify_take_origin, render_frame_to_png, render_to_buffer, ShotVersionOrigin, WorkbenchState,
     WorkbenchTab,
@@ -18,8 +19,8 @@ use vcue_gui_primitives::controls::{Action, Controls};
 use vcue_gui_primitives::i18n::{I18n, BUILTIN_EN_JSON, BUILTIN_KO_JSON};
 use vcue_gui_primitives::prefs::CONFIG_DIR_ENV;
 use vcue_model::{
-    sha256_file, Chapter, FileRef, ProjectV4, QualityTier, Recipe, Repair, RepairAfter, Shot, Take,
-    TakeOrigin, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
+    sha256_file, Chapter, FileRef, Line, ProjectV4, QualityTier, Recipe, Repair, RepairAfter, Shot,
+    ShotLineRef, Take, TakeOrigin, PROJECT_V4_FILENAME, SCHEMA_PROJECT_V4,
 };
 
 static SERIAL: OnceLock<Mutex<()>> = OnceLock::new();
@@ -456,6 +457,277 @@ fn shot_version_list_ordering_metadata_preview_only_and_undoable_select() {
         report.rss_mib <= 100.0,
         "offscreen render RSS exceeded 100 MiB: {:.2} MiB",
         report.rss_mib
+    );
+
+    std::env::remove_var(CONFIG_DIR_ENV);
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&cfg);
+}
+
+fn generate_solid_mp4_secs(path: &Path, color: &str, secs: f64) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create media parent");
+    }
+    let dur = format!("{secs:.1}");
+    let st = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=c={color}:s=160x90:r=24:d={dur}"),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "12",
+        ])
+        .arg(path)
+        .status()
+        .expect("run ffmpeg");
+    assert!(st.success(), "ffmpeg failed for {}", path.display());
+}
+
+fn tick_for_seconds(state: &mut WorkbenchState, secs: f64, expected_shot: usize, expected_take: &str) {
+    let steps = (secs * 24.0).round() as usize;
+    for step in 0..steps {
+        state.poll_background_tasks();
+        state.tick_playback(1000.0 / 24.0);
+        assert_eq!(
+            state.selected_shot, expected_shot,
+            "step {step}: jumped to shot #{} instead of staying on shot #{expected_shot}",
+            state.selected_shot
+        );
+        assert_eq!(
+            state.active_preview_take().map(|t| t.id.as_str()),
+            Some(expected_take),
+            "step {step}: active preview take drifted from {expected_take}"
+        );
+    }
+}
+
+#[test]
+fn p1_1_non_first_shot_version_preview_select_external_save_and_audio_isolation() {
+    let _guard = serial_guard();
+    let cfg = temp_dir("p1_1_cfg");
+    let ws = temp_dir("p1_1_ws");
+    std::env::set_var(CONFIG_DIR_ENV, &cfg);
+
+    // 4 shots, each 5.0 seconds (120 frames at 24 fps), shot #2 has two takes, shot #0 has audio WAV.
+    let mut shots = Vec::new();
+    let mut takes = Vec::new();
+    let mut shot_ids = Vec::new();
+    for (i, color) in ["red", "green", "blue", "yellow"].iter().enumerate() {
+        let sid = format!("s{i}");
+        shot_ids.push(sid.clone());
+        let rel_a = format!("media/takes/{sid}_a.mp4");
+        generate_solid_mp4_secs(&ws.join(&rel_a), color, 5.0);
+        let mut t_a = make_take(
+            &ws,
+            &format!("tk_{sid}_a"),
+            &sid,
+            TakeOrigin::Imported,
+            &rel_a,
+            Some(100 + i as u64),
+            Some(QualityTier::Standard),
+            None,
+        );
+        t_a.frame_count = 120;
+        takes.push(t_a);
+
+        if i == 2 {
+            let rel_b = format!("media/takes/{sid}_b.mp4");
+            generate_solid_mp4_secs(&ws.join(&rel_b), "cyan", 5.0);
+            let mut t_b = make_take(
+                &ws,
+                &format!("tk_{sid}_b"),
+                &sid,
+                TakeOrigin::Generated,
+                &rel_b,
+                Some(999),
+                Some(QualityTier::Highlight),
+                None,
+            );
+            t_b.frame_count = 120;
+            takes.push(t_b);
+        }
+
+        shots.push(Shot {
+            id: sid.clone(),
+            title: format!("Shot {i}"),
+            direction: format!("Dir {i}"),
+            duration_frames: 120,
+            lines: if i == 0 {
+                vec![ShotLineRef {
+                    line_id: "l0".to_string(),
+                    offset_frames: 0,
+                }]
+            } else {
+                Vec::new()
+            },
+            sheet_ids: Vec::new(),
+            selected_take_id: Some(format!("tk_{sid}_a")),
+            approved_take_id: None,
+            quality_tier: QualityTier::Standard,
+            blocking: None,
+            first_frames: Vec::new(),
+            selected_first_frame_id: None,
+            approved_first_frame_id: None,
+            no_first_frame: true,
+            part_label: None,
+            act_label: None,
+        });
+    }
+
+    // Create real voice WAV only for shot #0 (shot #2 is silent).
+    let wav_rel = "audio/l0.wav";
+    let wav_abs = ws.join(wav_rel);
+    fs::create_dir_all(wav_abs.parent().unwrap()).expect("create audio dir");
+    write_wav_pcm16(
+        &wav_abs,
+        &WavAudio {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: vec![0.1f32; 48_000],
+        },
+    )
+    .expect("write wav");
+    let wav_sha = sha256_file(&wav_abs).expect("hash wav");
+
+    let proj = ProjectV4 {
+        schema: SCHEMA_PROJECT_V4.to_string(),
+        chapter: Chapter {
+            schema: SCHEMA_PROJECT_V4.to_string(),
+            id: "r33_p1_1".to_string(),
+            title: "R33 P1-1".to_string(),
+            fps: 24,
+            width: 160,
+            height: 90,
+            shot_ids,
+            bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
+            script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
+        },
+        sheets: Vec::new(),
+        lines: vec![Line {
+            id: "l0".to_string(),
+            speaker: "Noah".to_string(),
+            text: "Shot zero line".to_string(),
+            tts_text: None,
+            voice_id: String::new(),
+            audio: Some(FileRef {
+                path: wav_rel.to_string(),
+                sha256: wav_sha,
+            }),
+            audio_text_sha256: None,
+            subtitle_only: false,
+        }],
+        shots,
+        takes,
+        repairs: Vec::new(),
+        sets: Vec::new(),
+    };
+    proj.save_atomic(&ws.join(PROJECT_V4_FILENAME))
+        .expect("save project");
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    assert!(state.project_loaded);
+    state.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    state.wait_for_background_jobs();
+
+    // 1. Play shot #0 first so audio_player loads shot #0's WAV.
+    state.apply_action(Action::SelectShot(0));
+    state.apply_action(Action::TogglePlay);
+    assert!(
+        state.audio_player.has_loaded_audio(),
+        "shot #0 should load its voice WAV"
+    );
+    assert!(
+        state
+            .audio_player
+            .loaded_wav_path()
+            .is_some_and(|p| p.to_string_lossy().contains("shot_s0_mix.wav")),
+        "expected shot_s0_mix.wav loaded, got {:?}",
+        state.audio_player.loaded_wav_path()
+    );
+
+    // 2. Switch to shot #2 (silent) -> stale shot #0 audio MUST be unloaded immediately!
+    state.apply_action(Action::SelectShot(2));
+    assert!(
+        !state.audio_player.has_loaded_audio(),
+        "switching to shot #2 must clear shot #0's loaded audio source"
+    );
+
+    // 3. In full-chapter mode, clicking selected version AND another version on shot #2
+    //    must stay on shot #2 and that version across 3.0 seconds of tick_playback!
+    state.apply_action(Action::PreviewShotTake("tk_s2_a".to_string()));
+    assert!(state.playing);
+    assert!(
+        !state.audio_player.has_loaded_audio(),
+        "previewing silent shot #2 must never play stale shot #0 audio"
+    );
+    tick_for_seconds(&mut state, 3.0, 2, "tk_s2_a");
+    assert!(
+        state.playhead_frame >= 60,
+        "playhead should advance ~72 frames in 3s, got {}",
+        state.playhead_frame
+    );
+
+    state.apply_action(Action::SelectShot(2));
+    state.apply_action(Action::PreviewShotTake("tk_s2_b".to_string()));
+    tick_for_seconds(&mut state, 3.0, 2, "tk_s2_b");
+    assert!(state.playhead_frame >= 60);
+
+    // 4. Pause then resume while previewing tk_s2_b stays on shot #2 and tk_s2_b.
+    state.apply_action(Action::SelectShot(2));
+    state.apply_action(Action::PreviewShotTake("tk_s2_b".to_string()));
+    state.apply_action(Action::TogglePlay);
+    assert!(!state.playing);
+    state.apply_action(Action::TogglePlay);
+    assert!(state.playing);
+    tick_for_seconds(&mut state, 2.5, 2, "tk_s2_b");
+
+    // 5. While playing shot #2, clicking "이 버전 선택" (SelectTake) keeps playing on shot #2.
+    state.playing = false;
+    state.apply_action(Action::SelectShot(2));
+    state.apply_action(Action::TogglePlay);
+    tick_for_seconds(&mut state, 1.0, 2, "tk_s2_a");
+    state.apply_action(Action::SelectTake("tk_s2_b".to_string()));
+    assert!(state.playing);
+    tick_for_seconds(&mut state, 2.5, 2, "tk_s2_b");
+
+    // 6. Shot loop mode + PreviewShotTake loops cleanly inside shot #2 for 6.0s (> 5s shot).
+    state.playing = false;
+    state.apply_action(Action::SelectShot(2));
+    state.apply_action(Action::SetReviewLoopMode(1));
+    state.apply_action(Action::PreviewShotTake("tk_s2_b".to_string()));
+    tick_for_seconds(&mut state, 6.0, 2, "tk_s2_b");
+
+    // 7. Continuous chapter playback on shot #2 when another program saves vcue_project.json
+    //    must keep playing from shot #2 (never jump back to shot #0)!
+    state.playing = false;
+    state.apply_action(Action::SetReviewLoopMode(0));
+    state.apply_action(Action::SelectShot(2));
+    state.apply_action(Action::TogglePlay);
+    tick_for_seconds(&mut state, 1.5, 2, "tk_s2_b");
+    let frame_before_save = state.playhead_frame;
+    let raw = fs::read_to_string(ws.join(PROJECT_V4_FILENAME)).expect("read proj");
+    fs::write(ws.join(PROJECT_V4_FILENAME), format!("{raw}\n")).expect("touch proj");
+    assert!(state.poll_external_disk_changes(), "expected external reload");
+    assert!(state.playing, "playback should remain active across external save");
+    assert_eq!(state.selected_shot, 2, "external save must keep shot #2");
+    tick_for_seconds(&mut state, 1.5, 2, "tk_s2_b");
+    assert!(
+        state.playhead_frame > frame_before_save,
+        "playhead must advance past {} after external save, got {}",
+        frame_before_save,
+        state.playhead_frame
     );
 
     std::env::remove_var(CONFIG_DIR_ENV);

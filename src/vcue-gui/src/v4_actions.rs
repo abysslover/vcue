@@ -344,7 +344,7 @@ impl WorkbenchState {
                 let clamped = frame.min(max_f);
                 self.playhead_frame = clamped;
                 self.history.playhead_frame = clamped;
-                self.sync_clock.seek_frame(clamped as u64);
+                self.seek_sync_clock_for_local_frame(clamped);
                 self.audio_player.seek_frame(clamped);
                 self.request_proxy_frame_async(clamped);
                 self.record_review_position();
@@ -484,7 +484,7 @@ impl WorkbenchState {
         }
         self.playing = !self.playing;
         self.review.review_frame_accum = 0.0;
-        self.sync_clock.seek_frame(self.playhead_frame as u64);
+        self.seek_sync_clock_for_local_frame(self.playhead_frame);
         if self.playing {
             if (self.async_ui.audio_player_dirty
                 || !self.audio_player.has_loaded_audio()

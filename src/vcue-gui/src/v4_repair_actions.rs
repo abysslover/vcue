@@ -263,7 +263,7 @@ impl WorkbenchState {
         self.before_anchor_frame = frame.min(self.defect_start);
         self.before_anchor_picked = true;
         self.playhead_frame = self.before_anchor_frame;
-        self.sync_clock.seek_frame(self.playhead_frame as u64);
+        self.seek_sync_clock_for_local_frame(self.playhead_frame);
         self.audio_player.seek_frame(self.playhead_frame);
         self.request_proxy_frame_async(self.playhead_frame);
         let _ = self.sync_or_fork_active_repair();
@@ -277,7 +277,7 @@ impl WorkbenchState {
         self.after_anchor_picked = true;
         let preview_f = self.after_anchor_frame.min(dur.saturating_sub(1));
         self.playhead_frame = preview_f;
-        self.sync_clock.seek_frame(preview_f as u64);
+        self.seek_sync_clock_for_local_frame(preview_f);
         self.audio_player.seek_frame(preview_f);
         self.request_proxy_frame_async(preview_f);
         let _ = self.sync_or_fork_active_repair();
@@ -439,8 +439,8 @@ impl WorkbenchState {
         self.compare_take_id = Some(tid.clone());
         self.playhead_frame = keep_frame;
         self.history.playhead_frame = keep_frame;
-        self.sync_clock.seek_frame(keep_frame as u64);
         self.clear_seam_loop();
+        self.seek_sync_clock_for_local_frame(keep_frame);
         self.proxy_prefetcher.reset();
         self.request_proxy_frame_async(keep_frame);
         if self.status_line == TAMPERED_CANDIDATE_MSG {

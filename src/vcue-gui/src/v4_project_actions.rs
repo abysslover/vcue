@@ -146,7 +146,7 @@ impl WorkbenchState {
         self.cancel_active_bg_job();
         self.bg_job = None;
         self.playing = false;
-        self.audio_player.stop();
+        self.audio_player.clear_source();
         self.clear_seam_loop();
         self.proxy_prefetcher.reset();
         self.proxy_cache.clear();
@@ -288,7 +288,7 @@ impl WorkbenchState {
         self.cancel_active_bg_job();
         self.bg_job = None;
         self.playing = false;
-        self.audio_player.stop();
+        self.audio_player.clear_source();
         self.clear_seam_loop();
         self.proxy_prefetcher.reset();
         self.proxy_cache.clear();

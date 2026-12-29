@@ -485,6 +485,22 @@ impl ChapterAudioPlayer {
         self.loop_range = None;
     }
 
+    /// Stop playback and unload any previously loaded audio source so stale audio
+    /// from another shot can never be played accidentally.
+    pub fn clear_source(&mut self) {
+        self.stop();
+        self.source = None;
+        self.total_frames_video = 0;
+    }
+
+    /// Return the path of the currently loaded WAV file, if any.
+    pub fn loaded_wav_path(&self) -> Option<&Path> {
+        match self.source.as_ref()? {
+            PlaybackSource::WavFile { path, .. } => Some(path.as_path()),
+            PlaybackSource::Stereo48kPcm16 { .. } => None,
+        }
+    }
+
     /// Mute or unmute audio output immediately (streams silence while keeping clock advancing).
     pub fn set_muted(&mut self, muted: bool) {
         self.shared.muted.store(muted, Ordering::SeqCst);

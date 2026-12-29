@@ -115,6 +115,19 @@ impl WorkbenchState {
             .global_of(self.selected_shot, self.playhead_frame)
     }
 
+    /// Seek `sync_clock` using the coordinate system expected by `tick_playback`:
+    /// shot-local frames during seam loops, or global chapter frames in continuous review mode.
+    pub(crate) fn seek_sync_clock_for_local_frame(&mut self, local_frame: u32) {
+        if self.seam_loop == SeamLoopMode::None {
+            let g = self
+                .chapter_timeline()
+                .global_of(self.selected_shot, local_frame);
+            self.sync_clock.seek_frame(g as u64);
+        } else {
+            self.sync_clock.seek_frame(local_frame as u64);
+        }
+    }
+
     /// Active inclusive 0-based global range `(lo, hi)` when range bounds are set.
     pub fn active_review_range(&self) -> Option<(u32, u32)> {
         match self.review.review_loop_mode {
@@ -435,9 +448,8 @@ impl WorkbenchState {
             || !self.project_loaded
             || self.audio_player.state().backend == AudioSinkBackend::NullHeadless
         {
-            if self.audio_player.state().is_playing {
-                self.audio_player.pause();
-            }
+            self.audio_player.clear_source();
+            self.async_ui.audio_player_dirty = true;
             return;
         }
         let cached_path = self
@@ -459,7 +471,8 @@ impl WorkbenchState {
             }
             built
         };
-        self.audio_player.stop();
+        self.audio_player.clear_source();
+        self.async_ui.audio_player_dirty = false;
         if let Some(p) = wav_path {
             if self.audio_player.load_wav(&p).is_ok() {
                 self.audio_player.set_muted(self.audio_muted);

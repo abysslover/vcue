@@ -60,7 +60,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn refresh_shot_audio_player(&mut self) {
-        self.audio_player.stop();
+        self.audio_player.clear_source();
         self.bgm_preview_playing = false;
         self.async_ui.audio_player_dirty = false;
         if self.is_demo || !self.project_loaded {
