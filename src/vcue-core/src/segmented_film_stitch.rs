@@ -1,174 +1,26 @@
-//! Batch job emission, `ffmpeg` segment stitching, frame verification, and multi-segment
-//! provenance take registration for [`crate::segmented_film_assembly`].
+//! `ffmpeg` segment stitching, frame/metadata verification, and multi-segment provenance take
+//! registration for [`crate::segmented_film_assembly`].
 
-use crate::segmented_film_assembly::{
-    write_silent_wav, SegmentFirstImage, SegmentVoice, SegmentedFilmPlan,
+use crate::segmented_film_assembly::{SegmentFirstImage, SegmentVoice, SegmentedFilmPlan};
+use crate::segmented_film_meta::{
+    effective_segment_prompt, probe_comfy_mp4_metadata, verify_silent_wav_file,
 };
 use crate::still_image_correction::validate_safe_user_output_path;
 use crate::v4_pipeline_backends::{resolve_workspace_path, slugify_id};
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
 use crate::v4_workspace_merge::WorkspaceLockGuard;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use vcue_job::crypto::canonical_json;
-use vcue_job::{build_film_graph, validate_compiled_comfy_graph, FilmGraphSpec, RenderBatchJob};
 use vcue_model::{
     save_json_atomic, sha256_bytes, sha256_file, FileRef, QualityTier, Recipe, RoleBoundInput,
     Take, TakeOrigin,
 };
 use vcue_splice::{find_ffmpeg_bin, probe_video_info};
-
-/// Prepares silent WAVs, handles `OLD:SEED` segment reuse, validates every segment's compiled
-/// ComfyUI graph (verifying node `97` audio conditioning is present whenever a WAV or silent WAV
-/// is configured), and emits `render-batch-queue`-compatible [`RenderBatchJob`]s for all segments
-/// whose `part_video` does not yet exist on disk.
-pub fn build_segmented_film_jobs(
-    workspace_dir: &Path,
-    plan: &SegmentedFilmPlan,
-    generate_side_files: bool,
-) -> Result<Vec<RenderBatchJob>, String> {
-    plan.validate()?;
-    let mut jobs = Vec::new();
-    for seg in &plan.segments {
-        let part_abs = resolve_workspace_path(workspace_dir, &seg.part_video);
-        if !part_abs.is_file() {
-            if let Some(ref reuse_src) = seg.reuse_from_video {
-                let src_abs = resolve_workspace_path(workspace_dir, reuse_src);
-                if !src_abs.is_file() {
-                    return Err(format!(
-                        "segment '{}' reuse_from_video not found: {}",
-                        seg.label,
-                        src_abs.display()
-                    ));
-                }
-                if generate_side_files {
-                    if let Some(parent) = part_abs.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-                    }
-                    fs::copy(&src_abs, &part_abs).map_err(|e| {
-                        format!(
-                            "reuse segment '{}' {} -> {}: {e}",
-                            seg.label,
-                            src_abs.display(),
-                            part_abs.display()
-                        )
-                    })?;
-                }
-                continue;
-            }
-        } else {
-            continue;
-        }
-
-        let voice_path_opt: Option<String> = match &seg.voice {
-            SegmentVoice::None => None,
-            SegmentVoice::File { path } => {
-                let abs = resolve_workspace_path(workspace_dir, path);
-                if !abs.is_file() {
-                    return Err(format!(
-                        "segment '{}' voice WAV not found: {}",
-                        seg.label,
-                        abs.display()
-                    ));
-                }
-                Some(abs.display().to_string())
-            }
-            SegmentVoice::GenerateSilenceWav {
-                out_path,
-                extra_frames,
-            } => {
-                let abs = resolve_workspace_path(workspace_dir, out_path);
-                if generate_side_files && !abs.is_file() {
-                    write_silent_wav(&abs, seg.render_frames, *extra_frames, plan.fps)?;
-                }
-                Some(abs.display().to_string())
-            }
-        };
-
-        let first_str = match &seg.first_image {
-            None => None,
-            Some(SegmentFirstImage::File { path }) => {
-                Some(resolve_workspace_path(workspace_dir, path).display().to_string())
-            }
-            Some(SegmentFirstImage::FromPreviousSegmentLastUsedFrame { extracted_png }) => {
-                Some(resolve_workspace_path(workspace_dir, extracted_png).display().to_string())
-            }
-        };
-        let last_str = seg
-            .last_image
-            .as_ref()
-            .map(|p| resolve_workspace_path(workspace_dir, p).display().to_string());
-        let guide_str = seg
-            .guide_video
-            .as_ref()
-            .map(|p| resolve_workspace_path(workspace_dir, p).display().to_string());
-        let refs_str: Vec<String> = seg
-            .ref_images
-            .iter()
-            .map(|p| resolve_workspace_path(workspace_dir, p).display().to_string())
-            .collect();
-
-        let graph_spec = FilmGraphSpec {
-            prompt: seg.prompt.clone(),
-            seed: seg.seed,
-            width: seg.width,
-            height: seg.height,
-            frames: seg.render_frames,
-            steps: seg.steps,
-            first_image: first_str.as_ref().map(|_| "first.png".to_string()),
-            last_image: last_str.as_ref().map(|_| "last.png".to_string()),
-            guide_video: guide_str.as_ref().map(|_| "guide.mp4".to_string()),
-            ref_images: (0..refs_str.len()).map(|i| format!("ref_{i}.png")).collect(),
-            voice_audio: voice_path_opt.as_ref().map(|_| "voice.wav".to_string()),
-            filename_prefix: format!("vcue_seg_{}_{}", slugify_id(&plan.shot_id), slugify_id(&seg.label)),
-        };
-        let graph = build_film_graph(&graph_spec).map_err(|e| e.to_string())?;
-        validate_compiled_comfy_graph(&graph).map_err(|e| e.to_string())?;
-        if voice_path_opt.is_some() && graph.get("97").is_none() {
-            return Err(format!(
-                "internal error: segment '{}' with voice/silence WAV missing node 97 audio conditioning",
-                seg.label
-            ));
-        }
-
-        let mut args = Map::new();
-        args.insert("prompt".to_string(), json!(seg.prompt));
-        args.insert("seed".to_string(), json!(seg.seed));
-        args.insert("w".to_string(), json!(seg.width));
-        args.insert("h".to_string(), json!(seg.height));
-        args.insert("n".to_string(), json!(seg.render_frames));
-        args.insert("steps".to_string(), json!(seg.steps));
-        if let Some(f) = first_str {
-            args.insert("first".to_string(), json!(f));
-        }
-        if let Some(l) = last_str {
-            args.insert("last".to_string(), json!(l));
-        }
-        if !refs_str.is_empty() {
-            args.insert("refs".to_string(), json!(refs_str));
-        }
-        if let Some(g) = guide_str {
-            args.insert("guide".to_string(), json!(g));
-        }
-        if let Some(v) = voice_path_opt {
-            args.insert("voice".to_string(), json!(v));
-        }
-
-        jobs.push(RenderBatchJob {
-            out: seg.part_video.clone(),
-            make: "film".to_string(),
-            args: Value::Object(args),
-            shot_id: None,
-            tier: None,
-        });
-    }
-    Ok(jobs)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentProvenanceEntry {
@@ -181,6 +33,10 @@ pub struct SegmentProvenanceEntry {
     pub kept_frames: u32,
     pub part_video: FileRef,
     pub inputs: Vec<RoleBoundInput>,
+    #[serde(default)]
+    pub metadata_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,27 +65,35 @@ fn rel_or_abs(workspace_dir: &Path, abs: &Path) -> String {
         .unwrap_or_else(|_| abs.to_string_lossy().replace('\\', "/"))
 }
 
-fn hash_optional_role(
+fn hash_required_role(
     workspace_dir: &Path,
+    seg_label: &str,
     role: String,
     raw: &str,
     out: &mut Vec<RoleBoundInput>,
-) {
+) -> Result<(), String> {
     let abs = resolve_workspace_path(workspace_dir, raw);
-    if abs.is_file() {
-        if let Ok(sha) = sha256_file(&abs) {
-            out.push(RoleBoundInput {
-                role,
-                path: rel_or_abs(workspace_dir, &abs),
-                sha256: sha,
-            });
-        }
+    if !abs.is_file() {
+        return Err(format!(
+            "segment '{seg_label}' required input '{role}' not found: {}",
+            abs.display()
+        ));
     }
+    let sha = sha256_file(&abs)
+        .map_err(|e| format!("sha256 segment '{seg_label}' input '{}': {e}", abs.display()))?;
+    out.push(RoleBoundInput {
+        role,
+        path: rel_or_abs(workspace_dir, &abs),
+        sha256: sha,
+    });
+    Ok(())
 }
 
 /// Stitches all rendered segment MP4s in `plan` using exact `talk.py` / `parts.py` `ffmpeg`
-/// trim+concat semantics, verifies exact output frame count with `ffprobe`, and collects complete
-/// per-segment provenance (prompts, seeds, trim bounds, input SHA-256s).
+/// trim+concat semantics, verifies exact frame counts (`== render_frames`), verifies embedded
+/// ComfyUI graph metadata (seed, prompt, length) against the plan (recording original values for
+/// reused segments and explicit unverified notes when no graph is embedded), requires every
+/// declared input file to exist, and collects complete per-segment provenance.
 pub fn stitch_segmented_film(
     workspace_dir: &Path,
     plan: &SegmentedFilmPlan,
@@ -257,12 +121,63 @@ pub fn stitch_segmented_film(
         }
         let info = probe_video_info(&ffmpeg, &part_abs)
             .map_err(|e| format!("ffprobe segment '{}' ({}): {e}", seg.label, part_abs.display()))?;
-        if seg.trim_end > info.frame_count {
+        if info.frame_count != seg.render_frames {
             return Err(format!(
-                "segment '{}' trim_end ({}) exceeds actual video frame count ({})",
-                seg.label, seg.trim_end, info.frame_count
+                "segment '{}' video has {} frames, expected plan render_frames={}",
+                seg.label, info.frame_count, seg.render_frames
             ));
         }
+
+        let effective_prompt = effective_segment_prompt(seg)?;
+        let probed_meta = probe_comfy_mp4_metadata(&ffmpeg, &part_abs)?;
+        let (recorded_seed, recorded_prompt, metadata_verified, verification_note) =
+            match probed_meta {
+                Some(meta) => {
+                    if let Some(mlen) = meta.length {
+                        if mlen != seg.render_frames {
+                            return Err(format!(
+                                "segment '{}' MP4 embedded graph length ({mlen}) != plan render_frames ({})",
+                                seg.label, seg.render_frames
+                            ));
+                        }
+                    }
+                    if seg.reuse_from_video.is_some() {
+                        let actual_seed = meta.seed.unwrap_or(seg.seed);
+                        let actual_prompt = meta.prompt.unwrap_or(effective_prompt.clone());
+                        (
+                            actual_seed,
+                            actual_prompt,
+                            true,
+                            Some("reused segment: recorded original seed/prompt from embedded ComfyUI graph".to_string()),
+                        )
+                    } else {
+                        if let Some(actual_seed) = meta.seed {
+                            if actual_seed != seg.seed {
+                                return Err(format!(
+                                    "segment '{}' MP4 embedded seed ({actual_seed}) != plan seed ({})",
+                                    seg.label, seg.seed
+                                ));
+                            }
+                        }
+                        if let Some(ref actual_prompt) = meta.prompt {
+                            if actual_prompt.trim() != effective_prompt.trim() {
+                                return Err(format!(
+                                    "segment '{}' MP4 embedded prompt does not match plan prompt",
+                                    seg.label
+                                ));
+                            }
+                        }
+                        (seg.seed, effective_prompt, true, None)
+                    }
+                }
+                None => (
+                    seg.seed,
+                    effective_prompt,
+                    false,
+                    Some("unverified: no embedded ComfyUI graph in MP4".to_string()),
+                ),
+            };
+
         let part_sha = sha256_file(&part_abs)
             .map_err(|e| format!("sha256 {}: {e}", part_abs.display()))?;
         let kept = seg.trim_end - seg.trim_start;
@@ -285,44 +200,47 @@ pub fn stitch_segmented_film(
                     extracted_png.as_str()
                 }
             };
-            hash_optional_role(workspace_dir, format!("seg:{}:first", seg.label), p, &mut role_inputs);
+            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:first", seg.label), p, &mut role_inputs)?;
         }
         if let Some(ref li) = seg.last_image {
-            hash_optional_role(workspace_dir, format!("seg:{}:last", seg.label), li, &mut role_inputs);
+            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:last", seg.label), li, &mut role_inputs)?;
         }
         for (ri, r) in seg.ref_images.iter().enumerate() {
-            hash_optional_role(
-                workspace_dir,
-                format!("seg:{}:ref:{ri}", seg.label),
-                r,
-                &mut role_inputs,
-            );
+            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:ref:{ri}", seg.label), r, &mut role_inputs)?;
         }
         if let Some(ref gv) = seg.guide_video {
-            hash_optional_role(
-                workspace_dir,
-                format!("seg:{}:guide_video", seg.label),
-                gv,
-                &mut role_inputs,
-            );
+            let g_abs = resolve_workspace_path(workspace_dir, gv);
+            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:guide_video", seg.label), gv, &mut role_inputs)?;
+            let g_info = probe_video_info(&ffmpeg, &g_abs)
+                .map_err(|e| format!("ffprobe segment '{}' guide_video: {e}", seg.label))?;
+            if g_info.frame_count != seg.render_frames {
+                return Err(format!(
+                    "segment '{}' guide_video has {} frames, expected render_frames={}",
+                    seg.label, g_info.frame_count, seg.render_frames
+                ));
+            }
+        } else if let Some(ref gs) = seg.guide_slice {
+            hash_required_role(workspace_dir, &seg.label, format!("seg:{}:guide_video", seg.label), &gs.out_path, &mut role_inputs)?;
         }
         match &seg.voice {
-            SegmentVoice::File { path }
-            | SegmentVoice::GenerateSilenceWav { out_path: path, .. } => {
-                hash_optional_role(
-                    workspace_dir,
-                    format!("seg:{}:voice", seg.label),
-                    path,
-                    &mut role_inputs,
-                );
+            SegmentVoice::File { path } => {
+                hash_required_role(workspace_dir, &seg.label, format!("seg:{}:voice", seg.label), path, &mut role_inputs)?;
+            }
+            SegmentVoice::GenerateSilenceWav { out_path, extra_frames } => {
+                hash_required_role(workspace_dir, &seg.label, format!("seg:{}:voice", seg.label), out_path, &mut role_inputs)?;
+                let wav_abs = resolve_workspace_path(workspace_dir, out_path);
+                verify_silent_wav_file(&wav_abs, seg.render_frames, *extra_frames, plan.fps)?;
+            }
+            SegmentVoice::SliceSpeechWav { out_path, .. } => {
+                hash_required_role(workspace_dir, &seg.label, format!("seg:{}:voice", seg.label), out_path, &mut role_inputs)?;
             }
             SegmentVoice::None => {}
         }
 
         prov_entries.push(SegmentProvenanceEntry {
             label: seg.label.clone(),
-            prompt: seg.prompt.clone(),
-            seed: seg.seed,
+            prompt: recorded_prompt,
+            seed: recorded_seed,
             render_frames: seg.render_frames,
             trim_start: seg.trim_start,
             trim_end: seg.trim_end,
@@ -332,6 +250,8 @@ pub fn stitch_segmented_film(
                 sha256: part_sha,
             },
             inputs: role_inputs,
+            metadata_verified,
+            verification_note,
         });
     }
 
@@ -358,9 +278,7 @@ pub fn stitch_segmented_film(
             .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
     }
     let tmp_out = out_abs.with_extension(format!("stitch_tmp_{}.mp4", std::process::id()));
-    let concat_inputs: String = (0..part_abs_list.len())
-        .map(|i| format!("[v{i}]"))
-        .collect();
+    let concat_inputs: String = (0..part_abs_list.len()).map(|i| format!("[v{i}]")).collect();
     let filter_complex = format!(
         "{};{}concat=n={}:v=1[v]",
         filter_parts.join(";"),
@@ -375,28 +293,14 @@ pub fn stitch_segmented_film(
     }
     let out = cmd
         .args([
-            "-filter_complex",
-            &filter_complex,
-            "-map",
-            "[v]",
-            "-r",
-            &plan.fps.to_string(),
-            "-c:v",
-            "libx264",
-            "-crf",
-            "12",
-            "-pix_fmt",
-            "yuv420p",
-            &tmp_out.to_string_lossy(),
+            "-filter_complex", &filter_complex, "-map", "[v]", "-r", &plan.fps.to_string(),
+            "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", &tmp_out.to_string_lossy(),
         ])
         .output()
         .map_err(|e| format!("spawn ffmpeg stitch: {e}"))?;
     if !out.status.success() {
         let _ = fs::remove_file(&tmp_out);
-        return Err(format!(
-            "ffmpeg stitch failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        return Err(format!("ffmpeg stitch failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
 
     let probed = match probe_video_info(&ffmpeg, &tmp_out) {
@@ -454,6 +358,33 @@ pub struct RegisteredSegmentedTake {
     pub approved_take_id_unchanged: bool,
 }
 
+/// Validates `--shot` against `plan.shot_id` and `vcue_project.json` (`shot` must exist and
+/// `shot.duration_frames == plan.target_frames`) BEFORE stitching so failed checks leave no
+/// orphan output file on disk.
+pub(crate) fn preflight_shot_for_stitch(
+    workspace_dir: &Path,
+    plan: &SegmentedFilmPlan,
+    shot_id: &str,
+) -> Result<(), String> {
+    if !plan.shot_id.trim().is_empty() && plan.shot_id != shot_id {
+        return Err(format!(
+            "--shot '{shot_id}' does not match plan shot_id '{}'",
+            plan.shot_id
+        ));
+    }
+    let (project, _) = load_v4_workspace(workspace_dir)?;
+    let shot = project
+        .shot(shot_id)
+        .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?;
+    if shot.duration_frames != plan.target_frames {
+        return Err(format!(
+            "shot '{}' duration_frames ({}) != plan target_frames ({})",
+            shot_id, shot.duration_frames, plan.target_frames
+        ));
+    }
+    Ok(())
+}
+
 /// Registers a stitched segmented MP4 as an unapproved `Take` in `ProjectV4` under workspace lock,
 /// recording EVERY segment's prompt, seed, trim range, and input SHA-256s in `Take.recipe` and
 /// `work/segment_provenance_<take_id>.json`. Never auto-approves or mutates shot title/direction.
@@ -463,12 +394,24 @@ pub fn register_stitched_segmented_take(
     shot_id: &str,
     tier: QualityTier,
 ) -> Result<RegisteredSegmentedTake, String> {
+    if !stitched.provenance.shot_id.trim().is_empty() && stitched.provenance.shot_id != shot_id {
+        return Err(format!(
+            "shot_id '{shot_id}' does not match stitched provenance shot_id '{}'",
+            stitched.provenance.shot_id
+        ));
+    }
     let _ws_lock = WorkspaceLockGuard::acquire(workspace_dir)?;
     let (mut project, mut history) = load_v4_workspace(workspace_dir)?;
     let shot = project
         .shot(shot_id)
         .ok_or_else(|| format!("unknown shot_id '{shot_id}'"))?
         .clone();
+    if shot.duration_frames != stitched.frame_count {
+        return Err(format!(
+            "shot '{}' duration_frames ({}) != stitched frame_count ({})",
+            shot_id, shot.duration_frames, stitched.frame_count
+        ));
+    }
     let pre_snapshot = project.clone();
     let prev_approved = shot.approved_take_id.clone();
 
@@ -548,12 +491,7 @@ pub fn register_stitched_segmented_take(
         }
     }
     let wf_sha = sha256_bytes(canonical_json(&json!(stitched.provenance)).as_bytes());
-    let primary_seed = stitched
-        .provenance
-        .segments
-        .first()
-        .map(|s| s.seed)
-        .unwrap_or(0);
+    let primary_seed = stitched.provenance.segments.first().map(|s| s.seed).unwrap_or(0);
 
     let take = Take {
         id: take_id.clone(),

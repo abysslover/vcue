@@ -200,11 +200,17 @@ fn segmented_plan_partial_reuse_stitch_frame_verification_and_full_provenance_re
     write_rgb_png(&ws.join("pose/mid.png"), &RgbFrame::filled(64, 36, [40, 50, 60])).unwrap();
     write_rgb_png(&ws.join("pose/end.png"), &RgbFrame::filled(64, 36, [70, 80, 90])).unwrap();
 
-    // Pre-existing OLD part A & part B (72f synthetic, trimmed to 56f H3 parts in plan)
+    // Pre-existing OLD part A & part B (exact 56f H3 parts matching render_frames=56)
     let old_a = ws.join("parts/old_11_a.mp4");
     let part_b = ws.join("parts/new_22_b.mp4");
-    run_generate_synthetic_test_mp4(&ffmpeg, &old_a, 160, 96, 24, 3).unwrap();
-    run_generate_synthetic_test_mp4(&ffmpeg, &part_b, 160, 96, 24, 3).unwrap();
+    for (p, col) in [(&old_a, "red"), (&part_b, "blue")] {
+        let st = Command::new(&ffmpeg)
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", &format!("color=c={col}:s=160x96:r=24"), "-frames:v", "56", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(p)
+            .status()
+            .expect("ffmpeg 56f");
+        assert!(st.success());
+    }
 
     let [(a_start, a_end), (b_start, b_end)] = plan_two_part_mid_pin_trims(56, 56, 95).unwrap();
     assert_eq!((a_start, a_end, b_start, b_end), (16, 56, 1, 56));
@@ -226,6 +232,8 @@ fn segmented_plan_partial_reuse_stitch_frame_verification_and_full_provenance_re
                 last_image: Some("pose/mid.png".into()),
                 ref_images: vec!["pose/first.png".into()],
                 guide_video: None,
+                guide_slice: None,
+                rain_guide_prompt: false,
                 voice: SegmentVoice::GenerateSilenceWav { out_path: "work/quiet_56.wav".into(), extra_frames: 0 },
                 trim_start: a_start,
                 trim_end: a_end,
@@ -244,6 +252,8 @@ fn segmented_plan_partial_reuse_stitch_frame_verification_and_full_provenance_re
                 last_image: Some("pose/end.png".into()),
                 ref_images: vec!["pose/mid.png".into()],
                 guide_video: None,
+                guide_slice: None,
+                rain_guide_prompt: false,
                 voice: SegmentVoice::GenerateSilenceWav { out_path: "work/quiet_56.wav".into(), extra_frames: 0 },
                 trim_start: b_start,
                 trim_end: b_end,
@@ -369,6 +379,8 @@ fn compare_real_gen09_talk_parts_and_rain_guide_when_env_set() {
                 last_image: None,
                 ref_images: vec![],
                 guide_video: None,
+                guide_slice: None,
+                rain_guide_prompt: false,
                 voice: SegmentVoice::None,
                 trim_start: b.trim_start,
                 trim_end: b.trim_end,
@@ -414,14 +426,14 @@ fn compare_real_gen09_talk_parts_and_rain_guide_when_env_set() {
                 SegmentSpec {
                     label: "a".into(), prompt: "a".into(), seed: 44, render_frames: a_info.frame_count,
                     steps: 4, width: 672, height: 384, first_image: None, last_image: None,
-                    ref_images: vec![], guide_video: None, voice: SegmentVoice::None,
+                    ref_images: vec![], guide_video: None, guide_slice: None, rain_guide_prompt: false, voice: SegmentVoice::None,
                     trim_start: a_s, trim_end: a_e, part_video: part_a.display().to_string(),
                     reuse_from_video: None,
                 },
                 SegmentSpec {
                     label: "b".into(), prompt: "b".into(), seed: 44, render_frames: b_info.frame_count,
                     steps: 4, width: 672, height: 384, first_image: None, last_image: None,
-                    ref_images: vec![], guide_video: None, voice: SegmentVoice::None,
+                    ref_images: vec![], guide_video: None, guide_slice: None, rain_guide_prompt: false, voice: SegmentVoice::None,
                     trim_start: b_s, trim_end: b_e, part_video: part_b.display().to_string(),
                     reuse_from_video: None,
                 },

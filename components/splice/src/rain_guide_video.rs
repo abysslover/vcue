@@ -151,34 +151,42 @@ fn plot_aa(layer: &mut [u8], w: i32, h: i32, x: i32, y: i32, coverage: f32) {
     }
 }
 
-/// Anti-aliased 1px line (Xiaolin Wu) matching `cv2.line(..., 255, 1, cv2.LINE_AA)`.
-fn draw_aa_line(layer: &mut [u8], w: i32, h: i32, mut x0: f32, mut y0: f32, mut x1: f32, mut y1: f32) {
-    let steep = (y1 - y0).abs() > (x1 - x0).abs();
-    if steep {
-        std::mem::swap(&mut x0, &mut y0);
-        std::mem::swap(&mut x1, &mut y1);
-    }
-    if x0 > x1 {
-        std::mem::swap(&mut x0, &mut x1);
-        std::mem::swap(&mut y0, &mut y1);
-    }
+/// Anti-aliased line matching OpenCV `cv2.line(..., 255, 1, cv2.LINE_AA)` distance-field
+/// coverage (filter half-width ~1.38px so rain streak luminance matches Python `streaks.py`).
+fn draw_aa_line(layer: &mut [u8], w: i32, h: i32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    const AA_RADIUS: f32 = 1.38;
     let dx = x1 - x0;
     let dy = y1 - y0;
-    let grad = if dx.abs() < 1e-6 { 1.0 } else { dy / dx };
-    let x_start = x0.floor() as i32;
-    let x_end = x1.ceil() as i32;
-    let mut intery = y0 + grad * ((x_start as f32) - x0);
-    for x in x_start..=x_end {
-        let iy = intery.floor() as i32;
-        let f = intery - (iy as f32);
-        if steep {
-            plot_aa(layer, w, h, iy, x, 1.0 - f);
-            plot_aa(layer, w, h, iy + 1, x, f);
-        } else {
-            plot_aa(layer, w, h, x, iy, 1.0 - f);
-            plot_aa(layer, w, h, x, iy + 1, f);
+    let len_sq = dx * dx + dy * dy;
+    let min_x = (x0.min(x1) - AA_RADIUS).floor() as i32;
+    let max_x = (x0.max(x1) + AA_RADIUS).ceil() as i32;
+    let min_y = (y0.min(y1) - AA_RADIUS).floor() as i32;
+    let max_y = (y0.max(y1) + AA_RADIUS).ceil() as i32;
+
+    let x_lo = min_x.max(0);
+    let x_hi = max_x.min(w - 1);
+    let y_lo = min_y.max(0);
+    let y_hi = max_y.min(h - 1);
+    if x_lo > x_hi || y_lo > y_hi {
+        return;
+    }
+
+    for py in y_lo..=y_hi {
+        let pfy = py as f32;
+        for px in x_lo..=x_hi {
+            let pfx = px as f32;
+            let t = if len_sq > 1e-6 {
+                (((pfx - x0) * dx + (pfy - y0) * dy) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cx = x0 + t * dx;
+            let cy = y0 + t * dy;
+            let dist = ((pfx - cx) * (pfx - cx) + (pfy - cy) * (pfy - cy)).sqrt();
+            if dist < AA_RADIUS {
+                plot_aa(layer, w, h, px, py, 1.0 - dist / AA_RADIUS);
+            }
         }
-        intery += grad;
     }
 }
 

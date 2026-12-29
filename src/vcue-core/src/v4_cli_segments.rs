@@ -3,10 +3,12 @@
 
 use crate::commands::{CommandOutcome, DispatchOptions};
 use crate::segmented_film_assembly::{
-    build_segmented_film_jobs, detect_speech_frame_span, plan_talk_segment_bounds,
+    detect_speech_frame_span, plan_and_emit_segmented_film_jobs,
+    plan_talk_segment_bounds_with_overrides, plan_two_part_mid_pin_trims,
     register_stitched_segmented_take, stitch_segmented_film, SegmentedFilmPlan,
     DEFAULT_SEGMENT_FPS, DEFAULT_SPEECH_RMS_THRESHOLD,
 };
+use crate::segmented_film_stitch::preflight_shot_for_stitch;
 use crate::still_image_correction::{
     absolutize_lexical_path, validate_safe_user_output_path, write_bytes_create_new,
 };
@@ -16,9 +18,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use vcue_model::QualityTier;
 use vcue_splice::{
-    generate_rain_guide_mp4, RainGuideBase, RainGuideConfig, DEFAULT_RAIN_ALPHA,
-    DEFAULT_RAIN_GUIDE_FPS, DEFAULT_RAIN_GUIDE_HEIGHT, DEFAULT_RAIN_GUIDE_WIDTH,
-    DEFAULT_RAIN_SEED, DEFAULT_RAIN_STREAK_COUNT,
+    generate_rain_guide_mp4, inject_rain_guide_prompt, RainGuideBase, RainGuideConfig,
+    DEFAULT_RAIN_ALPHA, DEFAULT_RAIN_GUIDE_FPS, DEFAULT_RAIN_GUIDE_HEIGHT,
+    DEFAULT_RAIN_GUIDE_WIDTH, DEFAULT_RAIN_SEED, DEFAULT_RAIN_STREAK_COUNT,
 };
 
 fn validate_known_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
@@ -105,6 +107,7 @@ const ALLOWED_RAIN_GUIDE_KEYS: &[&str] = &[
     "width",
     "height",
     "fps",
+    "prompt",
 ];
 
 pub(crate) fn cmd_rain_guide(
@@ -209,11 +212,36 @@ pub(crate) fn cmd_rain_guide(
         seed,
     };
 
+    let prompt_opt = match parse_str_opt(args, "prompt", "--prompt") {
+        Ok(Some(p)) => match inject_rain_guide_prompt(&p) {
+            Ok(injected) => Some(injected),
+            Err(e) => return CommandOutcome::err("rain-guide", 2, opts.dry_run, e.to_string()),
+        },
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("rain-guide", 2, opts.dry_run, e),
+    };
+    let base_path = match &base {
+        RainGuideBase::Video { path } | RainGuideBase::StillImage { path, .. } => path,
+    };
+    if !base_path.is_file() {
+        return CommandOutcome::err(
+            "rain-guide",
+            1,
+            opts.dry_run,
+            format!("rain guide base file not found: {}", base_path.display()),
+        );
+    }
+
     if opts.dry_run {
         return CommandOutcome::ok(
             "rain-guide",
             true,
-            json!({ "status": "dry_run", "out": out_abs.display().to_string(), "config": cfg }),
+            json!({
+                "status": "dry_run",
+                "out": out_abs.display().to_string(),
+                "config": cfg,
+                "injected_prompt": prompt_opt,
+            }),
             format!("rain-guide (dry-run): {}x{} alpha={alpha} count={count} seed={seed} -> {}", width, height, out_abs.display()),
         );
     }
@@ -222,7 +250,7 @@ pub(crate) fn cmd_rain_guide(
         Ok(res) => CommandOutcome::ok(
             "rain-guide",
             false,
-            json!({ "status": "ok", "result": res }),
+            json!({ "status": "ok", "result": res, "injected_prompt": prompt_opt }),
             format!(
                 "rain-guide: {} ({}x{}, {}f, count={}, seed={})",
                 res.out_path.display(),
@@ -249,6 +277,11 @@ const ALLOWED_ASSEMBLE_SEGMENTS_KEYS: &[&str] = &[
     "fps",
     "rms_threshold",
     "split_after",
+    "speech_frames",
+    "speech_start",
+    "na",
+    "nb",
+    "prompt",
 ];
 
 fn parse_tier_opt(raw: Option<String>) -> Result<QualityTier, String> {
@@ -279,7 +312,7 @@ pub(crate) fn cmd_assemble_segments(
             "assemble-segments",
             2,
             opts.dry_run,
-            "missing required flag --mode detect-speech|emit-jobs|stitch",
+            "missing required flag --mode detect-speech|plan-two-part|inject-rain-prompt|emit-jobs|stitch",
         );
     };
 
@@ -309,13 +342,27 @@ pub(crate) fn cmd_assemble_segments(
                 Ok(v) => v,
                 Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
             };
+            let speech_frames = match parse_u32_opt(args, "speech_frames", "--speech-frames") {
+                Ok(v) => v,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            };
+            let speech_start = match parse_u32_opt(args, "speech_start", "--speech-start") {
+                Ok(v) => v,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            };
             let wav_abs = resolve_workspace_path(root, &voice_raw);
             let span = match detect_speech_frame_span(&wav_abs, fps, rms) {
                 Ok(Some(s)) => s,
                 Ok(None) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, "no loud speech frames found above threshold"),
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
-            let bounds = match plan_talk_segment_bounds(frames, &span, split_after) {
+            let bounds = match plan_talk_segment_bounds_with_overrides(
+                frames,
+                &span,
+                split_after,
+                speech_frames,
+                speech_start,
+            ) {
                 Ok(b) => b,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
@@ -329,6 +376,63 @@ pub(crate) fn cmd_assemble_segments(
                     span.last_loud_frame,
                     bounds.len()
                 ),
+            )
+        }
+        "plan-two-part" => {
+            let Some(na) = (match parse_u32_opt(args, "na", "--na") {
+                Ok(v) => v,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            }) else {
+                return CommandOutcome::err("assemble-segments", 2, opts.dry_run, "--mode plan-two-part requires --na <n>");
+            };
+            let Some(nb) = (match parse_u32_opt(args, "nb", "--nb") {
+                Ok(v) => v,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            }) else {
+                return CommandOutcome::err("assemble-segments", 2, opts.dry_run, "--mode plan-two-part requires --nb <n>");
+            };
+            let Some(frames) = (match parse_u32_opt(args, "frames", "--frames") {
+                Ok(v) => v,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            }) else {
+                return CommandOutcome::err("assemble-segments", 2, opts.dry_run, "--mode plan-two-part requires --frames <target>");
+            };
+            let [(a_s, a_e), (b_s, b_e)] = match plan_two_part_mid_pin_trims(na, nb, frames) {
+                Ok(t) => t,
+                Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
+            };
+            CommandOutcome::ok(
+                "assemble-segments",
+                opts.dry_run,
+                json!({
+                    "status": "ok",
+                    "target_frames": frames,
+                    "segments": [
+                        { "label": "a", "render_frames": na, "trim_start": a_s, "trim_end": a_e },
+                        { "label": "b", "render_frames": nb, "trim_start": b_s, "trim_end": b_e }
+                    ]
+                }),
+                format!(
+                    "assemble-segments plan-two-part: a=[{a_s}..{a_e}) b=[{b_s}..{b_e}) -> {frames}f"
+                ),
+            )
+        }
+        "inject-rain-prompt" => {
+            let Some(prompt_raw) = (match parse_str_opt(args, "prompt", "--prompt") {
+                Ok(v) => v,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            }) else {
+                return CommandOutcome::err("assemble-segments", 2, opts.dry_run, "--mode inject-rain-prompt requires --prompt <text>");
+            };
+            let injected = match inject_rain_guide_prompt(&prompt_raw) {
+                Ok(p) => p,
+                Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e.to_string()),
+            };
+            CommandOutcome::ok(
+                "assemble-segments",
+                opts.dry_run,
+                json!({ "status": "ok", "prompt": injected }),
+                injected,
             )
         }
         "emit-jobs" => {
@@ -358,12 +462,12 @@ pub(crate) fn cmd_assemble_segments(
                 Ok(p) => p,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
-            let jobs = match build_segmented_film_jobs(root, &plan, !opts.dry_run) {
-                Ok(j) => j,
+            let emitted = match plan_and_emit_segmented_film_jobs(root, &plan, !opts.dry_run) {
+                Ok(r) => r,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
             if !opts.dry_run {
-                let text = serde_json::to_string_pretty(&jobs).unwrap_or_else(|_| "[]".into());
+                let text = serde_json::to_string_pretty(&emitted.jobs).unwrap_or_else(|_| "[]".into());
                 if let Err(e) = write_bytes_create_new(&out_jobs_abs, text.as_bytes()) {
                     return CommandOutcome::err(
                         "assemble-segments",
@@ -379,13 +483,19 @@ pub(crate) fn cmd_assemble_segments(
                 json!({
                     "status": if opts.dry_run { "dry_run" } else { "ok" },
                     "out_jobs": out_jobs_abs.display().to_string(),
-                    "count": jobs.len(),
-                    "jobs": jobs,
+                    "count": emitted.jobs.len(),
+                    "jobs": emitted.jobs,
+                    "prepared_side_files": emitted.prepared_side_files,
+                    "deferred_segments": emitted.deferred_segments,
+                    "ready_to_stitch": emitted.ready_to_stitch,
+                    "next_step": emitted.next_step,
                 }),
                 format!(
-                    "assemble-segments emit-jobs: {} job(s) -> {}",
-                    jobs.len(),
-                    out_jobs_abs.display()
+                    "assemble-segments emit-jobs: {} job(s) -> {} (deferred={}) | {}",
+                    emitted.jobs.len(),
+                    out_jobs_abs.display(),
+                    emitted.deferred_segments.len(),
+                    emitted.next_step
                 ),
             )
         }
@@ -417,6 +527,11 @@ pub(crate) fn cmd_assemble_segments(
                 Ok(p) => p,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
+            if let Some(ref sid) = shot_opt {
+                if let Err(e) = preflight_shot_for_stitch(root, &plan, sid) {
+                    return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e);
+                }
+            }
             let stitched = match stitch_segmented_film(root, &plan, &PathBuf::from(&out_raw), opts.dry_run) {
                 Ok(r) => r,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
@@ -453,7 +568,7 @@ pub(crate) fn cmd_assemble_segments(
             "assemble-segments",
             2,
             opts.dry_run,
-            format!("invalid --mode '{other}': expected detect-speech|emit-jobs|stitch"),
+            format!("invalid --mode '{other}': expected detect-speech|plan-two-part|inject-rain-prompt|emit-jobs|stitch"),
         ),
     }
 }

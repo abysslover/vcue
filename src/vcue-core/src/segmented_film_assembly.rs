@@ -4,11 +4,19 @@
 //! Unified Rust replacement for `talk.py`, `parts.py`, `g5_parts.py`, `myparts.py`, `parts3.py`,
 //! and `rain2.py` (Order 4 / Stage 1b).
 
+pub use crate::segmented_film_emit::{
+    build_segmented_film_jobs, plan_and_emit_segmented_film_jobs, EmitSegmentedJobsReport,
+};
+pub use crate::segmented_film_meta::{
+    effective_segment_prompt, probe_comfy_mp4_metadata, validate_safe_plan_write_path,
+    verify_silent_wav_file, ProbedComfySegmentMeta,
+};
 pub use crate::segmented_film_stitch::{
-    build_segmented_film_jobs, register_stitched_segmented_take, stitch_segmented_film,
-    RegisteredSegmentedTake, SegmentAssemblyProvenance, SegmentProvenanceEntry, StitchedFilmReport,
+    register_stitched_segmented_take, stitch_segmented_film, RegisteredSegmentedTake,
+    SegmentAssemblyProvenance, SegmentProvenanceEntry, StitchedFilmReport,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -110,18 +118,64 @@ pub fn plan_talk_segment_bounds(
     speech: &SpeechFrameSpan,
     split_after_speech: Option<u32>,
 ) -> Result<Vec<TalkSegmentBounds>, String> {
+    plan_talk_segment_bounds_with_overrides(total_frames, speech, split_after_speech, None, None)
+}
+
+/// Same as [`plan_talk_segment_bounds`], with optional explicit overrides for the speaking
+/// segment's `render_frames` (must satisfy `5 + 17k`, e.g. `39` for `g5_talk.py` shots like
+/// `a4.02a`) and/or speaking start frame.
+pub fn plan_talk_segment_bounds_with_overrides(
+    total_frames: u32,
+    speech: &SpeechFrameSpan,
+    split_after_speech: Option<u32>,
+    speech_frames_override: Option<u32>,
+    speech_start_override: Option<u32>,
+) -> Result<Vec<TalkSegmentBounds>, String> {
     if total_frames == 0 {
         return Err("total_frames must be >= 1".to_string());
     }
-    let start = if speech.first_loud_frame > 10 {
-        speech.first_loud_frame - 2
-    } else {
-        0
+    let start = match speech_start_override {
+        Some(s) => {
+            if s >= total_frames {
+                return Err(format!(
+                    "speech_start ({s}) must be < total_frames ({total_frames})"
+                ));
+            }
+            s
+        }
+        None => {
+            if speech.first_loud_frame > 10 {
+                speech.first_loud_frame - 2
+            } else {
+                0
+            }
+        }
     };
-    let raw_cut = (speech.last_loud_frame + 3).min(total_frames);
     let lead_a = u32::from(start > 0);
-    let needed_a = raw_cut.saturating_add(6).saturating_sub(start).saturating_add(lead_a);
-    let cut = total_frames.min(start.saturating_sub(lead_a).saturating_add(h3_grid_frames(needed_a)));
+    let a_render = match speech_frames_override {
+        Some(n) => {
+            if !is_valid_h3_frame_count(n) {
+                return Err(format!(
+                    "speech_frames ({n}) must satisfy 5 + 17k"
+                ));
+            }
+            if n <= lead_a {
+                return Err(format!(
+                    "speech_frames ({n}) must exceed lead overlap ({lead_a})"
+                ));
+            }
+            n
+        }
+        None => {
+            let raw_cut = (speech.last_loud_frame + 3).min(total_frames);
+            let needed_a = raw_cut
+                .saturating_add(6)
+                .saturating_sub(start)
+                .saturating_add(lead_a);
+            h3_grid_frames(needed_a)
+        }
+    };
+    let cut = total_frames.min(start.saturating_sub(lead_a).saturating_add(a_render));
     let mid = match split_after_speech {
         Some(delta) => cut.saturating_add(delta).min(total_frames),
         None => total_frames,
@@ -140,7 +194,11 @@ pub fn plan_talk_segment_bounds(
         }
         let lead = u32::from(!out.is_empty());
         let used = b - a;
-        let render_frames = h3_grid_frames(used + lead);
+        let render_frames = if label == "a" {
+            a_render.max(h3_grid_frames(used + lead))
+        } else {
+            h3_grid_frames(used + lead)
+        };
         out.push(TalkSegmentBounds {
             label: label.to_string(),
             timeline_start: a,
@@ -366,14 +424,18 @@ pub fn slice_guide_video_segment(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SegmentFirstImage {
     File { path: String },
     FromPreviousSegmentLastUsedFrame { extracted_png: String },
 }
 
+fn default_fade_out_ms_u32() -> u32 {
+    DEFAULT_SPEECH_FADE_OUT_MS as u32
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SegmentVoice {
     File { path: String },
     GenerateSilenceWav {
@@ -381,7 +443,23 @@ pub enum SegmentVoice {
         #[serde(default)]
         extra_frames: u32,
     },
+    SliceSpeechWav {
+        src_path: String,
+        out_path: String,
+        slice_start_frame: u32,
+        last_loud_frame: u32,
+        #[serde(default = "default_fade_out_ms_u32")]
+        fade_out_ms: u32,
+    },
     None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SegmentGuideSlice {
+    pub src_video: String,
+    pub start_frame: u32,
+    pub out_path: String,
 }
 
 fn default_steps() -> u32 {
@@ -396,6 +474,7 @@ fn default_height() -> u32 {
 
 /// Single segment specification inside a [`SegmentedFilmPlan`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SegmentSpec {
     pub label: String,
     pub prompt: String,
@@ -414,6 +493,10 @@ pub struct SegmentSpec {
     pub ref_images: Vec<String>,
     #[serde(default)]
     pub guide_video: Option<String>,
+    #[serde(default)]
+    pub guide_slice: Option<SegmentGuideSlice>,
+    #[serde(default)]
+    pub rain_guide_prompt: bool,
     pub voice: SegmentVoice,
     /// Inclusive start frame kept when stitching (`0` or `cut` for front-trim; `1` for overlap drop).
     pub trim_start: u32,
@@ -429,6 +512,7 @@ pub struct SegmentSpec {
 /// Unified multi-segment film assembly plan covering both `talk.py` (sequential frame handoff)
 /// and `parts.py` / `g5_parts.py` / `myparts.py` / `parts3.py` / `rain2.py` (mid-pinned parts).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SegmentedFilmPlan {
     pub shot_id: String,
     pub target_frames: u32,
@@ -441,6 +525,10 @@ fn default_fps() -> u32 {
     DEFAULT_SEGMENT_FPS
 }
 
+fn norm_plan_key(raw: &str) -> String {
+    raw.trim().replace('\\', "/")
+}
+
 impl SegmentedFilmPlan {
     pub fn validate(&self) -> Result<(), String> {
         if self.segments.is_empty() {
@@ -450,12 +538,18 @@ impl SegmentedFilmPlan {
             return Err("target_frames and fps must be >= 1".to_string());
         }
         let mut kept_sum = 0u32;
+        let mut seen_parts: BTreeSet<String> = BTreeSet::new();
+        let mut silence_lengths: BTreeMap<String, (u32, String)> = BTreeMap::new();
+
         for (idx, seg) in self.segments.iter().enumerate() {
             if seg.label.trim().is_empty() {
                 return Err(format!("segment[{idx}] label must not be empty"));
             }
             if seg.prompt.trim().is_empty() {
                 return Err(format!("segment '{}' prompt must not be empty", seg.label));
+            }
+            if seg.rain_guide_prompt {
+                effective_segment_prompt(seg)?;
             }
             if !is_valid_h3_frame_count(seg.render_frames) {
                 return Err(format!(
@@ -475,6 +569,37 @@ impl SegmentedFilmPlan {
                     seg.label, seg.trim_start, seg.trim_end, seg.render_frames
                 ));
             }
+            if seg.guide_video.is_some() && seg.guide_slice.is_some() {
+                return Err(format!(
+                    "segment '{}' cannot specify both guide_video and guide_slice",
+                    seg.label
+                ));
+            }
+            let part_key = norm_plan_key(&seg.part_video);
+            if part_key.is_empty() || !seen_parts.insert(part_key) {
+                return Err(format!(
+                    "segment '{}' duplicates part_video '{}' with another segment",
+                    seg.label, seg.part_video
+                ));
+            }
+            if let SegmentVoice::GenerateSilenceWav {
+                out_path,
+                extra_frames,
+            } = &seg.voice
+            {
+                let total_f = seg.render_frames.saturating_add(*extra_frames);
+                let key = norm_plan_key(out_path);
+                if let Some((prev_f, prev_lbl)) = silence_lengths.get(&key) {
+                    if *prev_f != total_f {
+                        return Err(format!(
+                            "segments '{}' ({prev_f}f) and '{}' ({total_f}f) share silence WAV out_path '{}' with different lengths; use distinct per-length filenames",
+                            prev_lbl, seg.label, out_path
+                        ));
+                    }
+                } else {
+                    silence_lengths.insert(key, (total_f, seg.label.clone()));
+                }
+            }
             if idx == 0
                 && matches!(
                     seg.first_image,
@@ -485,6 +610,23 @@ impl SegmentedFilmPlan {
                     "first segment '{}' cannot use FromPreviousSegmentLastUsedFrame",
                     seg.label
                 ));
+            }
+            if idx > 0 {
+                let prev = &self.segments[idx - 1];
+                let shares_seam_frame = match &seg.first_image {
+                    Some(SegmentFirstImage::FromPreviousSegmentLastUsedFrame { .. }) => true,
+                    Some(SegmentFirstImage::File { path }) => prev
+                        .last_image
+                        .as_deref()
+                        .is_some_and(|lp| norm_plan_key(lp) == norm_plan_key(path)),
+                    None => false,
+                };
+                if shares_seam_frame && seg.trim_start == 0 {
+                    return Err(format!(
+                        "segment '{}' shares seam frame with previous segment '{}': trim_start must be >= 1 to avoid duplicating the seam frame",
+                        seg.label, prev.label
+                    ));
+                }
             }
             kept_sum = kept_sum.saturating_add(seg.trim_end - seg.trim_start);
         }

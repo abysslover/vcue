@@ -11,6 +11,8 @@ mod render_batch_prepare;
 pub mod render_batch_queue;
 mod render_batch_resume;
 pub mod segmented_film_assembly;
+mod segmented_film_emit;
+mod segmented_film_meta;
 mod segmented_film_stitch;
 pub mod still_image_correction;
 mod still_image_correction_jobs;
@@ -71,11 +73,14 @@ pub use render_batch_queue::{
     MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
 };
 pub use segmented_film_assembly::{
-    build_segmented_film_jobs, detect_speech_frame_span, extract_segment_frame_png,
-    h3_grid_frames, plan_talk_segment_bounds, plan_two_part_mid_pin_trims,
-    register_stitched_segmented_take, slice_guide_video_segment, stitch_segmented_film,
-    write_silent_wav, write_talk_speech_wav, RegisteredSegmentedTake, SegmentAssemblyProvenance,
-    SegmentFirstImage, SegmentProvenanceEntry, SegmentSpec, SegmentVoice, SegmentedFilmPlan,
+    build_segmented_film_jobs, detect_speech_frame_span, effective_segment_prompt,
+    extract_segment_frame_png, h3_grid_frames, plan_and_emit_segmented_film_jobs,
+    plan_talk_segment_bounds, plan_talk_segment_bounds_with_overrides,
+    plan_two_part_mid_pin_trims, probe_comfy_mp4_metadata, register_stitched_segmented_take,
+    slice_guide_video_segment, stitch_segmented_film, validate_safe_plan_write_path,
+    verify_silent_wav_file, write_silent_wav, write_talk_speech_wav, EmitSegmentedJobsReport,
+    ProbedComfySegmentMeta, RegisteredSegmentedTake, SegmentAssemblyProvenance, SegmentFirstImage,
+    SegmentGuideSlice, SegmentProvenanceEntry, SegmentSpec, SegmentVoice, SegmentedFilmPlan,
     SpeechFrameSpan, StitchedFilmReport, TalkSegmentBounds, DEFAULT_SEGMENT_FPS,
     DEFAULT_SILENCE_CHANNELS, DEFAULT_SILENCE_SAMPLE_RATE, DEFAULT_SPEECH_FADE_OUT_MS,
     DEFAULT_SPEECH_RMS_THRESHOLD,
