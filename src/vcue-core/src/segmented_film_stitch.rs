@@ -404,8 +404,10 @@ pub fn stitch_segmented_film(
         }
         if let Some(ref meta) = probed_meta {
             let role_prefix = format!("seg:{}:", seg.label);
+            let mut declared_roles: BTreeSet<&str> = BTreeSet::new();
             for ri in &role_inputs {
                 let short_role = ri.role.strip_prefix(&role_prefix).unwrap_or(&ri.role);
+                declared_roles.insert(short_role);
                 let cur20 = &ri.sha256[..20.min(ri.sha256.len())];
                 match meta.role_media_names.get(short_role) {
                     Some(emb_name) => match extract_mg_sha20_prefix(emb_name) {
@@ -417,15 +419,10 @@ pub fn stitch_segmented_film(
                                         "reused segment: current '{short_role}' ({cur20}) differs from embedded graph input '{emb_name}'"
                                     ));
                                 } else {
-                                    let stale_chain =
-                                        collect_stale_handoff_chain(plan, idx).join(", ");
+                                    let stale_chain = collect_stale_handoff_chain(plan, idx).join(", ");
                                     return Err(format!(
                                         "stale segment video: segment '{}' part_video '{}' was rendered with a different '{}' input (embedded '{emb_name}' != current sha256 prefix '{cur20}' for '{}'); remove '{}' and re-render segment(s): {stale_chain}",
-                                        seg.label,
-                                        seg.part_video,
-                                        short_role,
-                                        ri.path,
-                                        seg.part_video
+                                        seg.label, seg.part_video, short_role, ri.path, seg.part_video
                                     ));
                                 }
                             }
@@ -437,12 +434,42 @@ pub fn stitch_segmented_film(
                             ));
                         }
                     },
+                    None if !is_reused && !meta.role_media_names.is_empty() => {
+                        let stale_chain = collect_stale_handoff_chain(plan, idx).join(", ");
+                        return Err(format!(
+                            "stale segment video: segment '{}' part_video '{}' is missing planned '{}' input ('{}') in embedded ComfyUI graph; remove '{}' and re-render segment(s): {stale_chain}",
+                            seg.label, seg.part_video, short_role, ri.path, seg.part_video
+                        ));
+                    }
                     None => {
                         metadata_verified = false;
                         extra_notes.push(format!(
                             "unverified input '{short_role}': not found in embedded ComfyUI graph"
                         ));
                     }
+                }
+            }
+            let missing_reused_short: BTreeSet<&str> = missing_reused_roles
+                .iter()
+                .map(|r| r.strip_prefix(&role_prefix).unwrap_or(r.as_str()))
+                .collect();
+            for (emb_role, emb_name) in &meta.role_media_names {
+                if declared_roles.contains(emb_role.as_str())
+                    || missing_reused_short.contains(emb_role.as_str())
+                {
+                    continue;
+                }
+                if is_reused {
+                    metadata_verified = false;
+                    extra_notes.push(format!(
+                        "reused segment: embedded graph has extra input '{emb_role}' ('{emb_name}') not declared in current plan"
+                    ));
+                } else {
+                    let stale_chain = collect_stale_handoff_chain(plan, idx).join(", ");
+                    return Err(format!(
+                        "stale segment video: segment '{}' part_video '{}' was rendered with extra '{}' input (embedded '{emb_name}') not in current plan; remove '{}' and re-render segment(s): {stale_chain}",
+                        seg.label, seg.part_video, emb_role, seg.part_video
+                    ));
                 }
             }
         }
