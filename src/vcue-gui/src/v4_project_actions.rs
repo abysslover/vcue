@@ -19,8 +19,8 @@ use vcue_audio::{AudioSinkBackend, AudioSyncClock, ChapterAudioPlayer};
 use vcue_core::{
     add_character_sheet_to_project, add_line_to_project, add_shot_to_project,
     adjust_shot_duration, create_blank_v4_project, create_project_from_markdown_plan,
-    delete_line_from_project, delete_shot_from_project, import_director_to_v4,
-    import_markdown_plan_into_project, load_v4_workspace_recovering_history, move_shot_in_project,
+    create_project_from_markdown_plan_no_fsync, delete_line_from_project, delete_shot_from_project,
+    import_director_to_v4, load_v4_workspace_recovering_history, move_shot_in_project,
     validate_chapter_line_timings,
 };
 use vcue_job::ModelCatalog;
@@ -48,7 +48,7 @@ fn sanitize_dir_stem(raw: &str, fallback: &str) -> String {
     }
 }
 
-fn next_unique_project_dir(base_dir: &Path, stem: &str, suffix: &str) -> PathBuf {
+pub(crate) fn next_unique_project_dir(base_dir: &Path, stem: &str, suffix: &str) -> PathBuf {
     let clean = sanitize_dir_stem(stem, "vcue");
     let first = base_dir.join(format!("{clean}_{suffix}"));
     if !first.join(PROJECT_V4_FILENAME).exists() && !first.exists() {
@@ -77,7 +77,16 @@ pub(crate) fn preserve_path_verbatim(path: &Path) -> PathBuf {
 impl WorkbenchState {
     pub(crate) fn save_prefs_best_effort(&self) {
         if should_use_user_prefs() {
-            let _ = self.prefs.save();
+            if self.v0.async_io_enabled {
+                let prefs = self.prefs.clone();
+                let _ = std::thread::Builder::new()
+                    .name("vcue-prefs-save".to_string())
+                    .spawn(move || {
+                        let _ = prefs.save();
+                    });
+            } else {
+                let _ = self.prefs.save();
+            }
         }
     }
 
@@ -135,6 +144,10 @@ impl WorkbenchState {
     /// Reload workspace state live from `new_dir` while preserving i18n, prefs, theme, and
     /// headless audio backend setting.
     pub(crate) fn reload_workspace_dir(&mut self, new_dir: &Path) {
+        if self.v0.async_io_enabled {
+            self.request_workspace_load_async(new_dir);
+            return;
+        }
         self.cancel_active_bg_job();
         self.async_ui.lico_verify_worker.cancel();
         self.async_ui.chapter_mix_worker.cancel();
@@ -239,9 +252,15 @@ impl WorkbenchState {
             self.refresh_change_impact_async();
             let restored = self.history.playhead_frame;
             self.sync_shot_context_inner(Some(restored), !large_ws);
-            self.refresh_selected_sheet_views();
+            if self.active_tab == WorkbenchTab::Characters {
+                self.refresh_selected_sheet_views();
+            }
             self.reset_bgm_and_remarks_for_workspace();
-            self.ensure_v0_waveform_cached();
+            if large_ws {
+                self.request_v0_waveform_async();
+            } else {
+                self.ensure_v0_waveform_cached();
+            }
             self.sync_v0_script_autoscroll();
             self.sync_disk_watch_stamps();
         } else if missing_project {
@@ -363,6 +382,10 @@ impl WorkbenchState {
     ///   without ever overwriting existing projects and switches live into it.
     /// - Inside a loaded project: imports into the current project with Undo snapshot support.
     pub(crate) fn import_markdown_plan_file(&mut self, plan_path: &Path) {
+        if self.v0.async_io_enabled {
+            self.start_async_markdown_import(plan_path);
+            return;
+        }
         if !plan_path.is_file() {
             let msg = format!("Plan file not found: {}", plan_path.display());
             self.status_line = self.i18n.tf("status.error", &[("message", &msg)]);
@@ -383,25 +406,10 @@ impl WorkbenchState {
                     .unwrap_or_else(|| PathBuf::from("."))
             };
             let new_dir = next_unique_project_dir(&base, stem, "project");
-            match create_project_from_markdown_plan(plan_path, &new_dir) {
-                Ok((_proj, _hist, summary)) => {
-                    self.reload_workspace_dir(&new_dir);
-                    self.record_recent_plan(plan_path);
-                    self.active_tab = WorkbenchTab::Main;
-                    self.selected_shot = 0;
-                    self.selected_line = 0;
-                    self.shot_scroll = 0;
-                    self.line_scroll = 0;
-                    let (s_shots, s_chars, s_lines, s_dir) = (
-                        summary.shots_imported.to_string(),
-                        summary.characters_imported.to_string(),
-                        summary.lines_imported.to_string(),
-                        new_dir.display().to_string(),
-                    );
-                    self.status_line = self.i18n.tf(
-                        "status.plan_created",
-                        &[("shots", &s_shots), ("chars", &s_chars), ("lines", &s_lines), ("dir", &s_dir)],
-                    );
+            match create_project_from_markdown_plan_no_fsync(plan_path, &new_dir) {
+                Ok((proj, hist, summary, sync_paths)) => {
+                    self.async_ui.fsync_worker.request(sync_paths);
+                    self.apply_created_md_project_in_memory(&new_dir, plan_path, proj, hist, summary);
                 }
                 Err(e) => {
                     self.status_line = self.i18n.tf("status.error", &[("message", &e)]);
@@ -418,40 +426,7 @@ impl WorkbenchState {
                 return;
             }
         };
-        match import_markdown_plan_into_project(&mut self.project, &mut self.history, &raw) {
-            Ok(summary) => {
-                let kept_plan = preserve_path_verbatim(plan_path);
-                self.history.source_plan_path = Some(kept_plan.to_string_lossy().into_owned());
-                self.record_recent_plan(&kept_plan);
-                self.note_non_text_mutation();
-                self.selected_shot = 0;
-                self.selected_line = 0;
-                self.selected_sheet = 0;
-                self.shot_scroll = 0;
-                self.line_scroll = 0;
-                self.line_audio_cache =
-                    build_line_audio_cache(&self.workspace_dir, &self.project);
-                self.prefilter_cache =
-                    run_line_prefilter_cache(&self.workspace_dir, &self.project);
-                self.bgm_prefilter_cache =
-                    run_bgm_prefilter_cache(&self.workspace_dir, &self.project);
-                self.refresh_tier_summary();
-                self.dirty = true;
-                let _ = self.persist_workspace();
-                self.refresh_change_impact_async();
-                self.sync_shot_context(Some(0));
-                self.refresh_selected_sheet_views();
-                let s_shots = summary.shots_imported.to_string();
-                let s_lines = summary.lines_imported.to_string();
-                self.status_line = self.i18n.tf(
-                    "status.plan_imported",
-                    &[("shots", &s_shots), ("lines", &s_lines)],
-                );
-            }
-            Err(e) => {
-                self.status_line = self.i18n.tf("status.error", &[("message", &e)]);
-            }
-        }
+        self.apply_parsed_md_into_loaded_project(plan_path, &raw);
     }
 
     pub(crate) fn import_episode_folder(&mut self, src_dir: &Path) {

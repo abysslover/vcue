@@ -733,5 +733,11 @@
   "status.target_removed_external": "Cancelled: target was removed by an external update",
   "status.video_expanded": "Expanded video pane (F or Esc to restore)",
   "status.video_restored": "Restored normal layout",
-  "video.expand.exit_btn": "Restore (F/Esc)"
+  "video.expand.exit_btn": "Restore (F/Esc)",
+  "status.loading_workspace": "Loading workspace in background...",
+  "status.loading_md": "Loading Markdown plan (.md) in background...",
+  "status.external_picker_open": "Waiting for system file dialog...",
+  "v0.wave.loading": "Computing waveform in background...",
+  "loading.title": "Opening VCUE Workspace",
+  "loading.subtitle": "Reading project data in the background. The window stays responsive."
 }

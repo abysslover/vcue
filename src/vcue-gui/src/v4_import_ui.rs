@@ -449,7 +449,12 @@ impl WorkbenchState {
             return;
         };
         let kind = fp.kind;
+        let is_folder = fp.is_folder_mode();
         let start_dir = fp.current_dir.to_string_lossy().into_owned();
+        if self.v0.async_io_enabled {
+            self.start_async_external_picker(kind, is_folder, start_dir);
+            return;
+        }
         let zenity_flag = if kind == FilePickerKind::PlanMarkdown {
             if let Some(lp) = self
                 .prefs

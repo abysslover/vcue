@@ -131,6 +131,7 @@ impl Drop for WorkbenchState {
         self.proxy_prefetcher.reset();
         self.async_ui.impact_worker.cancel();
         self.async_ui.first_frame_worker.cancel();
+        self.async_ui.startup_workers.cancel_all();
         if let Some(ref job) = self.bg_job {
             job.request_cancel();
         }
@@ -353,13 +354,12 @@ impl WorkbenchState {
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
         if state.project_loaded {
+            state.v0.cached_large_ws = Some(large_ws);
             if large_ws { state.refresh_change_impact_async(); } else { state.refresh_change_impact(); }
             let restored_frame = state.history.playhead_frame;
             state.sync_shot_context_inner(Some(restored_frame), false);
-            state.refresh_selected_sheet_views();
-            state.refresh_blocking_eval();
             state.init_remarks_on_open();
-            state.ensure_v0_waveform_cached();
+            if large_ws { state.request_v0_waveform_async(); } else { state.ensure_v0_waveform_cached(); }
             state.sync_v0_script_autoscroll();
             state.sync_disk_watch_stamps();
         }

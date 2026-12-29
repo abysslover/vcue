@@ -733,5 +733,11 @@
   "status.target_removed_external": "외부 변경으로 대상이 삭제되어 동작을 취소했습니다",
   "status.video_expanded": "영상 칸 확대 (F 또는 Esc로 원래 배치 복원)",
   "status.video_restored": "원래 배치로 돌아왔습니다",
-  "video.expand.exit_btn": "축소 (F/Esc)"
+  "video.expand.exit_btn": "축소 (F/Esc)",
+  "status.loading_workspace": "작업 공간을 뒤에서 불러오는 중...",
+  "status.loading_md": "기획안(.md)을 뒤에서 불러오는 중...",
+  "status.external_picker_open": "시스템 파일 선택 창을 여는 중...",
+  "v0.wave.loading": "파형을 뒤에서 계산하는 중...",
+  "loading.title": "VCUE 작업 공간 여는 중",
+  "loading.subtitle": "프로젝트 데이터를 뒤에서 읽고 있습니다. 그동안에도 창이 정상 응답합니다."
 }

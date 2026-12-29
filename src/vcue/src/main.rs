@@ -321,7 +321,7 @@ fn main() {
                 let mut state = if launch.demo {
                     WorkbenchState::demo_with_lang(launch.root.as_deref(), launch.lang.as_deref())
                 } else {
-                    WorkbenchState::load_workspace_with_lang(
+                    WorkbenchState::new_loading_workspace(
                         launch.root.as_deref(),
                         launch.lang.as_deref(),
                     )

@@ -23,10 +23,16 @@ const V0_WAVEFORM_BUCKETS: usize = 640;
 impl WorkbenchState {
     /// Returns `true` when on-disk workspace media exceeds the fast-startup threshold (`16 MiB`).
     pub(crate) fn is_large_media_workspace(&self) -> bool {
-        self.project_loaded
-            && !self.is_demo
-            && estimate_workspace_media_bytes(&self.workspace_dir, &self.project)
-                > LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES
+        if !self.project_loaded || self.is_demo {
+            return false;
+        }
+        if self.v0.async_io_enabled {
+            if let Some(cached) = self.v0.cached_large_ws {
+                return cached;
+            }
+        }
+        estimate_workspace_media_bytes(&self.workspace_dir, &self.project)
+            > LARGE_WORKSPACE_MEDIA_THRESHOLD_BYTES
     }
 
     /// Lazily populate voice waveform envelopes, voice DSP prefilter reports, and BGM prefilter
@@ -304,8 +310,13 @@ impl WorkbenchState {
 
     /// Refresh V0 Main Screen state when switching onto `WorkbenchTab::Main`.
     pub(crate) fn on_select_main_tab(&mut self) {
-        self.ensure_v0_waveform_cached();
-        self.ensure_proxy_frame_sync(self.playhead_frame);
+        if self.v0.async_io_enabled || self.is_large_media_workspace() {
+            self.request_v0_waveform_async();
+            self.request_proxy_frame_async(self.playhead_frame);
+        } else {
+            self.ensure_v0_waveform_cached();
+            self.ensure_proxy_frame_sync(self.playhead_frame);
+        }
         self.refresh_review_fallback_first_frame();
         self.refresh_v0_blocking_fallback();
         self.sync_v0_script_autoscroll();

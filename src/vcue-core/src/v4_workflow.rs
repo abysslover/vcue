@@ -180,6 +180,15 @@ pub fn save_v4_workspace_pair(
     project: &ProjectV4,
     history: &ProjectHistoryV4,
 ) -> Result<(), String> {
+    save_v4_workspace_pair_with_fsync(root, project, history, true).map(|_| ())
+}
+
+pub(crate) fn save_v4_workspace_pair_with_fsync(
+    root: &Path,
+    project: &ProjectV4,
+    history: &ProjectHistoryV4,
+    fsync_inline: bool,
+) -> Result<Vec<PathBuf>, String> {
     project
         .validate()
         .map_err(|e| format!("refusing to save invalid project: {e}"))?;
@@ -192,7 +201,7 @@ pub fn save_v4_workspace_pair(
     fs::create_dir_all(root)
         .map_err(|e| format!("create workspace dir {}: {e}", root.display()))?;
     let _lock = WorkspaceLockGuard::acquire(root)?;
-    save_v4_workspace_pair_unlocked(root, project, history)
+    save_v4_workspace_pair_unlocked_with_fsync(root, project, history, fsync_inline)
 }
 
 pub(crate) fn save_v4_workspace_pair_unlocked(

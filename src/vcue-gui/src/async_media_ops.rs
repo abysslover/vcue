@@ -398,7 +398,11 @@ impl WorkbenchState {
     /// Fast structural impact on the window thread (`< 1ms`, 0 media reads) + background full
     /// on-disk SHA-256 verification via `ChangeImpactWorker` guarded by request ID.
     pub(crate) fn refresh_change_impact_async(&mut self) {
-        self.refresh_change_impact_fast();
+        if self.v0.async_io_enabled {
+            self.change_impact = self.project.compute_change_impact();
+        } else {
+            self.refresh_change_impact_fast();
+        }
         if !self.is_demo && self.project_loaded {
             self.async_ui
                 .impact_worker
@@ -783,6 +787,9 @@ impl WorkbenchState {
             changed = true;
         }
         if self.poll_fsync_completion() {
+            changed = true;
+        }
+        if self.poll_startup_workers() {
             changed = true;
         }
         changed

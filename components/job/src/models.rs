@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 use vcue_model::{
-    contains_middle_dot, load_json, save_json_atomic, sha256_bytes, QualityTier, SaveReport,
+    contains_middle_dot, load_json, save_json_atomic, save_json_atomic_no_fsync, sha256_bytes,
+    QualityTier, SaveReport,
 };
 
 pub const SCHEMA_MODELS_V1: &str = "vcue.models/v1";
@@ -170,6 +171,11 @@ impl ModelCatalog {
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> JobResult<SaveReport> {
         self.validate()?;
         save_json_atomic(path, self).map_err(JobError::Model)
+    }
+
+    pub fn save_atomic_no_fsync(&self, path: impl AsRef<Path>) -> JobResult<SaveReport> {
+        self.validate()?;
+        save_json_atomic_no_fsync(path, self).map_err(JobError::Model)
     }
 
     pub fn profile(&self, stage: ModelStage, tier: QualityTier) -> Option<&ModelProfile> {

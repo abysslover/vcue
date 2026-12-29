@@ -148,7 +148,8 @@ pub use v4_pipeline::{
 pub use v4_pipeline_audio::{run_chapter_prefilter, ChapterPrefilterReport};
 pub use v4_pipeline_backends::{collect_shot_recipe_inputs, collect_shot_recipe_inputs_for_tier};
 pub use v4_plan_import::{
-    create_project_from_markdown_plan, import_markdown_plan_into_project,
+    create_project_from_markdown_plan, create_project_from_markdown_plan_no_fsync,
+    import_markdown_plan_into_project,
     parse_markdown_chapter_plan, ParsedChapterPlan, ParsedCharacter, ParsedLine, ParsedShot,
     PlanImportSummary,
 };

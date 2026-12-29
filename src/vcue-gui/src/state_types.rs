@@ -306,6 +306,9 @@ pub struct V0MainState {
     pub review_jump_visible: std::cell::Cell<Option<bool>>,
     pub expanded_notice_rendered: std::cell::Cell<bool>,
     pub last_audio_error: Option<String>,
+    pub startup_loading: bool,
+    pub async_io_enabled: bool,
+    pub cached_large_ws: Option<bool>,
 }
 
 impl V0MainState {
@@ -339,5 +342,7 @@ impl V0MainState {
         self.review_jump_visible.set(None);
         self.expanded_notice_rendered.set(false);
         self.last_audio_error = None;
+        self.startup_loading = false;
+        self.cached_large_ws = None;
     }
 }

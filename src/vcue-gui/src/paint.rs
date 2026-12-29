@@ -102,7 +102,18 @@ pub fn render_to_buffer(
 
     let content_rect: Rect = [content_left, content_top, content_right, content_bottom];
 
-    if state.missing_project && !state.is_demo && state.load_errors.is_empty() {
+    if state.v0.startup_loading && !state.project_loaded {
+        crate::v4_startup_ops::paint_loading_screen(
+            state,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            content_rect,
+        );
+    } else if state.missing_project && !state.is_demo && state.load_errors.is_empty() {
         paint_welcome_screen(state, controls, fs, swash, buf, width, height, content_rect);
     } else {
         match state.active_tab {

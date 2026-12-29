@@ -11,7 +11,7 @@ use crate::v4_plan_sections::{
     split_sections, DEFAULT_SHOT_SECS,
 };
 use crate::v4_plan_text::{sanitize_plan_text, slugify_ascii, strip_md_inline, SectionKind};
-use crate::v4_workflow::save_v4_workspace_pair;
+use crate::v4_workflow::save_v4_workspace_pair_with_fsync;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -496,6 +496,26 @@ pub fn create_project_from_markdown_plan(
     plan_path: &Path,
     out_dir: &Path,
 ) -> Result<(ProjectV4, ProjectHistoryV4, PlanImportSummary), String> {
+    let (project, history, summary, _) =
+        create_project_from_markdown_plan_inner(plan_path, out_dir, true)?;
+    Ok((project, history, summary))
+}
+
+/// Same as `create_project_from_markdown_plan`, but skips inline `fsync()` and returns the
+/// written file paths so the GUI's background `WorkspaceFsyncWorker` can persist durability
+/// off the interactive UI thread.
+pub fn create_project_from_markdown_plan_no_fsync(
+    plan_path: &Path,
+    out_dir: &Path,
+) -> Result<(ProjectV4, ProjectHistoryV4, PlanImportSummary, Vec<PathBuf>), String> {
+    create_project_from_markdown_plan_inner(plan_path, out_dir, false)
+}
+
+fn create_project_from_markdown_plan_inner(
+    plan_path: &Path,
+    out_dir: &Path,
+    fsync_inline: bool,
+) -> Result<(ProjectV4, ProjectHistoryV4, PlanImportSummary, Vec<PathBuf>), String> {
     if out_dir.join(PROJECT_V4_FILENAME).exists() {
         return Err(format!(
             "refusing to overwrite existing {}: target directory '{}' already contains a VCUE v4 project",
@@ -588,14 +608,22 @@ pub fn create_project_from_markdown_plan(
     fs::copy(plan_path, &copied_plan_path)
         .map_err(|e| format!("copy plan to '{}': {e}", copied_plan_path.display()))?;
 
-    save_v4_workspace_pair(out_dir, &project, &history)?;
+    let mut sync_paths = save_v4_workspace_pair_with_fsync(out_dir, &project, &history, fsync_inline)?;
+    sync_paths.push(copied_plan_path.clone());
 
     let models_path = out_dir.join(MODELS_V1_FILENAME);
     if !models_path.exists() {
         let catalog = ModelCatalog::default_pre_gpu();
-        catalog
-            .save_atomic(&models_path)
-            .map_err(|e| format!("save {}: {e}", models_path.display()))?;
+        if fsync_inline {
+            catalog
+                .save_atomic(&models_path)
+                .map_err(|e| format!("save {}: {e}", models_path.display()))?;
+        } else {
+            catalog
+                .save_atomic_no_fsync(&models_path)
+                .map_err(|e| format!("save {}: {e}", models_path.display()))?;
+            sync_paths.push(models_path);
+        }
     }
 
     let summary = PlanImportSummary {
@@ -607,5 +635,5 @@ pub fn create_project_from_markdown_plan(
         total_frames: project.total_frames(),
         copied_plan_path: Some(copied_plan_path),
     };
-    Ok((project, history, summary))
+    Ok((project, history, summary, sync_paths))
 }

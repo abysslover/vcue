@@ -588,6 +588,29 @@ pub(crate) fn paint_v0_waveform_panel(
     rect(buf, width, height, ph_x.saturating_sub(1), wy0, 2, wh, 0xFFFF_FFFF);
     rect(buf, width, height, ph_x.saturating_sub(3), wy0, 6, 4, 0xFFFF_FFFF);
 
+    if state.is_waveform_loading() && wf.peaks.is_empty() {
+        let lbl = i18n.t("v0.wave.loading");
+        let pw = (controls.width(fs, lbl) + 16.0).min((wr[2] - wr[0] - 12.0).max(80.0));
+        let px = wr[0] + ((wr[2] - wr[0] - pw) * 0.5).max(6.0);
+        let py = wr[1] + ((wr[3] - wr[1] - 20.0) * 0.5).max(4.0);
+        rect(buf, width, height, px as i32, py as i32, pw as i32, 20, DB_BADGE_BG);
+        rect_border(buf, width, height, px as i32, py as i32, pw as i32, 20, 1, BORDER);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            px + 8.0,
+            py + 2.0,
+            (px + pw - 4.0) as i32,
+            lbl,
+            false,
+            78,
+            color_from_argb(TEXT_MUTED),
+        );
+    }
+
     rect_border(buf, width, height, wx0, wy0, ww, wh, 1, BORDER);
 
     // --- LEGEND ROW UNDERNEATH ---

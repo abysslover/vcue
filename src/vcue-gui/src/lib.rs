@@ -6,6 +6,8 @@
 
 mod async_media;
 mod async_media_ops;
+mod async_md_picker;
+mod async_startup;
 mod bg_poll;
 pub mod bg_worker;
 mod disk_save_guard;
@@ -46,6 +48,7 @@ mod v4_bgm_actions;
 mod v4_blocking_actions;
 mod v4_chapter_audio;
 mod v4_shot_audio_mix;
+mod v4_startup_ops;
 mod v4_demo;
 mod v4_first_frame_actions;
 mod v4_import_ui;

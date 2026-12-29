@@ -16,8 +16,10 @@ impl WorkbenchState {
             self.auto_saved_note = self.i18n.t("status.demo_save_disabled").to_string();
             return Ok(());
         }
-        if !self.project_loaded {
-            self.auto_saved_note = if self.missing_project {
+        if !self.project_loaded || self.v0.startup_loading {
+            self.auto_saved_note = if self.v0.startup_loading {
+                self.i18n.t("status.loading").to_string()
+            } else if self.missing_project {
                 self.i18n.t("status.no_project_note").to_string()
             } else {
                 self.i18n.t("status.save_blocked_note").to_string()
@@ -31,7 +33,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn persist_history_only(&mut self) {
-        if self.is_demo || !self.project_loaded {
+        if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return;
         }
         self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
@@ -47,7 +49,7 @@ impl WorkbenchState {
     /// Non-blocking coalesced `vcue_history.json` save off the UI thread (0 `fsync` stalls on
     /// `SelectShot` and seam-loop completion ticks; flushed cleanly on quit/drop/workspace save).
     pub(crate) fn persist_history_async(&mut self) {
-        if self.is_demo || !self.project_loaded {
+        if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return;
         }
         self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
@@ -62,7 +64,7 @@ impl WorkbenchState {
     /// Fast atomic-rename history write (no blocking `fsync` on the UI thread) used when
     /// recording `interrupted_job_note` during non-blocking background job dispatch.
     pub(crate) fn persist_history_fast(&mut self) {
-        if self.is_demo || !self.project_loaded {
+        if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return;
         }
         self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
@@ -260,6 +262,9 @@ impl WorkbenchState {
 
     /// Apply a UI `Action` and return `true` only when the application should exit (`Action::Quit`).
     pub fn apply_action(&mut self, action: Action) -> bool {
+        if self.v0.startup_loading && !Self::allows_action_during_startup_loading(&action) {
+            return false;
+        }
         if !matches!(action, Action::Quit | Action::ForceQuit | Action::ToggleVideoExpand) {
             self.pending_quit_confirm = false;
         }

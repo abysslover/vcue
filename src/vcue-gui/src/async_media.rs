@@ -1,10 +1,5 @@
-//! Non-blocking background workers for `vcue-gui` disk-heavy operations that must NEVER run on
-//! the interactive window thread:
-//! 1. `ChangeImpactWorker`: coalescing worker running `ProjectV4::compute_change_impact_on_disk`
-//!    with monotonic `req_id` staleness rejection so hot-reloads never freeze on 300+ MiB SHA-256.
-//! 2. `FirstFrameWorker`: coalescing worker decoding bounded first-frame / fallback PNG thumbnails
-//!    off the window thread with monotonic `req_id` staleness rejection.
-
+//! Non-blocking background workers for `vcue-gui` disk-heavy operations.
+use crate::async_startup::StartupWorkers;
 use crate::disk_save_guard::{FsyncQueue, WorkspaceFsyncWorker};
 use crate::lico_verify_worker::LicoVerifyWorker;
 use crate::state_types::DiskFileStamp;
@@ -39,6 +34,7 @@ pub(crate) struct AsyncUiState {
     pub fsync_worker: WorkspaceFsyncWorker,
     pub chapter_mix_worker: ChapterMixWorker,
     pub lico_verify_worker: LicoVerifyWorker,
+    pub startup_workers: StartupWorkers,
     pub proxy_loading_take_id: Option<String>,
     pub pending_project_reload_stamp: Option<DiskFileStamp>,
     pub pending_project_reload_at: Option<Instant>,
@@ -61,6 +57,7 @@ impl AsyncUiState {
             fsync_worker,
             chapter_mix_worker: ChapterMixWorker::new(),
             lico_verify_worker: LicoVerifyWorker::new(),
+            startup_workers: StartupWorkers::new(),
             proxy_loading_take_id: None,
             pending_project_reload_stamp: None,
             pending_project_reload_at: None,
@@ -80,6 +77,7 @@ impl AsyncUiState {
             || self.fsync_worker.needs_poll()
             || self.chapter_mix_worker.is_busy()
             || self.lico_verify_worker.is_busy()
+            || self.startup_workers.is_busy()
             || self.pending_project_reload_stamp.is_some()
             || self.pending_workspace_save
     }

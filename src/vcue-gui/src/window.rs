@@ -55,7 +55,8 @@ struct VcueApp {
 }
 
 impl VcueApp {
-    fn new(state: WorkbenchState) -> Self {
+    fn new(mut state: WorkbenchState) -> Self {
+        state.set_async_io_enabled(true);
         Self {
             state,
             window: None,
