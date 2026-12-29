@@ -7,6 +7,7 @@ mod director_schema;
 pub mod import_director;
 pub mod registry;
 mod render_batch_multi;
+mod render_batch_multi_state;
 mod render_batch_prepare;
 pub mod render_batch_queue;
 mod render_batch_resume;
