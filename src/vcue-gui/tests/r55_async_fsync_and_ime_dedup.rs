@@ -14,7 +14,8 @@
 
 use cosmic_text::{FontSystem, SwashCache};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -76,11 +77,13 @@ fn banner_metrics(state: &WorkbenchState) -> (usize, usize, bool) {
 fn criterion_2_autosaved_shows_saving_during_fsync_and_autosaved_only_after_completion() {
     let ws = fresh_ws("c2_saving_state");
     let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
-    state.set_fsync_test_delay(Duration::from_millis(220));
-    let before = state.fsync_completed_batches();
-
     state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
     state.apply_action(Action::SelectShot(0));
+    state.flush_background_fsync();
+    state.poll_background_tasks();
+    state.set_fsync_test_delay(Duration::from_millis(600));
+    let before = state.fsync_completed_batches();
+
     state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
     state.apply_action(Action::CommitText(" [저장중확인]".to_string()));
 
@@ -88,8 +91,8 @@ fn criterion_2_autosaved_shows_saving_during_fsync_and_autosaved_only_after_comp
     state.apply_action(Action::BlurTextInput);
     let blur_ms = t0.elapsed().as_millis();
     assert!(
-        blur_ms < 120,
-        "BlurTextInput must NOT block on 220ms background fsync (took {blur_ms}ms)"
+        blur_ms < 450,
+        "BlurTextInput must NOT block on 600ms background fsync (took {blur_ms}ms)"
     );
 
     // Immediately visible on disk via atomic rename, yet footer MUST NOT claim "자동 저장됨" yet!
@@ -331,5 +334,179 @@ fn ime_dedup_timestamp_is_refreshed_after_blur_save_completes() {
 
     state.flush_background_fsync();
     assert!(state.disk_save_error().is_none());
+    let _ = fs::remove_dir_all(&ws);
+}
+
+fn spawn_flock_holder(ws: &Path, hold_secs: f32) -> Child {
+    fs::create_dir_all(ws.join("work")).expect("create work dir");
+    let c = Command::new("flock")
+        .arg("work/.vcue_workspace.lock")
+        .args(["sleep", &format!("{hold_secs:.2}")])
+        .current_dir(ws)
+        .spawn()
+        .expect("spawn flock holder");
+    thread::sleep(Duration::from_millis(120));
+    c
+}
+
+#[test]
+fn v0041_lock_wait_retry_slow_fsync_updates_status_line_without_overwriting_newer_status() {
+    let ws = fresh_ws("v0041_lock_retry_status_line");
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
+    state.apply_action(Action::SelectShot(0));
+    state.flush_background_fsync();
+    state.poll_background_tasks();
+
+    // Part A: Lock held -> edit & blur defers -> retry while locked sets waiting status ->
+    // lock releases -> retry saves with slow fsync ("저장 중...") -> fsync completes ->
+    // BOTH auto_saved_note AND status_line transition from "저장 중..." to "자동 저장됨".
+    let mut holder = spawn_flock_holder(&ws, 0.7);
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    state.apply_action(Action::CommitText(" [잠금대기1]".to_string()));
+    state.apply_action(Action::BlurTextInput);
+    assert!(state.has_pending_workspace_save(), "save must defer while external lock is held");
+
+    // Let one retry attempt fire while lock is still held so status_line becomes save_waiting_lock.
+    thread::sleep(Duration::from_millis(300));
+    state.poll_background_tasks();
+    assert_eq!(state.status_line, state.i18n.t("status.save_waiting_lock"));
+
+    // Wait for flock holder (and its child `sleep`) to exit so the OS flock fd is actually released,
+    // and inject slow fsync delay before the next retry fires.
+    let _ = holder.wait();
+    state.set_fsync_test_delay(Duration::from_millis(250));
+    let b0 = state.fsync_completed_batches();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state.has_pending_workspace_save() && Instant::now() < deadline {
+        state.poll_background_tasks();
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(!state.has_pending_workspace_save(), "deferred save must succeed once lock releases");
+    assert!(state.is_fsync_busy(), "slow fsync must still be in flight");
+    assert_eq!(state.auto_saved_note, state.i18n.t("status.saving"));
+    assert_eq!(
+        state.status_line,
+        state.i18n.t("status.saving"),
+        "status_line temporarily reflects '저장 중...' while fsync is in flight"
+    );
+
+    assert!(wait_until_fsync_batches_gt(&mut state, b0, Duration::from_secs(3)));
+    assert!(
+        state.poll_background_tasks(),
+        "poll_background_tasks must trigger redraw when fsync finishes"
+    );
+    assert!(!state.is_fsync_busy());
+    assert_eq!(state.auto_saved_note, state.i18n.t("status.autosaved"));
+    assert_eq!(
+        state.status_line,
+        state.i18n.t("status.autosaved"),
+        "status_line MUST NOT remain stuck on '저장 중...' after fsync completes"
+    );
+
+    // Part B: Same lock wait -> retry -> slow fsync, EXCEPT another user action writes a new
+    // status_line before fsync completes. Completing fsync MUST preserve the newer status_line.
+    state.set_fsync_test_delay(Duration::ZERO);
+    let mut holder2 = spawn_flock_holder(&ws, 0.7);
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    state.apply_action(Action::CommitText(" [잠금대기2]".to_string()));
+    state.apply_action(Action::BlurTextInput);
+    assert!(state.has_pending_workspace_save());
+
+    thread::sleep(Duration::from_millis(300));
+    state.poll_background_tasks();
+    assert_eq!(state.status_line, state.i18n.t("status.save_waiting_lock"));
+
+    let _ = holder2.wait();
+    state.set_fsync_test_delay(Duration::from_millis(250));
+    let b1 = state.fsync_completed_batches();
+
+    let deadline2 = Instant::now() + Duration::from_secs(3);
+    while state.has_pending_workspace_save() && Instant::now() < deadline2 {
+        state.poll_background_tasks();
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(state.is_fsync_busy());
+    assert_eq!(state.status_line, state.i18n.t("status.saving"));
+
+    // User performs another action that sets status_line while fsync is still running.
+    state.apply_action(Action::ToggleAudioOutput);
+    let user_status = state.status_line.clone();
+    assert_ne!(user_status, state.i18n.t("status.saving"));
+
+    assert!(wait_until_fsync_batches_gt(&mut state, b1, Duration::from_secs(3)));
+    state.poll_background_tasks();
+    assert_eq!(state.auto_saved_note, state.i18n.t("status.autosaved"));
+    assert_eq!(
+        state.status_line, user_status,
+        "fsync completion MUST NOT overwrite a status_line written by a newer user action"
+    );
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn v0041_history_save_worker_enqueues_fsync_before_clearing_busy_so_quit_catches_error() {
+    let ws = fresh_ws("v0041_history_handoff_order");
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
+    state.flush_background_fsync();
+    state.poll_background_tasks();
+
+    state.set_fsync_test_delay(Duration::from_millis(120));
+    state.inject_next_fsync_error_for_test("simulated EIO on history fsync".to_string());
+
+    // SelectShot dispatches HistorySaveWorker -> FsyncQueue. Immediately quitting must never slip
+    // through an idle gap between HistorySaveWorker clearing `writing` and FsyncQueue enqueueing.
+    state.apply_action(Action::SelectShot(1));
+    assert!(
+        !state.apply_action(Action::Quit),
+        "first Quit MUST catch the background fsync error handed off from HistorySaveWorker"
+    );
+    assert!(state.pending_quit_confirm);
+    let err = state
+        .disk_save_error()
+        .expect("disk_save_error must report history fsync failure");
+    assert!(err.contains("simulated EIO on history fsync"), "got: {err}");
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn v0041_blur_does_not_revive_expired_suppressed_ime_commit() {
+    let ws = fresh_ws("v0041_ime_no_revive_expired");
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
+    state.apply_action(Action::SelectShot(0));
+
+    // Step 1: Compose preedit "끝" and blur so suppressed_ime_commit = Some(("끝", t0)),
+    // simulating an OS that never sends a trailing Ime::Commit("끝").
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    state.apply_action(Action::SelectAllText);
+    state.apply_action(Action::CommitText("초기".to_string()));
+    state.apply_action(Action::SetImePreedit(Some("끝".to_string())));
+    state.apply_action(Action::BlurTextInput);
+
+    // Step 2: Let IME_DEDUP_WINDOW (800ms) expire.
+    thread::sleep(Duration::from_millis(860));
+
+    // Step 3: Focus and blur WITHOUT any IME preedit; this blur MUST NOT revive the expired "끝".
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    state.apply_action(Action::BlurTextInput);
+
+    // Step 4: Focus and legitimately type "끝" -> MUST be accepted, not dropped as duplicate!
+    state.apply_action(Action::FocusTextInput(TextInputTarget::ShotTitle));
+    state.apply_action(Action::CommitText("끝".to_string()));
+    state.apply_action(Action::BlurTextInput);
+    state.flush_background_fsync();
+
+    let on_disk = ProjectV4::load(ws.join(PROJECT_V4_FILENAME)).expect("load disk project");
+    assert_eq!(
+        on_disk.shot(SAMPLE_SHOT1_ID).unwrap().title,
+        "초기끝끝",
+        "later legitimate input '끝' must NOT be dropped due to an expired suppression revived by blur"
+    );
+
     let _ = fs::remove_dir_all(&ws);
 }

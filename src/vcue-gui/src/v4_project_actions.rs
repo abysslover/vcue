@@ -156,6 +156,7 @@ impl WorkbenchState {
         self.last_dry_run_tickets = 0;
         self.review.reset_for_workspace();
         self.v0.reset_for_workspace();
+        self.async_ui.fsync_status_line_text = None;
 
         let was_null_audio = self.audio_player.state().backend == AudioSinkBackend::NullHeadless;
         let dir = new_dir.to_path_buf();
@@ -334,6 +335,7 @@ impl WorkbenchState {
         self.active_tab = WorkbenchTab::Main;
         self.review.reset_for_workspace();
         self.v0.reset_for_workspace();
+        self.async_ui.fsync_status_line_text = None;
         self.dirty = false;
         self.auto_saved_note = self.i18n.t("status.demo_save_disabled").to_string();
         self.status_line = self.i18n.t("status.demo_loaded").to_string();

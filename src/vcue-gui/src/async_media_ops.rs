@@ -75,11 +75,7 @@ impl WorkbenchState {
             .is_ok()
         {
             self.dirty = false;
-            self.refresh_auto_saved_note();
-            let waiting_lbl = self.i18n.t("status.save_waiting_lock").to_string();
-            if self.status_line == waiting_lbl || self.status_line.contains(&waiting_lbl) {
-                self.status_line = self.auto_saved_note.clone();
-            }
+            self.finish_retried_workspace_save_status();
             return true;
         }
         false
@@ -784,12 +780,8 @@ impl WorkbenchState {
             self.record_disk_save_error(err, true);
             changed = true;
         }
-        if self.async_ui.fsync_worker.take_completed_notice() {
-            let prev_note = self.auto_saved_note.clone();
-            self.refresh_auto_saved_note();
-            if self.auto_saved_note != prev_note {
-                changed = true;
-            }
+        if self.poll_fsync_completion() {
+            changed = true;
         }
         changed
     }

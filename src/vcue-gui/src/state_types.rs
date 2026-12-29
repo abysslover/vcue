@@ -245,6 +245,7 @@ pub struct TextCursorState {
     pub preferred_x: Option<f32>,
     pub internal_clipboard: String,
     pub(crate) suppressed_ime_commit: Option<(String, Instant)>,
+    pub(crate) suppressed_ime_pending_blur_refresh: bool,
     pub(crate) text_undo: Vec<(String, usize, Option<usize>)>,
     pub(crate) text_redo: Vec<(String, usize, Option<usize>)>,
     pub(crate) last_multiline_metrics: std::cell::Cell<Option<TextMultilineMetrics>>,
@@ -253,6 +254,11 @@ pub struct TextCursorState {
 impl TextCursorState {
     pub fn clear_selection(&mut self) {
         self.anchor = None;
+    }
+
+    pub(crate) fn clear_suppressed_ime_commit(&mut self) {
+        self.suppressed_ime_commit = None;
+        self.suppressed_ime_pending_blur_refresh = false;
     }
 
     pub fn reset_active(&mut self) {

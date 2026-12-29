@@ -453,7 +453,7 @@ impl WorkbenchState {
             Action::CommitText(txt) => self.action_commit_text(txt),
             Action::SetImePreedit(pre) => {
                 if pre.as_deref().is_some_and(|s| !s.is_empty()) {
-                    self.text_cursor.suppressed_ime_commit = None;
+                    self.text_cursor.clear_suppressed_ime_commit();
                 }
                 self.ime_preedit = if self.focused_text_input.is_some() { pre } else { None };
             }

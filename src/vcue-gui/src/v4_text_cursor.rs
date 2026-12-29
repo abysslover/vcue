@@ -85,6 +85,7 @@ impl WorkbenchState {
         }
         self.action_commit_text_raw(pre.clone());
         self.text_cursor.suppressed_ime_commit = Some((pre, Instant::now()));
+        self.text_cursor.suppressed_ime_pending_blur_refresh = true;
         true
     }
 
@@ -143,6 +144,8 @@ impl WorkbenchState {
         let already_focused = self.focused_text_input == Some(target);
         if !already_focused {
             self.action_focus_text_input(target);
+        } else {
+            self.text_cursor.suppressed_ime_pending_blur_refresh = false;
         }
         let Some(text) = self.active_text_for_target(target) else {
             return;
@@ -270,7 +273,7 @@ impl WorkbenchState {
         let Some(target) = self.focused_text_input else {
             return;
         };
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         if self.ime_preedit.is_some() {
             self.ime_preedit = None;
             return;
@@ -285,7 +288,7 @@ impl WorkbenchState {
         let Some(target) = self.focused_text_input else {
             return;
         };
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         if self.ime_preedit.is_some() {
             self.ime_preedit = None;
             return;
@@ -335,7 +338,7 @@ impl WorkbenchState {
             return;
         };
         self.ime_preedit = None;
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         let Some(text) = self.active_text_for_target(target) else {
             return;
         };
@@ -356,7 +359,7 @@ impl WorkbenchState {
             return;
         };
         self.ime_preedit = None;
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         let raw = match paste_from_system_clipboard() {
             OsClipboardPaste::Text(s) => s,
             OsClipboardPaste::EmptyOrNonText => return,
@@ -377,7 +380,7 @@ impl WorkbenchState {
             return;
         };
         self.ime_preedit = None;
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         let Some((prev_text, prev_pos, prev_anc)) = self.text_cursor.text_undo.pop() else {
             return;
         };
@@ -396,7 +399,7 @@ impl WorkbenchState {
             return;
         };
         self.ime_preedit = None;
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         let Some((next_text, next_pos, next_anc)) = self.text_cursor.text_redo.pop() else {
             return;
         };

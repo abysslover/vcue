@@ -159,6 +159,19 @@ impl WorkspaceFsyncWorker {
             .unwrap_or(false)
     }
 
+    /// True while a batch is queued/running OR an unpolled completion notice / error awaits the UI.
+    pub fn needs_poll(&self) -> bool {
+        let (lock, _) = &*self.state;
+        lock.lock()
+            .map(|g| {
+                !g.pending.is_empty()
+                    || g.syncing
+                    || g.completed_notice
+                    || g.last_error.is_some()
+            })
+            .unwrap_or(false)
+    }
+
     pub fn take_completed_notice(&self) -> bool {
         let (lock, _) = &*self.state;
         lock.lock()
@@ -247,8 +260,10 @@ impl WorkbenchState {
     }
 
     /// Returns true while a background history write or `fsync()` durability batch is in flight.
+    /// Checks `history_save_worker` before `fsync_worker` to match the handoff order
+    /// (`fsync_queue.request` before clearing `writing`) so there is never an idle gap.
     pub fn is_fsync_busy(&self) -> bool {
-        self.async_ui.fsync_worker.is_busy() || self.async_ui.history_save_worker.is_busy()
+        self.async_ui.history_save_worker.is_busy() || self.async_ui.fsync_worker.is_busy()
     }
 
     /// Returns true when a workspace save is waiting for an external process lock to release.
@@ -291,7 +306,54 @@ impl WorkbenchState {
             return Err(err);
         }
         self.refresh_auto_saved_note();
+        self.sync_tracked_fsync_status_line();
         Ok(())
+    }
+
+    /// Refresh `auto_saved_note` and replace any lock-waiting `status_line` after a deferred
+    /// workspace save succeeds, tracking `status_line` while `"Saving..."` awaits `fsync()`.
+    pub(crate) fn finish_retried_workspace_save_status(&mut self) {
+        self.refresh_auto_saved_note();
+        let waiting_lbl = self.i18n.t("status.save_waiting_lock").to_string();
+        if self.status_line == waiting_lbl || self.status_line.contains(&waiting_lbl) {
+            self.status_line = self.auto_saved_note.clone();
+            self.async_ui.fsync_status_line_text =
+                self.is_fsync_busy().then(|| self.status_line.clone());
+        }
+    }
+
+    /// Update `status_line` when background `fsync()` completes ONLY if `status_line` still
+    /// holds the `"Saving..."` text copied by `finish_retried_workspace_save_status()`.
+    pub(crate) fn sync_tracked_fsync_status_line(&mut self) -> bool {
+        let Some(tracked) = self.async_ui.fsync_status_line_text.as_deref() else {
+            return false;
+        };
+        if self.status_line != tracked {
+            self.async_ui.fsync_status_line_text = None;
+            return false;
+        }
+        if self.auto_saved_note != self.status_line {
+            self.status_line = self.auto_saved_note.clone();
+            self.async_ui.fsync_status_line_text = None;
+            return true;
+        }
+        false
+    }
+
+    /// Drain background `fsync()` completion notices and update `auto_saved_note` (plus any
+    /// tracked lock-retry `"Saving..."` `status_line`).
+    pub(crate) fn poll_fsync_completion(&mut self) -> bool {
+        let noticed = self.async_ui.fsync_worker.take_completed_notice();
+        let stale_tracked =
+            self.async_ui.fsync_status_line_text.is_some() && !self.is_fsync_busy();
+        if !noticed && !stale_tracked {
+            return false;
+        }
+        let prev_note = self.auto_saved_note.clone();
+        self.refresh_auto_saved_note();
+        let note_changed = self.auto_saved_note != prev_note;
+        let status_changed = self.sync_tracked_fsync_status_line();
+        note_changed || status_changed
     }
 
     pub(crate) fn flush_all_saves_before_quit(&mut self) -> Result<(), String> {

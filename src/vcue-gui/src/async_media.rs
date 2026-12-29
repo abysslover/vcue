@@ -47,6 +47,7 @@ pub(crate) struct AsyncUiState {
     pub audio_player_dirty: bool,
     pub preserve_live_audio_once: bool,
     pub external_diff_log: Vec<ExternalDiskDiff>,
+    pub fsync_status_line_text: Option<String>,
 }
 
 impl AsyncUiState {
@@ -68,6 +69,7 @@ impl AsyncUiState {
             audio_player_dirty: false,
             preserve_live_audio_once: false,
             external_diff_log: Vec::new(),
+            fsync_status_line_text: None,
         }
     }
 
@@ -75,7 +77,7 @@ impl AsyncUiState {
         self.impact_worker.is_busy()
             || self.first_frame_worker.is_busy()
             || self.history_save_worker.is_busy()
-            || self.fsync_worker.is_busy()
+            || self.fsync_worker.needs_poll()
             || self.chapter_mix_worker.is_busy()
             || self.lico_verify_worker.is_busy()
             || self.pending_project_reload_stamp.is_some()
@@ -509,6 +511,9 @@ impl HistorySaveWorker {
                         }
                         Err(e) => Some(format!("history save failed: {e}")),
                     };
+                    if !sync_paths.is_empty() {
+                        fsync_queue.request(sync_paths);
+                    }
                     let (lock, cv) = &*st2;
                     if let Ok(mut g) = lock.lock() {
                         if let Some(e) = err_msg {
@@ -516,9 +521,6 @@ impl HistorySaveWorker {
                         }
                         g.writing = false;
                         cv.notify_all();
-                    }
-                    if !sync_paths.is_empty() {
-                        fsync_queue.request(sync_paths);
                     }
                 }
             })

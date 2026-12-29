@@ -215,27 +215,45 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_blur_text_input(&mut self) {
-        self.action_blur_text_input_inner();
-        // Refresh the IME dedup window AFTER any synchronous disk save finishes so I/O latency
-        // never eats into `IME_DEDUP_WINDOW`.
-        if let Some((_, ref mut at)) = self.text_cursor.suppressed_ime_commit {
-            *at = Instant::now();
+        let had_fresh_pre_blur_suppress = self.text_cursor.suppressed_ime_pending_blur_refresh
+            && self
+                .text_cursor
+                .suppressed_ime_commit
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() <= IME_DEDUP_WINDOW);
+        self.text_cursor.suppressed_ime_pending_blur_refresh = false;
+        let committed_in_blur = self.action_blur_text_input_inner();
+        // Refresh the IME dedup window AFTER any synchronous disk save finishes ONLY when
+        // `suppressed_ime_commit` was armed by THIS blur transition (never revive a stale or
+        // expired entry from an earlier edit).
+        if committed_in_blur || had_fresh_pre_blur_suppress {
+            if let Some((_, ref mut at)) = self.text_cursor.suppressed_ime_commit {
+                *at = Instant::now();
+            }
+            self.text_cursor.suppressed_ime_pending_blur_refresh = false;
+        } else if self
+            .text_cursor
+            .suppressed_ime_commit
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > IME_DEDUP_WINDOW)
+        {
+            self.text_cursor.clear_suppressed_ime_commit();
         }
     }
 
-    fn action_blur_text_input_inner(&mut self) {
-        self.commit_active_ime_preedit_before_transition();
+    fn action_blur_text_input_inner(&mut self) -> bool {
+        let committed_preedit = self.commit_active_ime_preedit_before_transition();
         let was = self.focused_text_input.take();
         self.ime_preedit = None;
         self.text_edit_session_gen = None;
         self.text_cursor.reset_active();
         if was == Some(TextInputTarget::BlenderBinPath) {
             self.action_save_blender_bin_path();
-            return;
+            return committed_preedit;
         }
         if was == Some(TextInputTarget::LicoSessionInput) {
             self.action_save_lico_session();
-            return;
+            return committed_preedit;
         }
         if matches!(
             was,
@@ -245,7 +263,7 @@ impl WorkbenchState {
                 let _ = self.persist_workspace_or_defer();
                 self.refresh_change_impact_async();
             }
-            return;
+            return committed_preedit;
         }
         if was.is_some() && !self.is_demo && self.project_loaded && self.dirty {
             match self.persist_workspace_or_defer() {
@@ -260,7 +278,7 @@ impl WorkbenchState {
                 Err(_e) => {
                     self.dirty = true;
                     self.refresh_auto_saved_note();
-                    return;
+                    return committed_preedit;
                 }
             }
             self.refresh_change_impact_async();
@@ -268,6 +286,7 @@ impl WorkbenchState {
         if was.is_some() {
             self.status_line = self.i18n.t("status.text_done").to_string();
         }
+        committed_preedit
     }
 
     fn ensure_text_edit_undo(&mut self, label: String) {
@@ -475,6 +494,7 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_commit_text(&mut self, text: String) {
+        self.text_cursor.suppressed_ime_pending_blur_refresh = false;
         if let Some((sup, at)) = self.text_cursor.suppressed_ime_commit.take() {
             if at.elapsed() <= IME_DEDUP_WINDOW && sup == text {
                 self.ime_preedit = None;
@@ -509,7 +529,7 @@ impl WorkbenchState {
         let Some(target) = self.focused_text_input else {
             return;
         };
-        self.text_cursor.suppressed_ime_commit = None;
+        self.text_cursor.clear_suppressed_ime_commit();
         if self.ime_preedit.is_some() {
             self.ime_preedit = None;
             return;
