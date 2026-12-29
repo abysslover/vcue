@@ -501,6 +501,9 @@ impl WorkbenchState {
             }
             TextInputTarget::RemarkInput => {
                 self.remarks.input_text = next_text;
+                if self.remarks.input_text.trim().is_empty() {
+                    self.remarks.referenced_takes.clear();
+                }
             }
             TextInputTarget::LicoSessionInput => {
                 self.remarks.lico_session_input = next_text;

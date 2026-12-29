@@ -301,7 +301,9 @@ impl WorkbenchState {
                 }
                 Some(Action::SelectCompareTake(remap_compare(i)?))
             }
-            Action::SelectTake(ref tid) | Action::PreviewShotTake(ref tid) => {
+            Action::SelectTake(ref tid)
+            | Action::PreviewShotTake(ref tid)
+            | Action::InsertVersionToRemark(ref tid) => {
                 if !selected_shot_ok() {
                     return None;
                 }
@@ -419,7 +421,7 @@ impl WorkbenchState {
         let same_focus = matches!(
             (&action, self.focused_text_input),
             (Action::FocusTextInput(next) | Action::FocusTextInputAt(next, _, _), Some(cur)) if *next == cur
-        );
+        ) || matches!((&action, self.focused_text_input), (Action::InsertVersionToRemark(_), Some(TextInputTarget::RemarkInput)));
         if self.focused_text_input.is_some() && !same_focus {
             let snap = self.capture_pre_blur_snapshot();
             self.apply_action(Action::BlurTextInput);

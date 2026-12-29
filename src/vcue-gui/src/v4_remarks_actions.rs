@@ -17,7 +17,7 @@ use vcue_core::{
     set_remarks_lico_session, spawn_lico_remark_send, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
-use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext};
+use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext, RemarkTakeRef};
 use vcue_splice::RgbFrame;
 
 fn decode_prior_video_frame(
@@ -146,6 +146,45 @@ impl WorkbenchState {
             ((gf as f64 / fps) * 100.0).round() / 100.0
         });
 
+        let active_refs: Vec<RemarkTakeRef> = self
+            .remarks
+            .referenced_takes
+            .iter()
+            .filter(|r| self.remarks.input_text.contains(&r.take_id))
+            .cloned()
+            .map(|mut r| {
+                if let Some(tk) = self.project.take(&r.take_id) {
+                    if r.shot_id.is_none() {
+                        r.shot_id = Some(tk.shot_id.clone());
+                    }
+                    if r.video_path.is_none() {
+                        r.video_path = Some(tk.video.path.clone());
+                    }
+                }
+                r
+            })
+            .collect();
+
+        let (take_id, video_path, referenced_takes) = if let Some(first) = active_refs.first() {
+            (
+                Some(first.take_id.clone()),
+                first.video_path.clone(),
+                Some(active_refs),
+            )
+        } else if let Some(preview_take) = self.active_preview_take().filter(|t| {
+            shot_id
+                .as_deref()
+                .is_some_and(|sid| t.shot_id == sid)
+        }) {
+            (
+                Some(preview_take.id.clone()),
+                Some(preview_take.video.path.clone()),
+                None,
+            )
+        } else {
+            (None, None, None)
+        };
+
         let mut ctx = RemarkContext {
             tab,
             shot_id,
@@ -156,12 +195,13 @@ impl WorkbenchState {
             range_start_global,
             range_end_global,
             chapter_time_sec,
-            take_id: None,
-            video_path: None,
+            take_id,
+            video_path,
             audio_paths: None,
             bgm_candidate_id,
             bgm_label,
             bgm_pos_sec,
+            referenced_takes,
         };
         populate_remark_context_version(&self.project, &mut ctx, self.remarks.selected_about);
         ctx
@@ -345,6 +385,10 @@ impl WorkbenchState {
         match action {
             Action::SubmitRemark => {
                 self.action_submit_remark();
+                true
+            }
+            Action::InsertVersionToRemark(take_id) => {
+                self.action_insert_version_to_remark(&take_id);
                 true
             }
             Action::CycleRemarkAbout => {
@@ -557,6 +601,7 @@ impl WorkbenchState {
         ) {
             Ok((entry, store)) => {
                 self.remarks.input_text.clear();
+                self.remarks.referenced_takes.clear();
                 self.ime_preedit = None;
                 if self.focused_text_input == Some(TextInputTarget::RemarkInput) {
                     self.focused_text_input = None;

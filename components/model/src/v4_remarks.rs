@@ -89,6 +89,23 @@ impl RemarkAbout {
     }
 }
 
+/// Explicit video version reference attached to a remark (e.g. via "Add to Remark" in Tab 5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemarkTakeRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_id: Option<String>,
+    pub take_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_start_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_end_frame: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemarkContext {
@@ -121,6 +138,8 @@ pub struct RemarkContext {
     pub bgm_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm_pos_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referenced_takes: Option<Vec<RemarkTakeRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,6 +268,7 @@ mod tests {
                 bgm_candidate_id: None,
                 bgm_label: None,
                 bgm_pos_sec: None,
+                referenced_takes: None,
             },
             status: RemarkStatus::Open,
             about: None,

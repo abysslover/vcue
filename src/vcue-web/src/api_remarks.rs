@@ -342,6 +342,7 @@ fn handle_add_remark(
             .or_else(|| body.get("bgm_pos_sec"))
             .or_else(|| body.get("bgm_sec"))
             .and_then(Value::as_f64),
+        referenced_takes: None,
     };
 
     let (ws, is_demo, project) = load_latest_project(state);

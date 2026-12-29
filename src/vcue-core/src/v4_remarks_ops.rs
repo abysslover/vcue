@@ -151,22 +151,49 @@ pub fn load_remarks(workspace_dir: &Path) -> Result<RemarksStore, String> {
     RemarksStore::load(&path).map_err(|e| format!("failed to load {REMARKS_V1_FILENAME}: {e}"))
 }
 
-/// Stamp current media version metadata (`take_id`, `video_path`, `audio_paths`) onto `ctx`
-/// from `project` for V16 version-scoped remarks.
+/// Stamp current media version metadata (`take_id`, `video_path`, `audio_paths`, and any
+/// `referenced_takes` video paths) onto `ctx` from `project` for V16 version-scoped remarks.
 pub fn populate_remark_context_version(
     project: &ProjectV4,
     ctx: &mut RemarkContext,
     about: RemarkAbout,
 ) {
+    if let Some(ref mut refs) = ctx.referenced_takes {
+        for r in refs.iter_mut() {
+            if let Some(tk) = project.take(&r.take_id) {
+                if r.shot_id.is_none() {
+                    r.shot_id = Some(tk.shot_id.clone());
+                }
+                if r.video_path.is_none() {
+                    r.video_path = Some(tk.video.path.clone());
+                }
+            }
+        }
+        if ctx.take_id.is_none() {
+            if let Some(first) = refs.first() {
+                ctx.take_id = Some(first.take_id.clone());
+                if ctx.video_path.is_none() {
+                    ctx.video_path = first.video_path.clone();
+                }
+            }
+        }
+    }
+    if let Some(ref tid) = ctx.take_id {
+        if ctx.video_path.is_none() {
+            if let Some(tk) = project.take(tid) {
+                ctx.video_path = Some(tk.video.path.clone());
+            }
+        }
+    }
     if let Some(ref sid) = ctx.shot_id {
         if let Some(shot) = project.shot(sid) {
-            if let Some(tid) = shot.selected_take_id.as_deref() {
-                if let Some(tk) = project.take(tid) {
-                    if ctx.take_id.is_none() {
+            if ctx.take_id.is_none() {
+                if let Some(tid) = shot.selected_take_id.as_deref() {
+                    if let Some(tk) = project.take(tid) {
                         ctx.take_id = Some(tk.id.clone());
-                    }
-                    if ctx.video_path.is_none() {
-                        ctx.video_path = Some(tk.video.path.clone());
+                        if ctx.video_path.is_none() {
+                            ctx.video_path = Some(tk.video.path.clone());
+                        }
                     }
                 }
             }
@@ -478,6 +505,7 @@ pub fn carry_forward_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<Rem
     new_ctx.take_id = None;
     new_ctx.video_path = None;
     new_ctx.audio_paths = None;
+    new_ctx.referenced_takes = None;
 
     add_remark_with_about(
         workspace_dir,

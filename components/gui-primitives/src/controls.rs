@@ -84,6 +84,7 @@ pub enum Action {
     AdjustMusicTrackGainDb(i32),
     SelectTake(String),
     PreviewShotTake(String),
+    InsertVersionToRemark(String),
     ScrollShotVersions(i32),
     MarkHere,
     NudgeDefectStart(i32),

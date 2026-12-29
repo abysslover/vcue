@@ -104,11 +104,17 @@ fn paint_preview_and_timeline(
         paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
         paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
     } else {
-        let split_h = ((preview_bottom - y) * 0.48).max(72.0);
-        let preview_rect: Rect = [lx, y, lx + lw, y + split_h];
-        let versions_rect: Rect = [lx, y + split_h + 6.0, lx + lw, preview_bottom];
-        paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
-        paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
+        let avail_v = (preview_bottom - y).max(96.0);
+        if avail_v >= 166.0 {
+            let split_h = (avail_v * 0.45).max(72.0).min(avail_v - 94.0);
+            let preview_rect: Rect = [lx, y, lx + lw, y + split_h];
+            let versions_rect: Rect = [lx, y + split_h + 6.0, lx + lw, preview_bottom];
+            paint_review_viewport(state, &tl, controls, fs, swash, buf, width, height, preview_rect);
+            paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
+        } else {
+            let versions_rect: Rect = [lx, y, lx + lw, y + avail_v];
+            paint_shot_versions_panel(state, controls, fs, swash, buf, width, height, versions_rect);
+        }
     }
 
     // 6. Proportional Full-Chapter Scrub Bar (with cross-shot range highlight)

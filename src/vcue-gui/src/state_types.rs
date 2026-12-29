@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
 use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
 use vcue_gui_primitives::controls::TextInputTarget;
-use vcue_model::{ProjectV4, RemarkAbout, RemarkEntry};
+use vcue_model::{ProjectV4, RemarkAbout, RemarkEntry, RemarkTakeRef};
 use vcue_splice::RgbFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,7 @@ pub struct BgmUiState {
 #[derive(Clone, Debug, Default)]
 pub struct RemarksUiState {
     pub input_text: String,
+    pub referenced_takes: Vec<RemarkTakeRef>,
     pub selected_about: RemarkAbout,
     pub lico_session: Option<String>,
     pub lico_session_input: String,
@@ -201,6 +202,7 @@ pub struct RemarksUiState {
 impl RemarksUiState {
     pub fn reset_for_workspace(&mut self) {
         self.input_text.clear();
+        self.referenced_takes.clear();
         self.selected_about = RemarkAbout::Video;
         self.lico_session = None;
         self.lico_session_input.clear();

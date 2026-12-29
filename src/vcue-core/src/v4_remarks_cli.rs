@@ -299,6 +299,7 @@ pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> 
             bgm_candidate_id: args.get("bgm_id").and_then(value_as_string),
             bgm_label: args.get("bgm_label").and_then(value_as_string),
             bgm_pos_sec: args.get("bgm_sec").and_then(value_as_f64),
+            referenced_takes: None,
         };
         return match add_remark_with_about(root, &text, ctx, about_opt, None) {
             Ok(mut entry) => {

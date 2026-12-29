@@ -34,8 +34,8 @@ pub use v4_display::*;
 pub use v4_history::*;
 pub use v4_impact::*;
 pub use v4_remarks::{
-    RemarkAbout, RemarkContext, RemarkEntry, RemarkStatus, RemarksFile, RemarksStore,
-    REMARKS_V1_FILENAME, SCHEMA_REMARKS_V1,
+    RemarkAbout, RemarkContext, RemarkEntry, RemarkStatus, RemarkTakeRef, RemarksFile,
+    RemarksStore, REMARKS_V1_FILENAME, SCHEMA_REMARKS_V1,
 };
 pub use v4_tiers::*;
 

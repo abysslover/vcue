@@ -300,7 +300,7 @@ pub(crate) fn paint_shot_versions_panel(
             color_from_argb(TEXT_MUTED),
         );
 
-        // Row 3: Selected / Approved / Viewing badges on left + dedicated "Use This Version" button on right
+        // Row 3: Selected / Approved / Viewing badges on left + "Add to Remark" & "Use This Version" on right
         let r3_y = y + if compact_v { 37.0 } else { 43.0 };
         let choose_lbl = i18n.t("video.versions.choose_btn");
         let chosen_lbl = i18n.t("video.versions.chosen_pill");
@@ -309,52 +309,91 @@ pub(crate) fn paint_shot_versions_panel(
         } else {
             choose_lbl
         };
-        let btn_w = (controls.width(fs, btn_lbl) + 14.0).ceil().clamp(72.0, 128.0);
-        let btn_x0 = inner_r - btn_w - 5.0;
+        let remark_lbl = i18n.t("video.versions.add_to_remark_btn");
+        let btn_gap = 4.0;
+        let left_pad = 6.0;
+        let right_pad = 5.0;
+        let avail_row_w = (inner_r - right_pad - (inner_x + left_pad)).max(110.0);
+        let raw_btn_w = (controls.width(fs, btn_lbl) + 12.0).ceil().clamp(64.0, 132.0);
+        let raw_remark_w = (controls.width(fs, remark_lbl) + 12.0).ceil().clamp(72.0, 132.0);
+        let (btn_w, remark_w) = if raw_btn_w + raw_remark_w + btn_gap <= avail_row_w {
+            (raw_btn_w, raw_remark_w)
+        } else {
+            let scale = (avail_row_w - btn_gap).max(80.0) / (raw_btn_w + raw_remark_w);
+            ((raw_btn_w * scale).floor(), (raw_remark_w * scale).floor())
+        };
+        let btn_x0 = inner_r - right_pad - btn_w;
+        let remark_x0 = (btn_x0 - btn_gap - remark_w).max(inner_x + left_pad);
+        let badges_limit = remark_x0 - 4.0;
 
-        let mut bx = inner_x + 6.0;
-        if entry.is_selected && bx + 44.0 < btn_x0 {
-            bx += controls.pill(
-                fs,
-                swash,
-                buf,
-                width,
-                height,
-                bx,
-                r3_y + 1.0,
-                i18n.t("video.versions.badge_selected"),
-                ACCENT_BLUE,
-                color_from_argb(TEXT_PRIMARY),
-            ) + 4.0;
+        let mut bx = inner_x + left_pad;
+        if entry.is_selected {
+            let lbl = i18n.t("video.versions.badge_selected");
+            let est_w = (controls.width(fs, lbl) * 0.85 + 14.0).ceil();
+            if bx + est_w <= badges_limit {
+                bx += controls.pill(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    bx,
+                    r3_y + 1.0,
+                    lbl,
+                    ACCENT_BLUE,
+                    color_from_argb(TEXT_PRIMARY),
+                ) + 4.0;
+            }
         }
-        if entry.is_approved && bx + 44.0 < btn_x0 {
-            bx += controls.pill(
-                fs,
-                swash,
-                buf,
-                width,
-                height,
-                bx,
-                r3_y + 1.0,
-                i18n.t("video.versions.badge_approved"),
-                STATUS_PASS,
-                color_from_argb(0xFF0A_0D12),
-            ) + 4.0;
+        if entry.is_approved {
+            let lbl = i18n.t("video.versions.badge_approved");
+            let est_w = (controls.width(fs, lbl) * 0.85 + 14.0).ceil();
+            if bx + est_w <= badges_limit {
+                bx += controls.pill(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    bx,
+                    r3_y + 1.0,
+                    lbl,
+                    STATUS_PASS,
+                    color_from_argb(0xFF0A_0D12),
+                ) + 4.0;
+            }
         }
-        if entry.is_previewing && !entry.is_selected && bx + 44.0 < btn_x0 {
-            controls.pill(
-                fs,
-                swash,
-                buf,
-                width,
-                height,
-                bx,
-                r3_y + 1.0,
-                i18n.t("video.versions.badge_viewing"),
-                ACCENT_AMBER,
-                color_from_argb(0xFF0A_0D12),
-            );
+        if entry.is_previewing && !entry.is_selected {
+            let lbl = i18n.t("video.versions.badge_viewing");
+            let est_w = (controls.width(fs, lbl) * 0.85 + 14.0).ceil();
+            if bx + est_w <= badges_limit {
+                controls.pill(
+                    fs,
+                    swash,
+                    buf,
+                    width,
+                    height,
+                    bx,
+                    r3_y + 1.0,
+                    lbl,
+                    ACCENT_AMBER,
+                    color_from_argb(0xFF0A_0D12),
+                );
+            }
         }
+
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [remark_x0, r3_y, remark_x0 + remark_w, r3_y + 21.0],
+            remark_lbl,
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::InsertVersionToRemark(entry.take_id.clone()),
+        );
 
         if entry.is_selected {
             rect(
@@ -364,7 +403,7 @@ pub(crate) fn paint_shot_versions_panel(
                 btn_x0 as i32,
                 r3_y as i32,
                 btn_w as i32,
-                20,
+                21,
                 0xFF1C_2738,
             );
             rect_border(
@@ -374,7 +413,7 @@ pub(crate) fn paint_shot_versions_panel(
                 btn_x0 as i32,
                 r3_y as i32,
                 btn_w as i32,
-                20,
+                21,
                 1,
                 BORDER,
             );

@@ -337,6 +337,8 @@
   "video.versions.badge_viewing": "재생 중",
   "video.versions.choose_btn": "이 버전 선택",
   "video.versions.chosen_pill": "현재 선택",
+  "video.versions.add_to_remark_btn": "의견란에 넣기",
+  "video.versions.status_inserted_remark": "의견란에 버전 참조 넣음: {id}",
   "video.versions.status_preview": "버전 재생: {id} (#{frame} | 선택 유지)",
   "video.versions.status_preview_loading": "버전 재생: {id} - {loading} (#{frame} | 선택 유지)",
   "video.versions.status_selected": "이 버전 선택됨: {id} (#{frame}, 되돌리기 가능)",

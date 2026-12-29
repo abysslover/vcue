@@ -337,6 +337,8 @@
   "video.versions.badge_viewing": "Viewing",
   "video.versions.choose_btn": "Use This Version",
   "video.versions.chosen_pill": "Selected",
+  "video.versions.add_to_remark_btn": "Add to Remark",
+  "video.versions.status_inserted_remark": "Added version to remark: {id}",
   "video.versions.status_preview": "Playing version: {id} (#{frame} | selection unchanged)",
   "video.versions.status_preview_loading": "Playing version: {id} - {loading} (#{frame} | selection unchanged)",
   "video.versions.status_selected": "Selected version: {id} (#{frame}, undoable)",

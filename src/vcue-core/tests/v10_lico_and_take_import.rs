@@ -273,6 +273,7 @@ fn mock_lico_bridge_persists_first_sends_context_and_stores_reply() {
             bgm_candidate_id: None,
             bgm_label: None,
             bgm_pos_sec: None,
+            referenced_takes: None,
         },
     )
     .expect("save remark before lico send");

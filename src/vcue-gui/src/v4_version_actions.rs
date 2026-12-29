@@ -12,11 +12,14 @@
 use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
 use crate::paint_remarks::unix_to_local_ymdhm;
 use crate::state::WorkbenchState;
+use crate::v4_text_cursor::{insert_text_at_cursor, normalized_selection};
 use crate::workspace::resolve_workspace_path;
 use std::fs;
 use std::time::UNIX_EPOCH;
 use vcue_audio::AudioSinkBackend;
-use vcue_model::{QualityTier, Take, TakeOrigin};
+use vcue_gui_primitives::controls::TextInputTarget;
+use vcue_gui_primitives::text_edit_paint::floor_char_boundary;
+use vcue_model::{QualityTier, RemarkTakeRef, Take, TakeOrigin};
 
 /// User-facing origin classification for a shot take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +82,11 @@ pub fn classify_take_origin(take: &Take) -> ShotVersionOrigin {
 fn format_local_mtime(secs: i64) -> Option<String> {
     let (yr, mo, da, hh, mm) = unix_to_local_ymdhm(secs)?;
     Some(format!("{yr:04}-{mo:02}-{da:02} {hh:02}:{mm:02}"))
+}
+
+fn format_short_local_mtime(secs: i64) -> Option<String> {
+    let (_, mo, da, hh, mm) = unix_to_local_ymdhm(secs)?;
+    Some(format!("{mo:02}-{da:02} {hh:02}:{mm:02}"))
 }
 
 impl WorkbenchState {
@@ -325,5 +333,148 @@ impl WorkbenchState {
         self.review.version_scroll =
             (self.review.version_scroll as isize + delta as isize).clamp(0, max_sc as isize)
                 as usize;
+    }
+
+    /// Insert a human-readable reference to `take_id` into the Remark input without modifying
+    /// `selected_take_id`, `approved_take_id`, `dirty`, or `vcue_project.json`.
+    /// Focuses `TextInputTarget::RemarkInput`, places the cursor right after the inserted token,
+    /// and tracks the referenced take(s) for `vcue_remarks.json` and Lico delivery.
+    pub(crate) fn action_insert_version_to_remark(&mut self, take_id: &str) {
+        let Some(shot) = self.current_shot().cloned() else {
+            return;
+        };
+        let Some(take) = self
+            .project
+            .take(take_id)
+            .filter(|t| t.shot_id == shot.id)
+            .cloned()
+        else {
+            return;
+        };
+
+        let is_previewing = self
+            .active_preview_take()
+            .map(|t| t.id.as_str())
+            == Some(take.id.as_str());
+        let range_local = if is_previewing {
+            let tl = self.chapter_timeline();
+            self.active_review_range().and_then(|(rs_g, re_g)| {
+                let sp = tl.span(self.selected_shot)?;
+                if rs_g < sp.global_end_excl && re_g >= sp.global_start {
+                    let max_f = sp.duration_frames.saturating_sub(1);
+                    let sf = rs_g.saturating_sub(sp.global_start).min(max_f);
+                    let ef = re_g.saturating_sub(sp.global_start).min(max_f);
+                    (sf < ef).then_some((sf, ef))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        let file_mtime_secs = if self.is_demo {
+            None
+        } else {
+            let abs = resolve_workspace_path(&self.workspace_dir, &take.video.path);
+            fs::metadata(&abs)
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+        };
+        let origin_label = self.i18n.t(classify_take_origin(&take).i18n_key()).to_string();
+        let mut meta_parts: Vec<String> = Vec::new();
+        if is_previewing {
+            if let Some((sf, ef)) = range_local {
+                meta_parts.push(format!("f{sf}-{ef}"));
+            } else {
+                meta_parts.push(format!("f{}", self.playhead_frame));
+            }
+        }
+        meta_parts.push(origin_label);
+        if let Some(short_ts) = file_mtime_secs.and_then(format_short_local_mtime) {
+            meta_parts.push(short_ts);
+        }
+        let token = format!("[{} / {} ({})]", shot.id, take.id, meta_parts.join(", "));
+
+        if self.focused_text_input != Some(TextInputTarget::RemarkInput) {
+            self.action_focus_text_input(TextInputTarget::RemarkInput);
+        } else {
+            self.commit_active_ime_preedit_before_transition();
+            self.clamp_active_text_cursor();
+        }
+
+        let cur_text = self.remarks.input_text.clone();
+        let cur_pos = floor_char_boundary(&cur_text, self.text_cursor.byte_pos);
+        let (ins_lo, ins_hi) =
+            normalized_selection(&cur_text, &self.text_cursor).unwrap_or((cur_pos, cur_pos));
+        let need_lead_space = cur_text[..ins_lo]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace());
+        let need_trail_space = !cur_text[ins_hi..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace());
+        let mut snippet = String::new();
+        if need_lead_space {
+            snippet.push(' ');
+        }
+        snippet.push_str(&token);
+        if need_trail_space {
+            snippet.push(' ');
+        }
+
+        self.apply_text_edit_on_target(TextInputTarget::RemarkInput, |s, cur| {
+            insert_text_at_cursor(s, cur, &snippet)
+        });
+
+        let take_ref = RemarkTakeRef {
+            shot_id: Some(shot.id.clone()),
+            take_id: take.id.clone(),
+            video_path: Some(take.video.path.clone()),
+            local_frame: if is_previewing {
+                Some(self.playhead_frame)
+            } else {
+                None
+            },
+            range_start_frame: if is_previewing {
+                range_local.map(|(s, _)| s)
+            } else {
+                None
+            },
+            range_end_frame: if is_previewing {
+                range_local.map(|(_, e)| e)
+            } else {
+                None
+            },
+        };
+        if let Some(existing) = self
+            .remarks
+            .referenced_takes
+            .iter_mut()
+            .find(|r| r.take_id == take_ref.take_id)
+        {
+            if take_ref.local_frame.is_some() {
+                existing.local_frame = take_ref.local_frame;
+                existing.range_start_frame = take_ref.range_start_frame;
+                existing.range_end_frame = take_ref.range_end_frame;
+            }
+            if existing.video_path.is_none() {
+                existing.video_path = take_ref.video_path;
+            }
+        } else {
+            self.remarks.referenced_takes.push(take_ref);
+        }
+
+        if self.remarks.lico_session_notice.is_none()
+            && !self.async_ui.lico_verify_worker.is_busy()
+        {
+            self.status_line = self
+                .i18n
+                .tf("video.versions.status_inserted_remark", &[("id", &take.id)]);
+        }
     }
 }

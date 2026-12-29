@@ -200,8 +200,37 @@ pub fn format_lico_remark_message(root: &Path, remark: &RemarkEntry) -> String {
     if let Some(sec) = ctx.chapter_time_sec {
         lines.push(format!("Chapter Time: {}", format_chapter_time(sec)));
     }
+    if let Some(ref take_id) = ctx.take_id {
+        lines.push(format!("Take: {take_id}"));
+    }
     if let Some(ref video_path) = ctx.video_path {
         lines.push(format!("Video: {video_path}"));
+    }
+    if let Some(ref refs) = ctx.referenced_takes {
+        if !refs.is_empty() {
+            lines.push("Referenced Versions:".to_string());
+            for r in refs {
+                let mut head = match r.shot_id.as_deref() {
+                    Some(sid) if !sid.trim().is_empty() => format!("{sid} / {}", r.take_id),
+                    _ => r.take_id.clone(),
+                };
+                let frame_part = match (r.range_start_frame, r.range_end_frame) {
+                    (Some(sf), Some(ef)) if sf < ef => Some(format!("f{sf}..f{ef}")),
+                    _ => r.local_frame.map(|f| format!("f{f}")),
+                };
+                if let Some(fp) = frame_part {
+                    head.push_str(&format!(" ({fp})"));
+                }
+                match r.video_path.as_deref() {
+                    Some(vp) if !vp.trim().is_empty() => {
+                        lines.push(format!("- {head} -> {vp}"));
+                    }
+                    _ => {
+                        lines.push(format!("- {head}"));
+                    }
+                }
+            }
+        }
     }
     if let Some(ref bgm_id) = ctx.bgm_candidate_id {
         let label = ctx.bgm_label.as_deref().unwrap_or(bgm_id.as_str());
