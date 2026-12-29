@@ -758,6 +758,16 @@ pub const JS_CORE: &str = r#####"(function () {
 
     document.addEventListener("keydown", async (ev) => {
       if (ev.key === "Escape" && S.modal) { S.modal = null; renderModal(); flushPendingRender(); return; }
+      if (ev.key === "Tab" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !S.modal && S.data && S.data.project_loaded && !S.showStart) {
+        ev.preventDefault();
+        const curRem = document.getElementById("watch-remark-input");
+        if (curRem) { curRem.focus(); return; }
+        S.activeTab = "watch";
+        if (window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData();
+        render();
+        setTimeout(() => { const r = document.getElementById("watch-remark-input"); if (r) r.focus(); }, 0);
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && !isEditableTarget(ev.target)) {
         const k = ev.key.toLowerCase();
         if (k === "z" && !ev.shiftKey) { ev.preventDefault(); await apiPost("/api/undo", {}); return; }

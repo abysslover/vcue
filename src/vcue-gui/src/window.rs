@@ -414,6 +414,26 @@ impl ApplicationHandler for VcueApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let ctrl = self.modifiers.control_key();
+                let alt = self.modifiers.alt_key();
+
+                // Pressing Tab from anywhere jumps directly into the always-visible Remark input.
+                if !ctrl && !alt && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab)) {
+                    if (self.state.project_loaded || self.state.is_demo)
+                        && self.state.focused_text_input != Some(TextInputTarget::RemarkInput)
+                    {
+                        let _ = self
+                            .state
+                            .dispatch_click_with_blur_remap(Action::FocusTextInput(
+                                TextInputTarget::RemarkInput,
+                            ));
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+
                 // Suppress single-key shortcuts whenever a text input or Korean IME preedit is active.
                 if self.state.is_text_input_active() {
                     if self.state.focused_text_input == Some(TextInputTarget::ReviewJumpInput)
@@ -466,7 +486,20 @@ impl ApplicationHandler for VcueApp {
                     return;
                 }
 
-                let ctrl = self.modifiers.control_key();
+                if !ctrl
+                    && !alt
+                    && matches!(
+                        event.logical_key.as_ref(),
+                        Key::Character("f") | Key::Character("F")
+                    )
+                {
+                    if let Some(w) = &self.window {
+                        w.set_maximized(!w.is_maximized());
+                        w.request_redraw();
+                    }
+                    return;
+                }
+
                 let maybe_action = match event.logical_key.as_ref() {
                     Key::Character("1") => Some(Action::SelectTab(0)),
                     Key::Character("2") => Some(Action::SelectTab(1)),
@@ -513,8 +546,22 @@ impl ApplicationHandler for VcueApp {
                         Some(Action::CancelActive)
                     }
                     Key::Named(NamedKey::Space) => Some(Action::TogglePlay),
-                    Key::Named(NamedKey::ArrowLeft) => Some(Action::StepFrame(-1)),
-                    Key::Named(NamedKey::ArrowRight) => Some(Action::StepFrame(1)),
+                    Key::Named(NamedKey::ArrowLeft) => {
+                        let step = if ctrl {
+                            self.state.project.chapter.fps.max(1) as i32
+                        } else {
+                            1
+                        };
+                        Some(Action::StepFrame(-step))
+                    }
+                    Key::Named(NamedKey::ArrowRight) => {
+                        let step = if ctrl {
+                            self.state.project.chapter.fps.max(1) as i32
+                        } else {
+                            1
+                        };
+                        Some(Action::StepFrame(step))
+                    }
                     _ => None,
                 };
                 if let Some(act) = maybe_action {

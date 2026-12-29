@@ -59,7 +59,6 @@ impl AudioSinkBackend {
                 "pw-cat",
                 vec![
                     "--playback".to_string(),
-                    "--raw".to_string(),
                     "--rate".to_string(),
                     sample_rate.to_string(),
                     "--channels".to_string(),
@@ -621,6 +620,26 @@ mod tests {
             detect_audio_backend_with_inputs(None, false, Some(&OsString::from("/nonexistent_dir"))),
             AudioSinkBackend::NullHeadless
         );
+    }
+
+    #[test]
+    fn pw_cat_command_spec_omits_unsupported_raw_flag() {
+        let (bin, args) = AudioSinkBackend::PwCat
+            .command_spec(48_000, 2)
+            .expect("pw-cat spec");
+        assert_eq!(bin, "pw-cat");
+        assert!(
+            !args.iter().any(|a| a == "--raw"),
+            "PipeWire pw-cat rejects --raw (stdin '-' is already raw PCM): {args:?}"
+        );
+        assert!(args.iter().any(|a| a == "--playback"));
+        assert!(args.iter().any(|a| a == "-"));
+
+        let (pa_bin, pa_args) = AudioSinkBackend::Pacat
+            .command_spec(48_000, 2)
+            .expect("pacat spec");
+        assert_eq!(pa_bin, "pacat");
+        assert!(pa_args.iter().any(|a| a == "--raw"));
     }
 
     #[test]

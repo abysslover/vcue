@@ -775,8 +775,8 @@ pub const JS_WATCH: &str = r#####"(function () {
   function handleWatchKeydown(ev) {
     if (S.activeTab !== "watch" || S.showStart || !S.data || !S.data.project_loaded) return false;
     if (ev.code === "Space") { ev.preventDefault(); if (W.playing) pausePlayback(); else startPlayback(); return true; }
-    if (ev.key === "ArrowLeft") { ev.preventDefault(); pausePlayback(); seekToGlobalFrame(curGlobalFrame() - 1, false); return true; }
-    if (ev.key === "ArrowRight") { ev.preventDefault(); pausePlayback(); seekToGlobalFrame(curGlobalFrame() + 1, false); return true; }
+    if (ev.key === "ArrowLeft") { const step = (ev.ctrlKey || ev.metaKey) ? Math.max(1, (W.watch && W.watch.fps) || 24) : 1; ev.preventDefault(); pausePlayback(); seekToGlobalFrame(curGlobalFrame() - step, false); return true; }
+    if (ev.key === "ArrowRight") { const step = (ev.ctrlKey || ev.metaKey) ? Math.max(1, (W.watch && W.watch.fps) || 24) : 1; ev.preventDefault(); pausePlayback(); seekToGlobalFrame(curGlobalFrame() + step, false); return true; }
     return false;
   }
 
