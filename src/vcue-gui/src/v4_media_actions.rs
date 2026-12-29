@@ -47,7 +47,7 @@ impl WorkbenchState {
                         self.refresh_selected_shot_first_frames();
                         self.dirty = true;
                         let _ = self.persist_workspace();
-                        self.refresh_change_impact();
+                        self.refresh_change_impact_async();
                     }
                 } else {
                     self.persist_history_only();
@@ -103,7 +103,7 @@ impl WorkbenchState {
                     self.ensure_proxy_frame_sync(self.playhead_frame);
                     self.dirty = true;
                     let _ = self.persist_workspace();
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                     self.status_line = if is_promote {
                         format!(
                             "[Demo] (Mock) Promoted shot '{}' to {} (take {})",

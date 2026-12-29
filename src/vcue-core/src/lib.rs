@@ -169,6 +169,7 @@ pub use v4_subtitles::{
 pub use v4_waveform::{
     compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, MAX_WAVEFORM_BUCKETS,
 };
+pub use v4_workspace_merge_ops::{merge_external_disk_history, merge_external_disk_project};
 pub use v4_workflow::{
     acknowledge_seam_warning_for_take_v4, acknowledge_seam_warning_v4,
     add_character_sheet_to_project, add_line_to_project, add_shot_to_project,

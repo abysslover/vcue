@@ -25,6 +25,7 @@ pub(crate) struct AsyncUiState {
     pub pending_project_reload_stamp: Option<DiskFileStamp>,
     pub pending_project_reload_at: Option<Instant>,
     pub pending_workspace_save: bool,
+    pub next_save_retry_at: Option<Instant>,
     pub audio_player_dirty: bool,
 }
 
@@ -37,6 +38,7 @@ impl AsyncUiState {
             pending_project_reload_stamp: None,
             pending_project_reload_at: None,
             pending_workspace_save: false,
+            next_save_retry_at: None,
             audio_player_dirty: false,
         }
     }

@@ -424,16 +424,16 @@ impl WorkbenchState {
             BgJobResult::CandidateBuilt { detached } => {
                 let old_project = self.project.clone();
                 let old_history = self.history.clone();
-                let report = match merge_detached_splice_in_memory(
+                let (report, outcome) = match merge_detached_splice_in_memory(
                     &mut self.project,
                     &mut self.history,
                     detached,
                 )
                 .and_then(|r| {
-                    self.persist_workspace()?;
-                    Ok(r)
+                    let outcome = self.persist_workspace_or_defer()?;
+                    Ok((r, outcome))
                 }) {
-                    Ok(r) => r,
+                    Ok(pair) => pair,
                     Err(e) => {
                         self.project = old_project;
                         self.history = old_history;
@@ -447,15 +447,20 @@ impl WorkbenchState {
                 self.compare_take_id = Some(report.candidate_take_id.clone());
                 self.clear_seam_loop();
                 self.refresh_tier_summary();
-                self.refresh_change_impact();
-                self.dirty = false;
+                self.refresh_change_impact_async();
+                let deferred = outcome == crate::disk_watch::PersistOutcome::DeferredWaitingLock;
+                self.dirty = deferred;
                 let mock_prefix = if kind == Some(BgJobKind::MockRepairCandidate) {
                     "(Mock) "
                 } else {
                     ""
                 };
-                self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-                self.ensure_proxy_frame_sync(self.playhead_frame);
+                self.auto_saved_note = if deferred {
+                    self.i18n.t("status.save_waiting_lock").to_string()
+                } else {
+                    self.i18n.t("status.autosaved").to_string()
+                };
+                self.request_proxy_frame_async(self.playhead_frame);
                 let entry_tag = if report.entry_seam.passed {
                     "PASS"
                 } else {
@@ -474,8 +479,13 @@ impl WorkbenchState {
                 } else {
                     ""
                 };
+                let lock_tail = if deferred {
+                    format!(" | {}", self.i18n.t("status.save_waiting_lock"))
+                } else {
+                    String::new()
+                };
                 self.status_line = format!(
-                    "{mock_prefix}Spliced candidate '{}' ({}f, before seam {:.1}dB({entry_tag}){exit_note}{warn_tail})",
+                    "{mock_prefix}Spliced candidate '{}' ({}f, before seam {:.1}dB({entry_tag}){exit_note}{warn_tail}{lock_tail})",
                     report.candidate_take_id,
                     report.out_frame_count,
                     report.entry_seam.min_overlap_psnr_db
@@ -514,10 +524,10 @@ impl WorkbenchState {
                     self.compare_take_id = Some(result.take.id.clone());
                 }
                 self.refresh_tier_summary();
-                self.ensure_proxy_frame_sync(self.playhead_frame);
+                self.request_proxy_frame_async(self.playhead_frame);
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line = if result.is_promote {
                     format!(
                         "(Mock) Promoted shot '{}' to {} (take {})",

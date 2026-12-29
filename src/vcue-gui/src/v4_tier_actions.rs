@@ -62,7 +62,7 @@ impl WorkbenchState {
                     self.note_non_text_mutation();
                     self.dirty = true;
                     let _ = self.persist_workspace();
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                     self.refresh_shot_audio_player();
                     self.status_line = format!(
                         "Unassigned line '{}' from shot '{}'",
@@ -91,7 +91,7 @@ impl WorkbenchState {
                     self.note_non_text_mutation();
                     self.dirty = true;
                     let _ = self.persist_workspace();
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                     self.refresh_shot_audio_player();
                     if offset >= shot.duration_frames {
                         self.status_line = format!(
@@ -148,7 +148,7 @@ impl WorkbenchState {
                 self.note_non_text_mutation();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.refresh_shot_audio_player();
                 self.status_line = format!(
                     "대사 '{}' 시작 위치 조절: #{}f -> #{}f",
@@ -184,7 +184,7 @@ impl WorkbenchState {
         self.refresh_tier_summary();
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         self.status_line = format!("샷 '{}' 목표 등급 변경: {}", title, tier.label_ko());
     }
 
@@ -316,7 +316,7 @@ impl WorkbenchState {
         self.refresh_shot_audio_player();
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
 
         let prefix = if self.is_demo { "[Demo] " } else { "" };
         self.status_line = format!(
@@ -371,7 +371,7 @@ impl WorkbenchState {
                 self.refresh_shot_audio_player();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line = format!("(Mock) Generated voice ({lid}): {score_note}");
             }
             Err(e) => self.status_line = format!("Voice generation failed: {e}"),
@@ -429,7 +429,7 @@ impl WorkbenchState {
         self.note_non_text_mutation();
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         let passed = self
             .bgm_prefilter_cache
             .values()

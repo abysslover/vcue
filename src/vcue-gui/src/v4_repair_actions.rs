@@ -6,6 +6,7 @@
 //! - P1-8: non-blocking background worker dispatch for anchor extraction, candidate splice, and export.
 
 use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
+use crate::disk_watch::PersistOutcome;
 use crate::bg_worker::{
     spawn_anchor_extract_job, spawn_export_job, spawn_import_candidate_job,
 };
@@ -601,7 +602,7 @@ impl WorkbenchState {
             }
             self.note_non_text_mutation();
             self.refresh_tier_summary();
-            self.refresh_change_impact();
+            self.refresh_change_impact_async();
             self.status_line = format!("[데모] 후보 '{cand_id}' 비파괴 채택 완료 (원본 보존)");
             return;
         }
@@ -625,17 +626,28 @@ impl WorkbenchState {
             &cand_id,
             false,
         )
-        .and_then(|()| self.persist_workspace());
+        .and_then(|()| self.persist_workspace_or_defer());
         match res {
-            Ok(()) => {
+            Ok(outcome) => {
                 self.note_non_text_mutation();
                 self.refresh_tier_summary();
                 self.refresh_change_impact_async();
-                self.dirty = false;
-                self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-                self.status_line = format!(
-                    "Adopted candidate '{cand_id}' non-destructively (original preserved, unapproved)"
-                );
+                self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
+                self.auto_saved_note = if outcome == PersistOutcome::DeferredWaitingLock {
+                    self.i18n.t("status.save_waiting_lock").to_string()
+                } else {
+                    self.i18n.t("status.autosaved").to_string()
+                };
+                self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
+                    format!(
+                        "Adopted candidate '{cand_id}' ({})",
+                        self.i18n.t("status.save_waiting_lock")
+                    )
+                } else {
+                    format!(
+                        "Adopted candidate '{cand_id}' non-destructively (original preserved, unapproved)"
+                    )
+                };
             }
             Err(reason_ko) => {
                 self.project = old_project;
@@ -660,7 +672,7 @@ impl WorkbenchState {
                 s.approved_take_id = Some(sel_id.clone());
             }
             self.note_non_text_mutation();
-            self.refresh_change_impact();
+            self.refresh_change_impact_async();
             self.status_line = format!("[데모] 샷 '{}' 승인 완료 (테이크 {sel_id})", shot.title);
             return;
         }
@@ -684,18 +696,32 @@ impl WorkbenchState {
             &shot.id,
         )
         .and_then(|(sel_id, changed)| {
-            if changed {
-                self.persist_workspace()?;
-            }
-            Ok(sel_id)
+            let outcome = if changed {
+                self.persist_workspace_or_defer()?
+            } else {
+                PersistOutcome::Saved
+            };
+            Ok((sel_id, outcome))
         });
         match res {
-            Ok(sel_id) => {
+            Ok((sel_id, outcome)) => {
                 self.note_non_text_mutation();
                 self.refresh_change_impact_async();
-                self.dirty = false;
-                self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-                self.status_line = format!("Approved shot '{}' (take {sel_id})", shot.title);
+                self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
+                self.auto_saved_note = if outcome == PersistOutcome::DeferredWaitingLock {
+                    self.i18n.t("status.save_waiting_lock").to_string()
+                } else {
+                    self.i18n.t("status.autosaved").to_string()
+                };
+                self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
+                    format!(
+                        "Approved shot '{}' (take {sel_id}) - {}",
+                        shot.title,
+                        self.i18n.t("status.save_waiting_lock")
+                    )
+                } else {
+                    format!("Approved shot '{}' (take {sel_id})", shot.title)
+                };
             }
             Err(e) => {
                 self.project = old_project;

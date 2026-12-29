@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 use vcue_model::{ProjectHistoryV4, ProjectV4, Shot, ShotLineRef};
 
-pub(crate) fn merge_external_disk_history(
+pub fn merge_external_disk_history(
     disk_hist: &ProjectHistoryV4,
     history: &mut ProjectHistoryV4,
 ) {
@@ -392,7 +392,7 @@ fn remove_untouched_disk_deleted_shots(
     }
 }
 
-pub(crate) fn merge_external_disk_project(
+pub fn merge_external_disk_project(
     base_project: Option<&ProjectV4>,
     disk_proj: &ProjectV4,
     project: &mut ProjectV4,

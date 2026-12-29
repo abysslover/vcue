@@ -201,7 +201,7 @@ impl WorkbenchState {
         }
         if was.is_some() && !self.is_demo && self.project_loaded && self.dirty {
             let _ = self.persist_workspace();
-            self.refresh_change_impact();
+            self.refresh_change_impact_async();
         }
         if was.is_some() {
             self.status_line = self.i18n.t("status.text_done").to_string();
@@ -239,7 +239,7 @@ impl WorkbenchState {
                             self.dirty = true;
                         }
                     }
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                     if cleared_tts {
                         self.status_line = self.i18n.t("status.tts_cleared").to_string();
                     }
@@ -327,7 +327,7 @@ impl WorkbenchState {
                             self.dirty = true;
                         }
                     }
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                     if cleared_tts {
                         self.status_line = self.i18n.t("status.tts_cleared").to_string();
                     }

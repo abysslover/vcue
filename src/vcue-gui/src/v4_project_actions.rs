@@ -240,7 +240,7 @@ impl WorkbenchState {
             let path_s = dir.display().to_string();
             self.status_line = self.i18n.tf("status.project_opened", &[("path", &path_s)]);
             self.active_tab = WorkbenchTab::Main;
-            if large_ws { self.refresh_change_impact_fast(); } else { self.refresh_change_impact(); }
+            self.refresh_change_impact_async();
             let restored = self.history.playhead_frame;
             self.sync_shot_context_inner(Some(restored), !large_ws);
             self.refresh_selected_sheet_views();
@@ -437,7 +437,7 @@ impl WorkbenchState {
                 self.refresh_tier_summary();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.sync_shot_context(Some(0));
                 self.refresh_selected_sheet_views();
                 let s_shots = summary.shots_imported.to_string();
@@ -563,7 +563,7 @@ impl WorkbenchState {
         self.refresh_tier_summary();
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         self.sync_shot_context(Some(0));
         self.status_line = self.i18n.tf("status.shot_added", &[("title", &title)]);
     }
@@ -584,7 +584,7 @@ impl WorkbenchState {
                 self.refresh_tier_summary();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.sync_shot_context(Some(0));
                 let idx_s = (idx + 1).to_string();
                 self.status_line = self.i18n.tf("status.shot_deleted", &[("index", &idx_s)]);
@@ -615,7 +615,7 @@ impl WorkbenchState {
                 self.refresh_tier_summary();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 let pos_s = (new_pos + 1).to_string();
                 self.status_line = self.i18n.tf("status.shot_moved", &[("index", &pos_s)]);
             }
@@ -645,7 +645,7 @@ impl WorkbenchState {
                 self.defect_start = self.defect_start.min(self.defect_end.saturating_sub(1));
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line = self.i18n.tf(
                     "status.shot_duration",
                     &[("sec", &sec_s), ("frames", &frames_s)],
@@ -678,7 +678,7 @@ impl WorkbenchState {
         self.line_audio_cache = build_line_audio_cache(&self.workspace_dir, &self.project);
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         self.status_line = self.i18n.t("status.line_added").to_string();
     }
 
@@ -701,7 +701,7 @@ impl WorkbenchState {
                 self.refresh_shot_audio_player();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 let idx_s = (idx + 1).to_string();
                 self.status_line = self.i18n.tf("status.line_deleted", &[("index", &idx_s)]);
             }
@@ -725,7 +725,7 @@ impl WorkbenchState {
         self.refresh_selected_sheet_views();
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         self.status_line = self.i18n.tf("status.character_added", &[("name", &name)]);
     }
 

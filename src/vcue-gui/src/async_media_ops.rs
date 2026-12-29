@@ -5,12 +5,13 @@ use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
 use crate::bg_worker::{
     PrefetchDone, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES,
 };
+use crate::disk_watch::{PersistOutcome, UndoRedoError, QUIT_FLUSH_LOCK_TIMEOUT};
 use crate::state::WorkbenchState;
 use crate::workspace::resolve_workspace_path;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use vcue_core::validate_chapter_line_timings;
 use vcue_model::Take;
 use vcue_splice::{FrameRingBuffer, ProxyFrameWindow};
@@ -38,6 +39,177 @@ impl WorkbenchState {
 
     pub fn has_pending_async_ui(&self) -> bool {
         self.async_ui.is_busy() || self.proxy_prefetcher.is_busy()
+    }
+
+    /// Persist the workspace immediately or defer for non-blocking auto-retry when another
+    /// writer holds `work/.vcue_workspace.lock`. Only returns `Err` on genuine non-lock errors.
+    pub(crate) fn persist_workspace_or_defer(&mut self) -> Result<PersistOutcome, String> {
+        match self.persist_workspace() {
+            Ok(()) => Ok(PersistOutcome::Saved),
+            Err(_) if self.async_ui.pending_workspace_save => {
+                self.dirty = true;
+                self.auto_saved_note = self.i18n.t("status.save_waiting_lock").to_string();
+                Ok(PersistOutcome::DeferredWaitingLock)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Non-blocking retry (`Duration::ZERO` `flock(LOCK_NB)` + backoff interval) of a deferred
+    /// workspace save so the window loop never stalls while another writer holds the lock.
+    pub(crate) fn try_retry_pending_workspace_save(&mut self) -> bool {
+        if !self.async_ui.pending_workspace_save || self.is_demo || !self.project_loaded {
+            return false;
+        }
+        if let Some(next_at) = self.async_ui.next_save_retry_at {
+            if Instant::now() < next_at {
+                return false;
+            }
+        }
+        if self
+            .persist_workspace_merging_disk_with_timeout(Duration::ZERO)
+            .is_ok()
+        {
+            self.dirty = false;
+            self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+            return true;
+        }
+        false
+    }
+
+    /// Best-effort single non-blocking save attempt (used in `Drop` without stalling shutdown).
+    pub(crate) fn try_flush_pending_workspace_save_nonblocking(&mut self) {
+        if !self.async_ui.pending_workspace_save || self.is_demo || !self.project_loaded {
+            return;
+        }
+        if self
+            .persist_workspace_merging_disk_with_timeout(Duration::ZERO)
+            .is_ok()
+        {
+            self.dirty = false;
+        }
+    }
+
+    /// Wait up to 5 seconds to flush a pending deferred save before closing the window.
+    pub(crate) fn flush_pending_workspace_save_blocking(&mut self) -> Result<(), String> {
+        if !self.async_ui.pending_workspace_save || self.is_demo || !self.project_loaded {
+            return Ok(());
+        }
+        self.persist_workspace_merging_disk_with_timeout(QUIT_FLUSH_LOCK_TIMEOUT)?;
+        self.dirty = false;
+        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+        Ok(())
+    }
+
+    pub(crate) fn action_undo(&mut self) {
+        self.focused_text_input = None;
+        self.ime_preedit = None;
+        self.note_non_text_mutation();
+        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
+        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
+        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
+        let (label, outcome) = if self.is_demo {
+            let Some((lbl, prev)) = self.history.undo(self.project.clone()) else {
+                self.status_line = self.i18n.t("status.undo_empty").to_string();
+                return;
+            };
+            self.project = prev;
+            (lbl, PersistOutcome::Saved)
+        } else {
+            match self.undo_merging_disk() {
+                Ok(ok) => ok,
+                Err(UndoRedoError::Empty) => {
+                    self.status_line = self.i18n.t("status.undo_empty").to_string();
+                    return;
+                }
+                Err(UndoRedoError::Failed(err)) => {
+                    self.status_line = self.i18n.tf("status.undo_failed_fmt", &[("err", &err)]);
+                    return;
+                }
+            }
+        };
+        self.refresh_tier_summary();
+        self.refresh_change_impact_async();
+        self.resync_selection_by_ids(
+            prev_shot_id.as_deref(),
+            prev_line_id.as_deref(),
+            prev_sheet_id.as_deref(),
+        );
+        let cur_f = self.playhead_frame;
+        self.sync_shot_context(Some(cur_f));
+        self.refresh_selected_sheet_views();
+        self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
+        self.auto_saved_note = if self.is_demo {
+            self.i18n.t("status.demo_save_disabled").to_string()
+        } else if outcome == PersistOutcome::DeferredWaitingLock {
+            self.i18n.t("status.save_waiting_lock").to_string()
+        } else {
+            self.i18n.t("status.autosaved").to_string()
+        };
+        let count_s = self.history.undo_stack.len().to_string();
+        self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
+            format!(
+                "{} ({})",
+                self.i18n
+                    .tf("status.undo_done", &[("label", &label), ("count", &count_s)]),
+                self.i18n.t("status.save_waiting_lock")
+            )
+        } else {
+            self.i18n
+                .tf("status.undo_done", &[("label", &label), ("count", &count_s)])
+        };
+    }
+
+    pub(crate) fn action_redo(&mut self) {
+        self.focused_text_input = None;
+        self.ime_preedit = None;
+        self.note_non_text_mutation();
+        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
+        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
+        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
+        let (label, outcome) = if self.is_demo {
+            let Some((lbl, next)) = self.history.redo(self.project.clone()) else {
+                self.status_line = self.i18n.t("status.redo_empty").to_string();
+                return;
+            };
+            self.project = next;
+            (lbl, PersistOutcome::Saved)
+        } else {
+            match self.redo_merging_disk() {
+                Ok(ok) => ok,
+                Err(UndoRedoError::Empty) => {
+                    self.status_line = self.i18n.t("status.redo_empty").to_string();
+                    return;
+                }
+                Err(UndoRedoError::Failed(err)) => {
+                    self.status_line = self.i18n.tf("status.redo_failed_fmt", &[("err", &err)]);
+                    return;
+                }
+            }
+        };
+        self.refresh_tier_summary();
+        self.refresh_change_impact_async();
+        self.resync_selection_by_ids(
+            prev_shot_id.as_deref(),
+            prev_line_id.as_deref(),
+            prev_sheet_id.as_deref(),
+        );
+        let cur_f = self.playhead_frame;
+        self.sync_shot_context(Some(cur_f));
+        self.refresh_selected_sheet_views();
+        self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
+        let count_s = self.history.undo_stack.len().to_string();
+        self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
+            format!(
+                "{} ({})",
+                self.i18n
+                    .tf("status.redo_done", &[("label", &label), ("count", &count_s)]),
+                self.i18n.t("status.save_waiting_lock")
+            )
+        } else {
+            self.i18n
+                .tf("status.redo_done", &[("label", &label), ("count", &count_s)])
+        };
     }
 
     /// Inject an artificial delay on async media/impact worker threads (for slow-read tests).
@@ -275,12 +447,8 @@ impl WorkbenchState {
     pub(crate) fn poll_async_media_workers(&mut self) -> bool {
         let mut changed = false;
 
-        if self.async_ui.pending_workspace_save && !self.is_demo && self.project_loaded {
-            if self.persist_workspace_merging_disk().is_ok() {
-                self.dirty = false;
-                self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-                changed = true;
-            }
+        if self.try_retry_pending_workspace_save() {
+            changed = true;
         }
 
         let cur_gen = self.proxy_prefetcher.current_gen_id();

@@ -259,12 +259,12 @@ impl WorkbenchState {
                     self.ensure_blender_probed();
                 } else if self.active_tab == WorkbenchTab::Video {
                     self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-                    self.ensure_proxy_frame_sync(self.playhead_frame);
-                    self.refresh_selected_shot_first_frames();
+                    self.request_proxy_frame_async(self.playhead_frame);
+                    self.request_selected_shot_first_frames_async();
                     self.refresh_review_fallback_first_frame();
                     self.refresh_v0_blocking_fallback();
                 } else if matches!(self.active_tab, WorkbenchTab::Chapter | WorkbenchTab::Sound | WorkbenchTab::Export) {
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                     if matches!(self.active_tab, WorkbenchTab::Sound | WorkbenchTab::Export) { self.ensure_audio_caches_loaded(); }
                 }
                 let tab_lbl = self.i18n.t(self.active_tab.label_key()).to_string();
@@ -428,7 +428,7 @@ impl WorkbenchState {
                 if !self.is_demo {
                     self.jobs = load_real_jobs(&self.workspace_dir);
                     self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-                    self.refresh_change_impact();
+                    self.refresh_change_impact_async();
                 }
                 self.status_line = format!("Refreshed jobs ({})", self.jobs.len());
             }
@@ -567,6 +567,17 @@ impl WorkbenchState {
     }
 
     fn action_quit(&mut self, force: bool) -> bool {
+        if self.async_ui.pending_workspace_save && !self.is_demo && self.project_loaded {
+            if let Err(e) = self.flush_pending_workspace_save_blocking() {
+                self.status_line = self.i18n.tf("status.quit_save_failed", &[("err", &e)]);
+                if !self.pending_quit_confirm {
+                    self.pending_quit_confirm = true;
+                    return false;
+                }
+                self.cancel_active_bg_job();
+                return true;
+            }
+        }
         if force || (!self.has_active_bg_job() && !self.dirty) {
             self.cancel_active_bg_job();
             return true;
@@ -600,7 +611,7 @@ impl WorkbenchState {
         self.note_non_text_mutation();
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
     }
 
     fn action_edit_sheet_fork(&mut self) {
@@ -646,7 +657,7 @@ impl WorkbenchState {
                 self.note_non_text_mutation();
                 self.dirty = true;
                 self.refresh_selected_sheet_views();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 let imp_s = self.localized_impact_summary();
                 if new_id != sheet.id {
                     self.status_line = format!(
@@ -698,88 +709,9 @@ impl WorkbenchState {
         }
         self.note_non_text_mutation();
         self.dirty = true;
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         let imp_s = self.localized_impact_summary();
         self.status_line = format!("[Demo] Line change applied: {imp_s} (approved takes preserved)");
-    }
-
-    fn action_undo(&mut self) {
-        self.focused_text_input = None;
-        self.ime_preedit = None;
-        self.note_non_text_mutation();
-        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
-        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
-        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
-        let label = if self.is_demo {
-            let Some((lbl, prev)) = self.history.undo(self.project.clone()) else {
-                self.status_line = self.i18n.t("status.undo_empty").to_string();
-                return;
-            };
-            self.project = prev;
-            lbl
-        } else {
-            match self.undo_merging_disk() {
-                Ok(lbl) => lbl,
-                Err(_) => { self.status_line = self.i18n.t("status.undo_empty").to_string(); return; }
-            }
-        };
-        self.refresh_tier_summary();
-        self.refresh_change_impact();
-        self.resync_selection_by_ids(
-            prev_shot_id.as_deref(),
-            prev_line_id.as_deref(),
-            prev_sheet_id.as_deref(),
-        );
-        let cur_f = self.playhead_frame;
-        self.sync_shot_context(Some(cur_f));
-        self.refresh_selected_sheet_views();
-        self.dirty = false;
-        self.auto_saved_note = if self.is_demo {
-            self.i18n.t("status.demo_save_disabled").to_string()
-        } else {
-            self.i18n.t("status.autosaved").to_string()
-        };
-        let count_s = self.history.undo_stack.len().to_string();
-        self.status_line = self
-            .i18n
-            .tf("status.undo_done", &[("label", &label), ("count", &count_s)]);
-    }
-
-    fn action_redo(&mut self) {
-        self.focused_text_input = None;
-        self.ime_preedit = None;
-        self.note_non_text_mutation();
-        let prev_shot_id = self.current_shot().map(|s| s.id.clone());
-        let prev_line_id = self.project.lines.get(self.selected_line).map(|l| l.id.clone());
-        let prev_sheet_id = self.project.sheets.get(self.selected_sheet).map(|s| s.id.clone());
-        let label = if self.is_demo {
-            let Some((lbl, next)) = self.history.redo(self.project.clone()) else {
-                self.status_line = self.i18n.t("status.redo_empty").to_string();
-                return;
-            };
-            self.project = next;
-            lbl
-        } else {
-            match self.redo_merging_disk() {
-                Ok(lbl) => lbl,
-                Err(_) => { self.status_line = self.i18n.t("status.redo_empty").to_string(); return; }
-            }
-        };
-        self.refresh_tier_summary();
-        self.refresh_change_impact();
-        self.resync_selection_by_ids(
-            prev_shot_id.as_deref(),
-            prev_line_id.as_deref(),
-            prev_sheet_id.as_deref(),
-        );
-        let cur_f = self.playhead_frame;
-        self.sync_shot_context(Some(cur_f));
-        self.refresh_selected_sheet_views();
-        self.dirty = false;
-        let count_s = self.history.undo_stack.len().to_string();
-        self.status_line = self
-            .i18n
-            .tf("status.redo_done", &[("label", &label), ("count", &count_s)]);
     }
 
     fn action_save_explicit(&mut self) {

@@ -187,7 +187,7 @@ impl WorkbenchState {
                 self.bgm_ui.chapter_mix_cache_gen = None;
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line = self
                     .i18n
                     .tf("audio.bgm_main_selected", &[("label", &cand.label)]);

@@ -132,6 +132,7 @@ pub struct WorkbenchState {
 
 impl Drop for WorkbenchState {
     fn drop(&mut self) {
+        self.try_flush_pending_workspace_save_nonblocking();
         self.audio_player.stop();
         self.proxy_prefetcher.reset();
         self.async_ui.impact_worker.cancel();

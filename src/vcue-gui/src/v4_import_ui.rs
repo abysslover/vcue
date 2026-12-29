@@ -656,7 +656,7 @@ impl WorkbenchState {
         self.line_audio_cache = build_line_audio_cache(&self.workspace_dir, &self.project);
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         let tts_note = if cleared_tts_count > 0 { " (tts_text cleared)" } else { "" };
         self.status_line = format!("Imported {} script line(s): {}{tts_note}", parsed.len(), src.display());
     }
@@ -690,7 +690,7 @@ impl WorkbenchState {
         self.record_external_media_dir(src);
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         self.status_line = format!("Attached voice WAV to '{}': {rel}", line.id);
     }
 
@@ -750,7 +750,7 @@ impl WorkbenchState {
         self.record_external_media_dir(src);
         self.dirty = true;
         let _ = self.persist_workspace();
-        self.refresh_change_impact();
+        self.refresh_change_impact_async();
         self.ensure_proxy_frame_sync(self.playhead_frame);
         self.status_line = format!("Imported video for '{}': {rel} ({probed_frames}f)", shot.title);
     }

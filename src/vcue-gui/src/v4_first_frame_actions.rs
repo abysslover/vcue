@@ -56,7 +56,7 @@ impl WorkbenchState {
                 self.note_non_text_mutation();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line =
                     format!("Selected first frame '{}' for '{}'", cand.id, shot.title);
             }
@@ -86,7 +86,7 @@ impl WorkbenchState {
                 self.note_non_text_mutation();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line =
                     format!("Approved first frame '{}' for '{}'", cand.id, shot.title);
             }
@@ -113,7 +113,7 @@ impl WorkbenchState {
                 self.note_non_text_mutation();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line = if next_mode {
                     format!("Enabled text-only (no first frame) mode for '{}'", shot.title)
                 } else {
@@ -145,7 +145,7 @@ impl WorkbenchState {
                 self.refresh_selected_shot_first_frames();
                 self.dirty = true;
                 let _ = self.persist_workspace();
-                self.refresh_change_impact();
+                self.refresh_change_impact_async();
                 self.status_line = format!(
                     "Imported first frame '{}' for '{}' (pending approval)",
                     cand.id, shot.title

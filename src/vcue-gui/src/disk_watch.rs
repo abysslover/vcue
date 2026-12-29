@@ -15,8 +15,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use vcue_core::{
-    load_remarks, load_v4_workspace_recovering_history,
-    save_v4_workspace_pair_merging_disk_with_timeout, workspace_project_sha256, ReviewLoopMode,
+    load_remarks, load_v4_workspace_recovering_history, merge_external_disk_history,
+    merge_external_disk_project, save_v4_workspace_pair_merging_disk_with_timeout,
+    workspace_project_sha256, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{
@@ -46,7 +47,25 @@ pub struct PreBlurActionSnapshot {
 
 const DISK_WATCH_POLL_INTERVAL: Duration = Duration::from_millis(1000);
 const EXTERNAL_RELOAD_COALESCE_WINDOW: Duration = Duration::from_millis(180);
-const INTERACTIVE_SAVE_LOCK_TIMEOUT: Duration = Duration::from_millis(120);
+pub(crate) const INTERACTIVE_SAVE_LOCK_TIMEOUT: Duration = Duration::from_millis(25);
+pub(crate) const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(150);
+pub(crate) const QUIT_FLUSH_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PersistOutcome {
+    Saved,
+    DeferredWaitingLock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UndoRedoError {
+    Empty,
+    Failed(String),
+}
+
+fn is_lock_busy_err(err: &str) -> bool {
+    err.contains("timed out") || err.contains("workspace lock") || err.contains("WouldBlock")
+}
 
 pub(crate) fn file_disk_stamp(path: &Path) -> Option<DiskFileStamp> {
     let meta = fs::metadata(path).ok()?;
@@ -427,6 +446,13 @@ impl WorkbenchState {
     /// so concurrent CLI/GPU writers are never silently overwritten, and re-syncing GUI
     /// selection indices (`selected_shot`, `selected_line`, `selected_sheet`) by stable ID.
     pub(crate) fn persist_workspace_merging_disk(&mut self) -> Result<(), String> {
+        self.persist_workspace_merging_disk_with_timeout(INTERACTIVE_SAVE_LOCK_TIMEOUT)
+    }
+
+    pub(crate) fn persist_workspace_merging_disk_with_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(), String> {
         let prev_shot_id = self.current_shot().map(|s| s.id.clone());
         let prev_shot_idx = self.selected_shot;
         let prev_shot_ids = self.project.chapter.shot_ids.clone();
@@ -448,14 +474,16 @@ impl WorkbenchState {
             self.v0.last_saved_project_sha.as_deref(),
             &mut self.project,
             &mut self.history,
-            INTERACTIVE_SAVE_LOCK_TIMEOUT,
+            timeout,
         ) {
             Ok(sha) => {
                 self.async_ui.pending_workspace_save = false;
+                self.async_ui.next_save_retry_at = None;
                 sha
             }
-            Err(e) if e.contains("timed out") || e.contains("workspace lock") => {
+            Err(e) if is_lock_busy_err(&e) => {
                 self.async_ui.pending_workspace_save = true;
+                self.async_ui.next_save_retry_at = Some(Instant::now() + SAVE_RETRY_INTERVAL);
                 self.status_line = self.i18n.t("status.save_waiting_lock").to_string();
                 return Err(e);
             }
@@ -503,44 +531,52 @@ impl WorkbenchState {
     }
 
     /// Perform persistent Undo via 3-way disk-aware merge save (preserving any external takes
-    /// added after the last snapshot while strictly reverting the user's undone change).
-    pub(crate) fn undo_merging_disk(&mut self) -> Result<String, String> {
+    /// added after the last snapshot and deferring save instead of failing when lock is busy).
+    pub(crate) fn undo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
         let old_project = self.project.clone();
         let old_history = self.history.clone();
         let Some((label, restored)) = self.history.undo(old_project.clone()) else {
-            return Err("되돌릴 작업 이력이 없습니다".to_string());
+            return Err(UndoRedoError::Empty);
         };
         if let Err(e) = restored.validate() {
             self.history = old_history;
-            return Err(format!("undo snapshot failed validation: {e}"));
+            return Err(UndoRedoError::Failed(format!(
+                "undo snapshot failed validation: {e}"
+            )));
         }
         self.project = restored;
-        if let Err(e) = self.persist_workspace() {
-            self.project = old_project;
-            self.history = old_history;
-            return Err(e);
+        match self.persist_workspace_or_defer() {
+            Ok(outcome) => Ok((label, outcome)),
+            Err(e) => {
+                self.project = old_project;
+                self.history = old_history;
+                Err(UndoRedoError::Failed(e))
+            }
         }
-        Ok(label)
     }
 
-    /// Perform persistent Redo via 3-way disk-aware merge save.
-    pub(crate) fn redo_merging_disk(&mut self) -> Result<String, String> {
+    /// Perform persistent Redo via 3-way disk-aware merge save (deferring on lock contention).
+    pub(crate) fn redo_merging_disk(&mut self) -> Result<(String, PersistOutcome), UndoRedoError> {
         let old_project = self.project.clone();
         let old_history = self.history.clone();
         let Some((label, restored)) = self.history.redo(old_project.clone()) else {
-            return Err("다시 실행할 작업 이력이 없습니다".to_string());
+            return Err(UndoRedoError::Empty);
         };
         if let Err(e) = restored.validate() {
             self.history = old_history;
-            return Err(format!("redo snapshot failed validation: {e}"));
+            return Err(UndoRedoError::Failed(format!(
+                "redo snapshot failed validation: {e}"
+            )));
         }
         self.project = restored;
-        if let Err(e) = self.persist_workspace() {
-            self.project = old_project;
-            self.history = old_history;
-            return Err(e);
+        match self.persist_workspace_or_defer() {
+            Ok(outcome) => Ok((label, outcome)),
+            Err(e) => {
+                self.project = old_project;
+                self.history = old_history;
+                Err(UndoRedoError::Failed(e))
+            }
         }
-        Ok(label)
     }
 
     /// Record the current on-disk stamp of `vcue_remarks.json` after an internal load or save.
@@ -648,11 +684,27 @@ impl WorkbenchState {
         let audio_changed = self.project.lines != new_project.lines
             || self.project.chapter.bgm_regions != new_project.chapter.bgm_regions;
 
-        self.project = new_project;
-        self.history = new_history;
-        self.v0.project_disk_stamp = new_stamp;
-        self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
-        self.v0.last_saved_project_snapshot = Some(self.project.clone());
+        let had_pending_save = self.async_ui.pending_workspace_save;
+        if had_pending_save {
+            // Preserve pending local mutations via 3-way merge against external disk state!
+            let base = self.v0.last_saved_project_snapshot.clone();
+            merge_external_disk_history(&new_history, &mut self.history);
+            merge_external_disk_project(
+                base.as_ref(),
+                &new_project,
+                &mut self.project,
+                &mut self.history,
+            );
+            self.v0.project_disk_stamp = new_stamp;
+            self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
+            self.v0.last_saved_project_snapshot = Some(new_project);
+        } else {
+            self.project = new_project;
+            self.history = new_history;
+            self.v0.project_disk_stamp = new_stamp;
+            self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
+            self.v0.last_saved_project_snapshot = Some(self.project.clone());
+        }
 
         // Preserve verified take hashes and valid proxy windows whose path/mtime/size/sha256 match!
         self.retain_valid_take_hash_cache();
@@ -702,7 +754,7 @@ impl WorkbenchState {
             other => other,
         };
         self.playing = saved_playing;
-        self.dirty = false;
+        self.dirty = had_pending_save;
 
         if self.active_tab == crate::state::WorkbenchTab::Main && audio_changed {
             self.ensure_v0_waveform_cached();
