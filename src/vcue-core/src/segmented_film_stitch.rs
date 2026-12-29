@@ -756,7 +756,6 @@ pub fn register_stitched_segmented_take(
             workflow_sha: wf_sha,
             prompt: prompt_lines.join("\n"),
             seed: primary_seed,
-            steps: None,
             inputs,
             role_inputs,
         }),

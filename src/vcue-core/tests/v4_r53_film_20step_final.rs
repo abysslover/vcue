@@ -249,21 +249,41 @@ fn handle_http(conn: &mut TcpStream, st: &Arc<Mutex<MockState>>) {
         send_http(conn, "200 OK", "application/json", resp.as_bytes());
     } else if let Some(pid) = path.strip_prefix("/history/") {
         let g = st.lock().unwrap();
-        let resp = if g.ready && g.prompts.iter().any(|(id, _)| id == pid) {
-            json!({
-                pid: {
-                    "status": { "status_str": "success", "completed": true },
-                    "outputs": { "19": { "videos": [{ "filename": "out.mp4", "subfolder": "", "type": "output" }] } }
+        let resp = if g.ready {
+            if let Some((_, wf)) = g.prompts.iter().find(|(id, _)| id == pid) {
+                let is_still = wf.to_string().contains("SaveImage");
+                if is_still {
+                    json!({
+                        pid: {
+                            "status": { "status_str": "success", "completed": true },
+                            "outputs": { "9": { "images": [{ "filename": "out.png", "subfolder": "", "type": "output" }] } }
+                        }
+                    })
+                    .to_string()
+                } else {
+                    json!({
+                        pid: {
+                            "status": { "status_str": "success", "completed": true },
+                            "outputs": { "19": { "videos": [{ "filename": "out.mp4", "subfolder": "", "type": "output" }] } }
+                        }
+                    })
+                    .to_string()
                 }
-            })
-            .to_string()
+            } else {
+                "{}".to_string()
+            }
         } else {
             "{}".to_string()
         };
         send_http(conn, "200 OK", "application/json", resp.as_bytes());
     } else if path.starts_with("/view") {
-        let mp4 = st.lock().unwrap().mp4.clone();
-        send_http(conn, "200 OK", "video/mp4", &mp4);
+        if path.contains("out.png") {
+            let png = minimal_png([40, 120, 200]);
+            send_http(conn, "200 OK", "image/png", &png);
+        } else {
+            let mp4 = st.lock().unwrap().mp4.clone();
+            send_http(conn, "200 OK", "video/mp4", &mp4);
+        }
     } else {
         send_http(conn, "404 Not Found", "text/plain", b"not found");
     }
@@ -459,7 +479,7 @@ fn live_gpu_shot_and_batch_queue_20step_dry_run_refusals_take_record_and_resume(
     );
     assert!(!bad_resume.ok && bad_resume.human_text.contains("active steps 20 != requested steps 8"));
 
-    // Matching --steps 20 resume collects output without duplicate POST and records recipe.steps == Some(20)
+    // Matching --steps 20 resume collects output without duplicate POST and keeps project.json 0.0.37-compatible
     let ok_resume = dispatch(
         "live-gpu-shot",
         &json!({
@@ -475,9 +495,13 @@ fn live_gpu_shot_and_batch_queue_20step_dry_run_refusals_take_record_and_resume(
     assert_is_20step_final_graph(&srv.st.lock().unwrap().prompts[0].1, false);
     let proj1 = ProjectV4::load(ws.join(PROJECT_V4_FILENAME)).unwrap();
     let t1 = proj1.takes.last().unwrap();
-    assert_eq!(t1.recipe.as_ref().and_then(|r| r.steps), Some(20));
+    assert!(
+        t1.recipe.as_ref().is_some_and(|r| !r.workflow_sha.is_empty()),
+        "live-gpu-shot 20-step take must record recipe with workflow_sha"
+    );
+    assert_project_json_compatible_with_0037(&ws.join(PROJECT_V4_FILENAME), "after live-gpu-shot --steps 20");
 
-    // 5. render-batch-queue 20-step (1344x768, first+last+voice) + resume check + take recipe.steps == Some(20)
+    // 5. render-batch-queue 20-step (1344x768, first+last+voice) + resume check + 0.0.37 schema compat
     let batch_jobs_20 = ws.join("batch_20.json");
     let make_batch_json = |steps: u32| {
         json!([{
@@ -509,7 +533,7 @@ fn live_gpu_shot_and_batch_queue_20step_dry_run_refusals_take_record_and_resume(
     );
     assert!(b_dry.ok, "batch 20-step dry-run failed: {}", b_dry.human_text);
 
-    // Timeout -> checkpoint has steps: 20 -> refuse steps: 8 -> resume steps: 20 -> take has recipe.steps == Some(20)
+    // Timeout -> checkpoint has steps: 20 -> refuse steps: 8 -> resume steps: 20 -> project.json stays 0.0.37-compatible
     srv.st.lock().unwrap().ready = false;
     let b_timed = dispatch(
         "render-batch-queue",
@@ -540,7 +564,190 @@ fn live_gpu_shot_and_batch_queue_20step_dry_run_refusals_take_record_and_resume(
     assert_is_20step_final_graph(&srv.st.lock().unwrap().prompts[1].1, true);
     let proj2 = ProjectV4::load(ws.join(PROJECT_V4_FILENAME)).unwrap();
     let t2 = proj2.takes.last().unwrap();
-    assert_eq!(t2.recipe.as_ref().and_then(|r| r.steps), Some(20));
+    assert!(
+        t2.recipe.as_ref().is_some_and(|r| !r.workflow_sha.is_empty()),
+        "batch 20-step take must record recipe with workflow_sha"
+    );
+    assert_project_json_compatible_with_0037(&ws.join(PROJECT_V4_FILENAME), "after render-batch-queue 20-step film");
+
+    // 6. render-batch-queue still job with select: false + select-take CLI must also keep project.json 100% 0.0.37-compatible
+    let batch_still = ws.join("batch_still.json");
+    fs::write(
+        &batch_still,
+        json!([{
+            "make": "still",
+            "out": "renders/still_01.png",
+            "shot_id": SAMPLE_SHOT1_ID,
+            "select": false,
+            "args": {
+                "prompt": "Warm hilltop keyframe.",
+                "seed": 999,
+                "w": 1024,
+                "h": 576,
+                "images": [first_f.display().to_string()]
+            }
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let s_ok = dispatch(
+        "render-batch-queue",
+        &json!({ "jobs": batch_still.display().to_string(), "machine": "gpu1", "endpoint": ep, "confirm_single_click": true }),
+        &live,
+    );
+    assert!(s_ok.ok, "batch still job failed: {}", s_ok.human_text);
+    assert_project_json_compatible_with_0037(&ws.join(PROJECT_V4_FILENAME), "after render-batch-queue still select:false");
+
+    let sel_ok = dispatch(
+        "select-take",
+        &json!({ "shot": SAMPLE_SHOT1_ID, "take": t1.id }),
+        &live,
+    );
+    assert!(sel_ok.ok, "select-take failed: {}", sel_ok.human_text);
+    assert_project_json_compatible_with_0037(&ws.join(PROJECT_V4_FILENAME), "after select-take");
 
     let _ = fs::remove_dir_all(&ws);
+}
+
+/// Strictly validates that a saved `project.json` contains ZERO keys that did not exist in
+/// VCUE 0.0.37 (`d4138ab`), protecting older `#[serde(deny_unknown_fields)]` binaries (0.0.37,
+/// 0.0.34, 0.0.14) and open GUI sessions from failing to load or silently losing edits.
+fn assert_project_json_compatible_with_0037(project_path: &Path, label: &str) {
+    let raw = fs::read_to_string(project_path).expect("read project.json");
+    let root: Value = serde_json::from_str(&raw).expect("parse project.json");
+
+    fn assert_no_steps_key(v: &Value, path: &str, label: &str) {
+        match v {
+            Value::Object(map) => {
+                for (k, child) in map {
+                    assert_ne!(k, "steps", "{label}: forbidden key 'steps' at {path}.{k}");
+                    assert_no_steps_key(child, &format!("{path}.{k}"), label);
+                }
+            }
+            Value::Array(arr) => {
+                for (i, c) in arr.iter().enumerate() {
+                    assert_no_steps_key(c, &format!("{path}[{i}]"), label);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_keys(v: &Value, allowed: &[&str], path: &str, label: &str) {
+        let obj = v.as_object().unwrap_or_else(|| panic!("{label}: expected object at {path}"));
+        for key in obj.keys() {
+            assert!(
+                allowed.contains(&key.as_str()),
+                "{label}: unknown key '{key}' at {path} is not in VCUE 0.0.37 schema (allowed: {allowed:?})"
+            );
+        }
+    }
+
+    fn check_file_ref(v: &Value, path: &str, label: &str) {
+        check_keys(v, &["path", "sha256"], path, label);
+    }
+
+    fn check_recipe(v: &Value, path: &str, label: &str) {
+        check_keys(v, &["engine", "workflow_sha", "prompt", "seed", "inputs", "role_inputs"], path, label);
+        if let Some(arr) = v.get("inputs").and_then(Value::as_array) {
+            for (i, item) in arr.iter().enumerate() {
+                check_file_ref(item, &format!("{path}.inputs[{i}]"), label);
+            }
+        }
+        if let Some(arr) = v.get("role_inputs").and_then(Value::as_array) {
+            for (i, item) in arr.iter().enumerate() {
+                check_keys(item, &["role", "path", "sha256"], &format!("{path}.role_inputs[{i}]"), label);
+            }
+        }
+    }
+
+    assert_no_steps_key(&root, "$", label);
+    check_keys(&root, &["schema", "chapter", "lines", "shots", "takes", "repairs", "sheets", "sets"], "$", label);
+
+    let chapter = &root["chapter"];
+    check_keys(
+        chapter,
+        &[
+            "schema", "id", "title", "fps", "width", "height", "shot_ids", "bgm_regions",
+            "bgm_candidates", "selected_bgm_candidate_id", "script", "bgm_mix", "bgm_dips",
+        ],
+        "$.chapter",
+        label,
+    );
+    for (i, r) in chapter.get("bgm_regions").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let p = format!("$.chapter.bgm_regions[{i}]");
+        check_keys(r, &["id", "audio", "start", "end", "source_in_ms", "source_out_ms", "candidate_id", "gain_db", "duck_db", "fade_in_ms", "fade_out_ms"], &p, label);
+        check_file_ref(&r["audio"], &format!("{p}.audio"), label);
+        check_keys(&r["start"], &["shot_id", "offset_frames"], &format!("{p}.start"), label);
+        check_keys(&r["end"], &["shot_id", "offset_frames"], &format!("{p}.end"), label);
+    }
+    for (i, c) in chapter.get("bgm_candidates").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let p = format!("$.chapter.bgm_candidates[{i}]");
+        check_keys(c, &["id", "label", "audio", "seed", "prompt", "structure", "duration_sec", "recipe"], &p, label);
+        check_file_ref(&c["audio"], &format!("{p}.audio"), label);
+        if let Some(rec) = c.get("recipe").filter(|v| !v.is_null()) {
+            check_recipe(rec, &format!("{p}.recipe"), label);
+        }
+    }
+    for (i, s) in chapter.get("script").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        check_keys(s, &["id", "verse", "speaker", "say", "shot_id", "text", "part_label", "act_label", "adapted"], &format!("$.chapter.script[{i}]"), label);
+    }
+    for (i, l) in root.get("lines").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let p = format!("$.lines[{i}]");
+        check_keys(l, &["id", "speaker", "text", "tts_text", "voice_id", "audio", "audio_text_sha256", "subtitle_only"], &p, label);
+        if let Some(a) = l.get("audio").filter(|v| !v.is_null()) {
+            check_file_ref(a, &format!("{p}.audio"), label);
+        }
+    }
+    for (i, s) in root.get("shots").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let p = format!("$.shots[{i}]");
+        check_keys(
+            s,
+            &[
+                "id", "title", "direction", "duration_frames", "lines", "sheet_ids",
+                "selected_take_id", "approved_take_id", "quality_tier", "blocking",
+                "first_frames", "selected_first_frame_id", "approved_first_frame_id",
+                "no_first_frame", "part_label", "act_label",
+            ],
+            &p,
+            label,
+        );
+        for (j, lr) in s.get("lines").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            check_keys(lr, &["line_id", "offset_frames"], &format!("{p}.lines[{j}]"), label);
+        }
+        for (j, ff) in s.get("first_frames").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            let fp = format!("{p}.first_frames[{j}]");
+            check_keys(ff, &["id", "image", "recipe"], &fp, label);
+            check_file_ref(&ff["image"], &format!("{fp}.image"), label);
+            if let Some(rec) = ff.get("recipe").filter(|v| !v.is_null()) {
+                check_recipe(rec, &format!("{fp}.recipe"), label);
+            }
+        }
+    }
+    let takes = root.get("takes").and_then(Value::as_array).expect("takes array");
+    assert!(!takes.is_empty(), "{label}: expected at least one take in project.json");
+    for (i, t) in takes.iter().enumerate() {
+        let p = format!("$.takes[{i}]");
+        check_keys(
+            t,
+            &[
+                "id", "shot_id", "origin", "video", "in_frame", "frame_count",
+                "parent_take_id", "repair_id", "recipe", "quality_tier", "first_frame_sha256",
+            ],
+            &p,
+            label,
+        );
+        check_file_ref(&t["video"], &format!("{p}.video"), label);
+        if let Some(rec) = t.get("recipe").filter(|v| !v.is_null()) {
+            check_recipe(rec, &format!("{p}.recipe"), label);
+        }
+    }
+    for (i, r) in root.get("repairs").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        check_keys(r, &["id", "base_take_id", "defect", "before_frame", "after", "instruction", "candidate_take_ids", "chosen_take_id"], &format!("$.repairs[{i}]"), label);
+    }
+    for (i, sh) in root.get("sheets").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let p = format!("$.sheets[{i}]");
+        check_keys(sh, &["id", "character_id", "age", "display_name", "age_label", "outfit", "views", "forbid", "locked"], &p, label);
+        check_keys(&sh["views"], &["face", "front", "left", "right", "back"], &format!("{p}.views"), label);
+    }
 }

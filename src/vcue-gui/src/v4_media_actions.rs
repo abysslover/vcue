@@ -564,7 +564,7 @@ impl WorkbenchState {
                 prompt: shot.direction.clone(),
                 seed,
                 inputs,
-                steps: None, role_inputs: Vec::new(),
+                role_inputs: Vec::new(),
             }),
             first_frame_sha256: shot.current_first_frame_sha256(),
         };
@@ -632,7 +632,7 @@ impl WorkbenchState {
                 prompt: format!("mock_repair:{repair_id}"),
                 seed: seed_for_tag(new_take_id),
                 inputs: base_take.recipe.clone().map(|r| r.inputs).unwrap_or_default(),
-                steps: None, role_inputs: Vec::new(),
+                role_inputs: Vec::new(),
             }),
             first_frame_sha256: shot
                 .current_first_frame_sha256()

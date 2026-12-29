@@ -322,8 +322,6 @@ pub struct Recipe {
     pub workflow_sha: String,
     pub prompt: String,
     pub seed: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub steps: Option<u32>,
     #[serde(default)]
     pub inputs: Vec<FileRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

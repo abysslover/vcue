@@ -705,7 +705,7 @@ pub(crate) fn run_stage_keyframes(
                     prompt,
                     seed,
                     inputs: collect_shot_recipe_inputs(&project, &shot.id),
-                    steps: None, role_inputs: Vec::new(),
+                    role_inputs: Vec::new(),
                 };
                 let cand = attach_shot_first_frame(
                     root, &mut project, &mut history, &shot.id, &abs, Some(recipe),

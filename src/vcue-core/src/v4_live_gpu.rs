@@ -735,7 +735,6 @@ pub fn submit_single_live_gpu_job(
             workflow_sha: payload_sha256,
             prompt: prompt_text,
             seed: seed_used,
-            steps: is_film_mode.then_some(incoming_fp.steps),
             inputs: inputs_used,
             role_inputs: role_inputs_used,
         }),

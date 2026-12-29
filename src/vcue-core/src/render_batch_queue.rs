@@ -746,7 +746,6 @@ pub(crate) fn run_one_batch_job(
             prep.workflow_sha,
             prep.prompt,
             prep.seed,
-            prep.steps,
             prep.inputs,
             prep.role_inputs,
         );

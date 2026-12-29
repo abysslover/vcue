@@ -141,7 +141,7 @@ fn seed_valid_workspace(name: &str) -> PathBuf {
 #[test]
 fn all_vcue_commands_registered_and_dispatch_cleanly() {
     let cmds = all_commands();
-    assert_eq!(cmds.len(), 33);
+    assert_eq!(cmds.len(), 34);
     let root = seed_valid_workspace("all_commands");
     let opts = DispatchOptions {
         json: true,
@@ -160,7 +160,11 @@ fn all_vcue_commands_registered_and_dispatch_cleanly() {
             assert_eq!(out.exit_code, 2);
             continue;
         }
-        if spec.id == "render-batch-queue" || spec.id == "rain-guide" || spec.id == "assemble-segments" {
+        if spec.id == "render-batch-queue"
+            || spec.id == "rain-guide"
+            || spec.id == "assemble-segments"
+            || spec.id == "select-take"
+        {
             // Requires explicit input/output/mode flags
             assert!(!out.ok, "{} must refuse empty args", spec.id);
             assert_eq!(out.exit_code, 2);

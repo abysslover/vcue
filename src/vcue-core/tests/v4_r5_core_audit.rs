@@ -194,7 +194,7 @@ fn p0_2_final_master_blocks_mock_voice_bgm_mock_bridge_and_mock_parent() {
                 prompt: "mock base".to_string(),
                 seed: 1,
                 inputs: Vec::new(),
-                steps: None, role_inputs: Vec::new(),
+                role_inputs: Vec::new(),
             }),
             quality_tier: Some(QualityTier::Draft),
             first_frame_sha256: None,

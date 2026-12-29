@@ -591,7 +591,7 @@ pub fn submit_single_live_still_job(
         prompt: final_prompt,
         seed: req.seed,
         inputs: final_inputs,
-        steps: None, role_inputs: final_roles,
+        role_inputs: final_roles,
     };
 
     let mut candidate_id = None;

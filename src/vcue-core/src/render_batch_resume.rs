@@ -289,7 +289,6 @@ pub(crate) fn build_recipe_for_batch(
     workflow_sha: String,
     prompt: String,
     seed: u64,
-    steps: Option<u32>,
     inputs: Vec<FileRef>,
     role_inputs: Vec<RoleBoundInput>,
 ) -> Recipe {
@@ -302,7 +301,6 @@ pub(crate) fn build_recipe_for_batch(
         workflow_sha,
         prompt,
         seed,
-        steps,
         inputs,
         role_inputs,
     }
@@ -384,7 +382,6 @@ pub(crate) fn try_resume_active_checkpoint(
                 active.workflow_sha.clone(),
                 active.prompt.clone(),
                 active.seed,
-                active.steps,
                 active.inputs.clone(),
                 active.role_inputs.clone(),
             );
@@ -516,7 +513,6 @@ pub(crate) fn try_resume_active_checkpoint(
             active.workflow_sha.clone(),
             active.prompt.clone(),
             active.seed,
-            active.steps,
             active.inputs.clone(),
             active.role_inputs.clone(),
         );

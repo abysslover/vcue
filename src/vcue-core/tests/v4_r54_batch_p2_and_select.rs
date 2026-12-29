@@ -182,6 +182,16 @@ impl MockComfyServer {
             }),
         );
     }
+
+    fn seed_history_png(&self, prompt_id: &str) {
+        self.state.lock().unwrap().history.insert(
+            prompt_id.to_string(),
+            json!({
+                "status": { "completed": true, "status_str": "success" },
+                "outputs": { "9": { "images": [{ "filename": "out.png", "subfolder": "", "type": "output" }] } }
+            }),
+        );
+    }
 }
 
 impl Drop for MockComfyServer {
@@ -475,7 +485,14 @@ fn select_false_and_approval_protection_for_film_and_still_normal_and_resume() {
     let tmp = base.join("tmp");
     let _env = EnvGuard::set(&pol, &tmp);
 
-    let (proj0, _) = load_v4_workspace(&ws).unwrap();
+    let (mut proj0, hist0) = load_v4_workspace(&ws).unwrap();
+    // Clear any pre-existing approval so `select: false` tests cannot be masked by approval protection.
+    {
+        let s = proj0.shot_mut(SAMPLE_SHOT1_ID).unwrap();
+        s.approved_take_id = None;
+        s.approved_first_frame_id = None;
+    }
+    save_v4_workspace_pair(&ws, &proj0, &hist0).unwrap();
     let shot0 = proj0.shot(SAMPLE_SHOT1_ID).unwrap().clone();
     let orig_take = shot0.selected_take_id.clone().expect("sample selected take");
     let orig_ff = shot0.selected_first_frame_id.clone();
@@ -532,7 +549,9 @@ fn select_false_and_approval_protection_for_film_and_still_normal_and_resume() {
     assert_eq!(shot1.selected_take_id.as_deref(), Some(orig_take.as_str()));
     assert_eq!(shot1.selected_first_frame_id, orig_ff);
 
-    // 3. Crash-resume with `select: false` in active checkpoint: preserves selection & 0 new POSTs
+    // 3. Crash-resume with `select: false` in active checkpoint (both film & still, both
+    //    `submission_confirmed` and `output_written_pending_register`): preserves unapproved
+    //    selection & performs 0 new GPU POSTs.
     let mut job_resume_false = job_false.clone();
     job_resume_false.out = "renders/f_resume_nosel.mp4".into();
     let wf_sha = dry_run_render_batch_queue(&ws, &[job_resume_false.clone()], &cfg).unwrap().items[0].workflow_sha.clone().unwrap();
@@ -555,6 +574,63 @@ fn select_false_and_approval_protection_for_film_and_still_normal_and_resume() {
     let (proj2, _) = load_v4_workspace(&ws).unwrap();
     assert_eq!(proj2.takes.len(), orig_takes_count + 2);
     assert_eq!(proj2.shot(SAMPLE_SHOT1_ID).unwrap().selected_take_id.as_deref(), Some(orig_take.as_str()));
+
+    // 3b. Still crash-resume (`submission_confirmed`, `select: false`)
+    let still_resume_false = RenderBatchJob {
+        out: "renders/s_resume_nosel.png".into(),
+        make: "still".into(),
+        args: json!({"prompt": "still resume nosel", "images": [src.display().to_string()], "seed": 44}),
+        shot_id: Some(SAMPLE_SHOT1_ID.into()),
+        tier: None,
+        select: false,
+    };
+    let still_wf_sha = dry_run_render_batch_queue(&ws, &[still_resume_false.clone()], &cfg).unwrap().items[0].workflow_sha.clone().unwrap();
+    let still_pid = "resume_still_pid_nosel";
+    srv.seed_history_png(still_pid);
+    fs::write(&ckpt_path, json!({
+        "out": "renders/s_resume_nosel.png", "make": "still", "prompt_id": still_pid,
+        "endpoint": srv.url(), "workflow_sha": still_wf_sha, "prompt": "still resume nosel",
+        "seed": 44, "inputs": [], "role_inputs": [],
+        "shot_id": SAMPLE_SHOT1_ID, "tier": null, "select": false,
+        "started_at": "2026-12-29T00:00:00Z", "stage": "submission_confirmed"
+    }).to_string()).unwrap();
+    let rep_sres = run_render_batch_queue(&ws, &[still_resume_false], &cfg, Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(rep_sres.resumed, 1);
+    assert_eq!(rep_sres.completed, 1);
+    assert_eq!(srv.submitted_count(), submits_before_resume);
+    let (proj2b, _) = load_v4_workspace(&ws).unwrap();
+    let shot2b = proj2b.shot(SAMPLE_SHOT1_ID).unwrap();
+    assert_eq!(shot2b.first_frames.len(), orig_ff_count + 2);
+    assert_eq!(shot2b.selected_first_frame_id, orig_ff);
+
+    // 3c. Still pending-register resume (`output_written_pending_register`, `select: false`)
+    let still_pending_false = RenderBatchJob {
+        out: "renders/s_pending_nosel.png".into(),
+        make: "still".into(),
+        args: json!({"prompt": "still pending nosel", "images": [src.display().to_string()], "seed": 45}),
+        shot_id: Some(SAMPLE_SHOT1_ID.into()),
+        tier: None,
+        select: false,
+    };
+    let pending_wf_sha = dry_run_render_batch_queue(&ws, &[still_pending_false.clone()], &cfg).unwrap().items[0].workflow_sha.clone().unwrap();
+    let pending_out = ws.join("renders/s_pending_nosel.png");
+    fs::create_dir_all(pending_out.parent().unwrap()).unwrap();
+    fs::write(&pending_out, &png).unwrap();
+    fs::write(&ckpt_path, json!({
+        "out": "renders/s_pending_nosel.png", "make": "still", "prompt_id": "pending_still_pid",
+        "endpoint": srv.url(), "workflow_sha": pending_wf_sha, "prompt": "still pending nosel",
+        "seed": 45, "inputs": [], "role_inputs": [],
+        "shot_id": SAMPLE_SHOT1_ID, "tier": null, "select": false,
+        "started_at": "2026-12-29T00:00:00Z", "stage": "output_written_pending_register"
+    }).to_string()).unwrap();
+    let rep_spres = run_render_batch_queue(&ws, &[still_pending_false], &cfg, Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(rep_spres.resumed, 1);
+    assert_eq!(rep_spres.completed, 1);
+    assert_eq!(srv.submitted_count(), submits_before_resume);
+    let (proj2c, _) = load_v4_workspace(&ws).unwrap();
+    let shot2c = proj2c.shot(SAMPLE_SHOT1_ID).unwrap();
+    assert_eq!(shot2c.first_frames.len(), orig_ff_count + 3);
+    assert_eq!(shot2c.selected_first_frame_id, orig_ff);
 
     // 4. Approval protection (default `select: true`): approved take & first frame stay selected + note
     let (mut proj_app, hist_app) = load_v4_workspace(&ws).unwrap();
