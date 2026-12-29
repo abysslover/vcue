@@ -4,6 +4,8 @@
 //! offscreen software-buffer rendering (`render_frame_to_png`) for CI/visual inspection
 //! and strict `<= 100 MiB` Peak RSS verification without requiring X11/Wayland.
 
+mod async_media;
+mod async_media_ops;
 mod bg_poll;
 pub mod bg_worker;
 mod disk_watch;

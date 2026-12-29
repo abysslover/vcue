@@ -400,6 +400,19 @@ pub(crate) fn paint_review_viewport(
             frame.width,
             frame.height,
         );
+    } else if state.is_proxy_loading() {
+        controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            preview_rect[0] + 10.0,
+            preview_rect[1] + 8.0,
+            i18n.t("video.loading_preview"),
+            ACCENT_BLUE,
+            color_from_argb(0xFFFF_FFFF),
+        );
     } else if let Some(ff_frame) = state.current_review_fallback_first_frame() {
         blit_rgb_scaled(
             buf,

@@ -95,13 +95,14 @@ pub struct WorkbenchState {
     pub proxy_in_frame: u32,
     pub(crate) proxy_cache: Vec<(String, u32, ProxyFrameWindow)>,
     pub(crate) proxy_prefetcher: ProxyPrefetcher,
+    pub(crate) async_ui: crate::async_media::AsyncUiState,
     pub(crate) bg_job: Option<ActiveBgJob>,
     pub file_picker: Option<FilePickerState>,
     pub focused_text_input: Option<TextInputTarget>,
     pub ime_preedit: Option<String>,
     pub(crate) project_mutation_gen: u64,
     pub(crate) text_edit_session_gen: Option<u64>,
-    pub(crate) take_hash_cache: BTreeMap<String, (u64, u64, String, bool)>,
+    pub(crate) take_hash_cache: BTreeMap<String, (PathBuf, u64, u64, String, bool)>,
     pub pending_quit_confirm: bool,
     pub base_load_errors: Vec<String>,
     pub line_audio_cache: BTreeMap<String, LineAudioPreview>,
@@ -133,6 +134,8 @@ impl Drop for WorkbenchState {
     fn drop(&mut self) {
         self.audio_player.stop();
         self.proxy_prefetcher.reset();
+        self.async_ui.impact_worker.cancel();
+        self.async_ui.first_frame_worker.cancel();
         if let Some(ref job) = self.bg_job {
             job.request_cancel();
         }
@@ -317,6 +320,7 @@ impl WorkbenchState {
             proxy_in_frame: 0,
             proxy_cache: Vec::new(),
             proxy_prefetcher: ProxyPrefetcher::new(),
+            async_ui: crate::async_media::AsyncUiState::new(),
             bg_job: None,
             file_picker: None,
             focused_text_input: None,
@@ -353,9 +357,9 @@ impl WorkbenchState {
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
         if state.project_loaded {
-            if large_ws { state.refresh_change_impact_fast(); } else { state.refresh_change_impact(); }
+            if large_ws { state.refresh_change_impact_async(); } else { state.refresh_change_impact(); }
             let restored_frame = state.history.playhead_frame;
-            state.sync_shot_context_inner(Some(restored_frame), !large_ws);
+            state.sync_shot_context_inner(Some(restored_frame), false);
             state.refresh_selected_sheet_views();
             state.refresh_blocking_eval();
             state.refresh_remarks_from_disk();
@@ -455,6 +459,7 @@ impl WorkbenchState {
             proxy_in_frame: 0,
             proxy_cache: Vec::new(),
             proxy_prefetcher: ProxyPrefetcher::new(),
+            async_ui: crate::async_media::AsyncUiState::new(),
             bg_job: None,
             file_picker: None,
             focused_text_input: None,
@@ -700,9 +705,7 @@ impl WorkbenchState {
         self.show_anchor_picker = false;
         self.mark_toggle_end = false;
         self.proxy_prefetcher.reset();
-        self.proxy_cache.clear();
-        self.proxy_window = None;
-        self.proxy_take_id = None;
+        self.save_current_proxy_to_cache();
 
         let Some(shot) = self.current_shot().cloned() else {
             self.compare_take_id = None;
@@ -758,15 +761,15 @@ impl WorkbenchState {
                 .map(|t| t.id.clone())
         });
 
-        self.ensure_proxy_frame_sync(self.playhead_frame);
-        if prepare_audio {
+        self.request_proxy_frame_async(self.playhead_frame);
+        if prepare_audio && self.playing {
             self.refresh_shot_audio_player();
         } else {
             self.audio_player.stop();
+            self.async_ui.audio_player_dirty = true;
         }
         self.refresh_blocking_eval();
-        self.refresh_selected_shot_first_frames();
-        self.refresh_review_fallback_first_frame();
+        self.request_selected_shot_first_frames_async();
         self.refresh_v0_blocking_fallback();
         self.sync_v0_script_autoscroll();
         self.record_review_position();

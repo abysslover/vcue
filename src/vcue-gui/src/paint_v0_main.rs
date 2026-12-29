@@ -214,6 +214,8 @@ fn paint_v0_viewport(
             frame.width,
             frame.height,
         );
+    } else if state.is_proxy_loading() {
+        controls.pill(fs, swash, buf, width, height, vp[0] + 10.0, vp[1] + 8.0, i18n.t("video.loading_preview"), ACCENT_BLUE, color_from_argb(0xFFFF_FFFF));
     } else if let Some(ff) = state.current_review_fallback_first_frame() {
         blit_rgb_scaled(buf, width, height, vp, &ff.pixels, ff.width, ff.height);
         let badge = i18n.t("video.review.first_frame_badge");

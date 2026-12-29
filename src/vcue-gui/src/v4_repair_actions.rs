@@ -442,26 +442,25 @@ impl WorkbenchState {
         self.sync_clock.seek_frame(keep_frame as u64);
         self.clear_seam_loop();
         self.proxy_prefetcher.reset();
-        if let Some(take) = self.project.take(&tid).cloned() {
-            if !self.verify_take_video_hash_on_disk(&take) {
-                self.clear_proxy_for_take(&tid);
-                self.proxy_window = None;
-                self.proxy_take_id = None;
-                self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
-                return;
-            }
+        self.request_proxy_frame_async(keep_frame);
+        if self.status_line == TAMPERED_CANDIDATE_MSG {
+            return;
         }
-        if !self.try_restore_cached_proxy_for_active(keep_frame) {
-            self.ensure_proxy_frame_sync(keep_frame);
-        }
-        self.refresh_review_fallback_first_frame();
+        self.request_selected_shot_first_frames_async();
         self.record_review_position();
         let label = if idx == 0 {
             format!("원본 ({tid})")
         } else {
             format!("후보 {idx} ({tid})")
         };
-        self.status_line = format!("공정 비교 전환: {label} - 동일 프레임 #{keep_frame} 유지");
+        self.status_line = if self.is_proxy_loading() {
+            format!(
+                "공정 비교 전환: {label} - {} (#{keep_frame})",
+                self.i18n.t("video.loading_preview")
+            )
+        } else {
+            format!("공정 비교 전환: {label} - 동일 프레임 #{keep_frame} 유지")
+        };
     }
 
     fn active_candidate_for_review(&mut self) -> Option<(Repair, String)> {

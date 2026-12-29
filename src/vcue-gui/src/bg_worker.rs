@@ -6,17 +6,19 @@
 //!    candidate splicing, mock repair bridge synthesis, and chapter MP4 export) with real
 //!    `Arc<AtomicBool>` `ffmpeg` child-process killing.
 
+use crate::async_media::sleep_with_cancel;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use vcue_core::{
     export_v4_chapter_with_mode, run_repair_splice_detached, DetachedSpliceResult, ExportMode,
     V4ExportReport,
 };
-use vcue_model::{FileRef, ProjectV4, QualityTier, Recipe, RepairAfter, Take, TakeOrigin};
+use vcue_model::{sha256_file, FileRef, ProjectV4, QualityTier, Recipe, RepairAfter, Take, TakeOrigin};
 use vcue_splice::{
     extract_anchor_candidates_with_in_frame, find_ffmpeg_bin, synthesize_repair_bridge_mp4,
     synthesize_shot_mp4, AnchorCandidateFrame, ProxyDecoder, ProxyFrame, SpliceError,
@@ -31,7 +33,9 @@ pub const SEAM_LOOP_RING_MAX_BYTES: usize = 42 * 1024 * 1024;
 
 struct PrefetchRequest {
     gen_id: u64,
+    take_id: String,
     video_path: PathBuf,
+    expected_sha256: Option<(u64, u64, String)>,
     total_frames: u32,
     in_frame: u32,
     start_frame: u32,
@@ -44,15 +48,24 @@ enum PrefetchCmd {
     Shutdown,
 }
 
-pub(crate) struct PrefetchDone {
-    pub gen_id: u64,
-    pub video_path: PathBuf,
-    pub in_frame: u32,
-    pub start_frame: u32,
-    pub frames: Vec<ProxyFrame>,
+pub(crate) enum PrefetchDone {
+    Decoded { gen_id: u64, take_id: String, video_path: PathBuf, verified_hash: Option<(u64, u64, String)>, in_frame: u32, start_frame: u32, frames: Vec<ProxyFrame> },
+    Tampered { gen_id: u64, take_id: String, video_path: PathBuf, mtime_nanos: u64, file_len: u64, expected_sha256: String },
+    Failed { gen_id: u64, take_id: String },
 }
 
-/// Dedicated single-thread proxy window prefetcher with instant generation cancellation.
+impl PrefetchDone {
+    pub fn gen_id(&self) -> u64 {
+        match self {
+            Self::Decoded { gen_id, .. }
+            | Self::Tampered { gen_id, .. }
+            | Self::Failed { gen_id, .. } => *gen_id,
+        }
+    }
+}
+
+/// Dedicated single-thread proxy window prefetcher with instant generation cancellation
+/// and background SHA-256 verification (never hashing or decoding on the UI thread).
 pub(crate) struct ProxyPrefetcher {
     tx: Option<Sender<PrefetchCmd>>,
     rx: Receiver<PrefetchDone>,
@@ -60,12 +73,15 @@ pub(crate) struct ProxyPrefetcher {
     gen_id: u64,
     active_cancel: Option<Arc<AtomicBool>>,
     in_flight: Option<(PathBuf, u32, u32)>,
+    test_delay_ms: Arc<AtomicU64>,
 }
 
 impl ProxyPrefetcher {
     pub fn new() -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<PrefetchCmd>();
         let (done_tx, done_rx) = mpsc::channel::<PrefetchDone>();
+        let test_delay_ms = Arc::new(AtomicU64::new(0));
+        let delay_worker = Arc::clone(&test_delay_ms);
 
         let handle = thread::Builder::new()
             .name("vcue-proxy-prefetch".to_string())
@@ -88,14 +104,41 @@ impl ProxyPrefetcher {
                     if shutdown {
                         break;
                     }
+                    let dms = delay_worker.load(Ordering::Relaxed);
+                    if dms > 0 {
+                        sleep_with_cancel(Duration::from_millis(dms), &req.cancel);
+                    }
                     if req.cancel.load(Ordering::SeqCst) {
                         continue;
+                    }
+                    if let Some((mtime_nanos, file_len, ref expected_sha)) = req.expected_sha256 {
+                        let hash_ok = sha256_file(&req.video_path)
+                            .map(|h| h == *expected_sha)
+                            .unwrap_or(false);
+                        if req.cancel.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        if !hash_ok {
+                            let _ = done_tx.send(PrefetchDone::Tampered {
+                                gen_id: req.gen_id,
+                                take_id: req.take_id,
+                                video_path: req.video_path,
+                                mtime_nanos,
+                                file_len,
+                                expected_sha256: expected_sha.clone(),
+                            });
+                            continue;
+                        }
                     }
                     let Ok(decoder) = ProxyDecoder::open_with_in_frame(
                         &req.video_path,
                         req.total_frames,
                         req.in_frame,
                     ) else {
+                        let _ = done_tx.send(PrefetchDone::Failed {
+                            gen_id: req.gen_id,
+                            take_id: req.take_id,
+                        });
                         continue;
                     };
                     let decoder = decoder.with_dimensions(PROXY_WIDTH, PROXY_HEIGHT);
@@ -105,12 +148,20 @@ impl ProxyPrefetcher {
                         Some(&req.cancel),
                     ) {
                         Ok(frames) if !req.cancel.load(Ordering::SeqCst) && !frames.is_empty() => {
-                            let _ = done_tx.send(PrefetchDone {
+                            let _ = done_tx.send(PrefetchDone::Decoded {
                                 gen_id: req.gen_id,
+                                take_id: req.take_id,
                                 video_path: req.video_path,
+                                verified_hash: req.expected_sha256,
                                 in_frame: req.in_frame,
                                 start_frame: req.start_frame,
                                 frames,
+                            });
+                        }
+                        _ if !req.cancel.load(Ordering::SeqCst) => {
+                            let _ = done_tx.send(PrefetchDone::Failed {
+                                gen_id: req.gen_id,
+                                take_id: req.take_id,
                             });
                         }
                         _ => {}
@@ -126,7 +177,17 @@ impl ProxyPrefetcher {
             gen_id: 0,
             active_cancel: None,
             in_flight: None,
+            test_delay_ms,
         }
+    }
+
+    pub fn set_test_delay(&self, delay: Duration) {
+        self.test_delay_ms
+            .store(delay.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn current_gen_id(&self) -> u64 {
+        self.gen_id
     }
 
     pub fn is_busy(&self) -> bool {
@@ -144,10 +205,13 @@ impl ProxyPrefetcher {
         while self.rx.try_recv().is_ok() {}
     }
 
-    /// Request background decode of `[start_frame, start_frame + count)` if not already in flight.
+    /// Request background hash verification (optional) + decode of `[start_frame, start_frame + count)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn request(
         &mut self,
+        take_id: &str,
         video_path: &Path,
+        expected_sha256: Option<(u64, u64, String)>,
         total_frames: u32,
         in_frame: u32,
         start_frame: u32,
@@ -169,7 +233,9 @@ impl ProxyPrefetcher {
         self.in_flight = Some((video_path.to_path_buf(), in_frame, start_frame));
         let _ = tx.send(PrefetchCmd::Decode(PrefetchRequest {
             gen_id: self.gen_id,
+            take_id: take_id.to_string(),
             video_path: video_path.to_path_buf(),
+            expected_sha256,
             total_frames,
             in_frame,
             start_frame,
@@ -178,20 +244,16 @@ impl ProxyPrefetcher {
         }));
     }
 
-    /// Non-blocking poll for completed prefetch windows.
-    pub fn try_recv(&mut self) -> Option<PrefetchDone> {
-        let mut latest = None;
+    /// Non-blocking poll for completed prefetch windows / tamper verdicts.
+    pub fn try_recv(&mut self) -> Vec<PrefetchDone> {
+        let mut out = Vec::new();
         while let Ok(done) = self.rx.try_recv() {
-            if done.gen_id == self.gen_id {
-                if let Some((ref p, inf, sf)) = self.in_flight {
-                    if *p == done.video_path && inf == done.in_frame && sf == done.start_frame {
-                        self.in_flight = None;
-                    }
-                }
-                latest = Some(done);
+            if done.gen_id() == self.gen_id {
+                self.in_flight = None;
             }
+            out.push(done);
         }
-        latest
+        out
     }
 }
 

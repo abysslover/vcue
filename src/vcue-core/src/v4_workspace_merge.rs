@@ -115,6 +115,27 @@ pub fn save_v4_workspace_pair_merging_disk(
     project: &mut ProjectV4,
     history: &mut ProjectHistoryV4,
 ) -> Result<String, String> {
+    save_v4_workspace_pair_merging_disk_with_timeout(
+        root,
+        base_project,
+        expected_disk_sha,
+        project,
+        history,
+        WORKSPACE_LOCK_TIMEOUT,
+    )
+}
+
+/// Same 3-way disk-aware merge save as [`save_v4_workspace_pair_merging_disk`], but with an
+/// explicit lock acquisition timeout so interactive UI threads never stall for 5 seconds when
+/// another process holds `work/.vcue_workspace.lock`.
+pub fn save_v4_workspace_pair_merging_disk_with_timeout(
+    root: &Path,
+    base_project: Option<&ProjectV4>,
+    expected_disk_sha: Option<&str>,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    lock_timeout: Duration,
+) -> Result<String, String> {
     if history.schema != SCHEMA_HISTORY_V4 {
         return Err(format!(
             "refusing to save invalid history schema '{}', expected '{}'",
@@ -124,7 +145,7 @@ pub fn save_v4_workspace_pair_merging_disk(
     fs::create_dir_all(root)
         .map_err(|e| format!("create workspace dir {}: {e}", root.display()))?;
 
-    let _lock = WorkspaceLockGuard::acquire(root)?;
+    let _lock = WorkspaceLockGuard::acquire_with_timeout(root, lock_timeout)?;
 
     let project_path = root.join(PROJECT_V4_FILENAME);
     let history_path = root.join(HISTORY_V4_FILENAME);

@@ -7,9 +7,8 @@ use crate::bg_worker::{
 };
 use crate::state::{ExportSummary, SeamLoopMode, WorkbenchState};
 use crate::workspace::resolve_workspace_path;
-use std::fs;
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use vcue_core::merge_detached_splice_in_memory;
 use vcue_model::{sha256_file, Take};
 use vcue_splice::{FrameRingBuffer, ProxyDecoder, ProxyFrameWindow, PROXY_HEIGHT, PROXY_WIDTH};
@@ -67,39 +66,27 @@ impl WorkbenchState {
     }
 
     /// Verify a take's MP4 file exists on disk AND matches `take.video.sha256`.
-    /// Cached by `(take_id, mtime_nanos, file_len, expected_sha256)` so repeated playback calls
-    /// stay `< 0.02ms`, while any disk modification triggers immediate re-hashing.
+    /// Cached by `(take_id, video_path, mtime_nanos, file_len, expected_sha256)` so repeated
+    /// checks stay `< 0.02ms`, while any disk modification triggers immediate re-hashing.
     pub(crate) fn verify_take_video_hash_on_disk(&mut self, take: &Take) -> bool {
         if self.is_demo {
             return true;
         }
         let video_path = resolve_workspace_path(&self.workspace_dir, &take.video.path);
-        let Ok(meta) = fs::metadata(&video_path) else {
+        let Some((mtime_nanos, file_len, cached)) = self.lookup_take_hash_cache(take, &video_path)
+        else {
             self.take_hash_cache.remove(&take.id);
             return false;
         };
-        if !meta.is_file() {
-            self.take_hash_cache.remove(&take.id);
-            return false;
-        }
-        let file_len = meta.len();
-        let mtime_nanos = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        if let Some((c_mtime, c_len, c_sha, c_ok)) = self.take_hash_cache.get(&take.id) {
-            if *c_mtime == mtime_nanos && *c_len == file_len && *c_sha == take.video.sha256 {
-                return *c_ok;
-            }
+        if let Some(ok) = cached {
+            return ok;
         }
         let ok = sha256_file(&video_path)
             .map(|h| h == take.video.sha256)
             .unwrap_or(false);
         self.take_hash_cache.insert(
             take.id.clone(),
-            (mtime_nanos, file_len, take.video.sha256.clone(), ok),
+            (video_path, mtime_nanos, file_len, take.video.sha256.clone(), ok),
         );
         ok
     }
@@ -171,52 +158,6 @@ impl WorkbenchState {
             return true;
         }
         false
-    }
-
-    /// Non-blocking scrub request: hits cached ring in `< 1ms`, or enqueues async decode via
-    /// `ProxyPrefetcher` on cache miss without blocking the UI thread.
-    pub(crate) fn request_proxy_frame_async(&mut self, frame: u32) {
-        let Some(take) = self.active_preview_take().cloned() else {
-            self.proxy_window = None;
-            self.proxy_take_id = None;
-            self.proxy_in_frame = 0;
-            return;
-        };
-        let video_path = resolve_workspace_path(&self.workspace_dir, &take.video.path);
-        if !video_path.is_file() || !self.verify_take_video_hash_on_disk(&take) {
-            self.proxy_cache.retain(|(id, _, _)| id != &take.id);
-            self.proxy_window = None;
-            self.proxy_take_id = None;
-            self.proxy_in_frame = 0;
-            if video_path.is_file() {
-                self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
-            }
-            return;
-        }
-        if self.proxy_take_id.as_deref() != Some(take.id.as_str()) {
-            self.save_current_proxy_to_cache();
-            self.try_restore_cached_proxy_for_active(frame);
-        }
-        if let Some(ref win) = self.proxy_window {
-            if self.proxy_take_id.as_deref() == Some(take.id.as_str())
-                && win.video_path == video_path
-                && self.proxy_in_frame == take.in_frame
-                && win.ring.get(frame).is_some()
-            {
-                self.maybe_request_proxy_prefetch(frame);
-                return;
-            }
-        }
-        let total = take.frame_count.max(self.current_shot_frames()).max(1);
-        let clamped = frame.min(total.saturating_sub(1));
-        let chunk_start = (clamped / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
-        let count = total
-            .saturating_sub(chunk_start)
-            .min(PREFETCH_CHUNK_FRAMES)
-            .max(1);
-        self.proxy_prefetcher.reset();
-        self.proxy_prefetcher
-            .request(&video_path, total, take.in_frame, chunk_start, count);
     }
 
     /// Ensure all frames in `[start..=end]` of the active seam loop are decoded from the real
@@ -427,94 +368,26 @@ impl WorkbenchState {
             .saturating_sub(chunk_start)
             .min(PREFETCH_CHUNK_FRAMES)
             .max(1);
-        self.proxy_prefetcher
-            .request(&video_path, total, take.in_frame, chunk_start, count);
+        let verify_req = self
+            .lookup_take_hash_cache(&take, &video_path)
+            .and_then(|(m, l, cached)| {
+                (cached.is_none() && !self.is_demo).then(|| (m, l, take.video.sha256.clone()))
+            });
+        self.proxy_prefetcher.request(
+            &take.id,
+            &video_path,
+            verify_req,
+            total,
+            take.in_frame,
+            chunk_start,
+            count,
+        );
     }
 
-    /// Non-blocking poll of both proxy prefetch frames and active background heavy jobs.
-    /// Returns `true` if any visible state or frame buffer changed and requires redraw.
+    /// Non-blocking poll of proxy prefetch/hash workers, async impact/first-frame workers,
+    /// deferred workspace save retries, and active background heavy jobs.
     pub fn poll_background_tasks(&mut self) -> bool {
-        let mut changed = false;
-
-        // 1. Drain completed proxy prefetch window into bounded FrameRingBuffer
-        if let Some(done) = self.proxy_prefetcher.try_recv() {
-            let active_take = self.active_preview_take().cloned();
-            let matches_active = active_take.as_ref().is_some_and(|t| {
-                let p = resolve_workspace_path(&self.workspace_dir, &t.video.path);
-                p == done.video_path && t.in_frame == done.in_frame && p.is_file()
-            });
-            if matches_active {
-                let active_tid = active_take.map(|t| t.id);
-                let fps = self.project.chapter.fps.max(1);
-                let win = self.proxy_window.get_or_insert_with(|| ProxyFrameWindow {
-                    ring: FrameRingBuffer::new(PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES),
-                    start_frame: done.start_frame,
-                    end_frame: done.start_frame,
-                    video_path: done.video_path.clone(),
-                    fps,
-                });
-                if win.video_path != done.video_path
-                    || self.proxy_in_frame != done.in_frame
-                    || self.proxy_take_id != active_tid
-                {
-                    win.ring.clear();
-                    win.video_path = done.video_path;
-                    win.fps = fps;
-                    self.proxy_in_frame = done.in_frame;
-                    self.proxy_take_id = active_tid;
-                }
-                for pf in done.frames {
-                    win.end_frame = win.end_frame.max(pf.frame_index.saturating_add(1));
-                    win.ring.push(pf.frame_index, pf.into_rgb_frame());
-                }
-                changed = true;
-            } else if let Some(lookahead_take) = self
-                .project
-                .takes
-                .iter()
-                .find(|t| {
-                    let p = resolve_workspace_path(&self.workspace_dir, &t.video.path);
-                    p == done.video_path && t.in_frame == done.in_frame && p.is_file()
-                })
-                .cloned()
-            {
-                // Cross-shot lookahead prefetch: store into bounded proxy_cache for instant boundary crossing.
-                let fps = self.project.chapter.fps.max(1);
-                if let Some(pos) = self.proxy_cache.iter().position(|(id, inf, win)| {
-                    id == &lookahead_take.id
-                        && *inf == lookahead_take.in_frame
-                        && win.video_path == done.video_path
-                }) {
-                    let win = &mut self.proxy_cache[pos].2;
-                    for pf in done.frames {
-                        win.end_frame = win.end_frame.max(pf.frame_index.saturating_add(1));
-                        win.ring.push(pf.frame_index, pf.into_rgb_frame());
-                    }
-                } else {
-                    let mut ring =
-                        FrameRingBuffer::new(PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES);
-                    let mut end_f = done.start_frame;
-                    for pf in done.frames {
-                        end_f = end_f.max(pf.frame_index.saturating_add(1));
-                        ring.push(pf.frame_index, pf.into_rgb_frame());
-                    }
-                    while self.proxy_cache.len() >= MAX_PROXY_CACHE_TAKES {
-                        self.proxy_cache.remove(0);
-                    }
-                    self.proxy_cache.push((
-                        lookahead_take.id,
-                        lookahead_take.in_frame,
-                        ProxyFrameWindow {
-                            ring,
-                            start_frame: done.start_frame,
-                            end_frame: end_f,
-                            video_path: done.video_path,
-                            fps,
-                        },
-                    ));
-                }
-            }
-        }
+        let mut changed = self.poll_async_media_workers();
 
         // 2. Check active background heavy job completion
         let outcome = if let Some(ref job) = self.bg_job {
@@ -708,10 +581,16 @@ impl WorkbenchState {
         }
     }
 
-    /// Blockingly wait for any active background job to finish (for CLI & headless tests).
+    /// Blockingly wait for any active background job, proxy hash/decode, or async impact/thumb
+    /// worker to finish (for CLI & headless tests).
     pub fn wait_for_background_jobs(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(90);
-        while self.bg_job.is_some() && Instant::now() < deadline {
+        while (self.bg_job.is_some()
+            || self.proxy_prefetcher.is_busy()
+            || self.async_ui.impact_worker.is_busy()
+            || self.async_ui.first_frame_worker.is_busy())
+            && Instant::now() < deadline
+        {
             if !self.poll_background_tasks() {
                 thread::sleep(Duration::from_millis(5));
             }

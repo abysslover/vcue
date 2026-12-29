@@ -1,0 +1,465 @@
+//! Non-blocking media, hash-cache, change-impact, and first-frame operations on `WorkbenchState`.
+//! Split from `bg_poll.rs` so every GUI module stays cleanly under the 800-line limit.
+
+use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
+use crate::bg_worker::{
+    PrefetchDone, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES,
+};
+use crate::state::WorkbenchState;
+use crate::workspace::resolve_workspace_path;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+use vcue_core::validate_chapter_line_timings;
+use vcue_model::Take;
+use vcue_splice::{FrameRingBuffer, ProxyFrameWindow};
+
+const MAX_PROXY_CACHE_TAKES: usize = 4;
+
+pub(crate) fn file_mtime_and_len(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((mtime_nanos, meta.len()))
+}
+
+impl WorkbenchState {
+    pub fn is_proxy_loading(&self) -> bool {
+        self.proxy_prefetcher.is_busy() && self.async_ui.proxy_loading_take_id.is_some()
+    }
+
+    pub fn has_pending_async_ui(&self) -> bool {
+        self.async_ui.is_busy() || self.proxy_prefetcher.is_busy()
+    }
+
+    /// Inject an artificial delay on async media/impact worker threads (for slow-read tests).
+    pub fn set_async_io_test_delay(&mut self, delay: Duration) {
+        self.proxy_prefetcher.set_test_delay(delay);
+        self.async_ui.impact_worker.set_test_delay(delay);
+        self.async_ui.first_frame_worker.set_test_delay(delay);
+    }
+
+    /// Retain `take_hash_cache` entries whose `(take_id, video_path, expected_sha256)` still
+    /// exist in `self.project.takes`, avoiding redundant full-file re-hashing across reloads.
+    pub(crate) fn retain_valid_take_hash_cache(&mut self) {
+        let ws = &self.workspace_dir;
+        let project = &self.project;
+        self.take_hash_cache.retain(|tid, (c_path, _, _, c_sha, _)| {
+            project.take(tid).is_some_and(|t| {
+                resolve_workspace_path(ws, &t.video.path) == *c_path && t.video.sha256 == *c_sha
+            })
+        });
+    }
+
+    /// Retain cached proxy frame windows whose take still exists with identical path, `in_frame`,
+    /// expected SHA-256, and unchanged on-disk `(mtime, len)` (stat-only, 0 media bytes read).
+    pub(crate) fn retain_valid_proxy_caches(&mut self) {
+        let ws = &self.workspace_dir;
+        let project = &self.project;
+        let hash_cache = &self.take_hash_cache;
+        let still_valid = |tid: &str, inf: u32, win_path: &Path| -> bool {
+            let Some(t) = project.take(tid) else {
+                return false;
+            };
+            if t.in_frame != inf || resolve_workspace_path(ws, &t.video.path) != win_path {
+                return false;
+            }
+            let Some((mtime, len)) = file_mtime_and_len(win_path) else {
+                return false;
+            };
+            matches!(
+                hash_cache.get(tid),
+                Some((cp, cm, cl, csha, true))
+                    if *cp == win_path && *cm == mtime && *cl == len && *csha == t.video.sha256
+            )
+        };
+        let keep_active = match (&self.proxy_take_id, &self.proxy_window) {
+            (Some(tid), Some(win)) => still_valid(tid, self.proxy_in_frame, &win.video_path),
+            _ => false,
+        };
+        if !keep_active {
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.proxy_in_frame = 0;
+        }
+        self.proxy_cache
+            .retain(|(tid, inf, win)| still_valid(tid, *inf, &win.video_path));
+    }
+
+    /// Fast structural impact on the window thread (`< 1ms`, 0 media reads) + background full
+    /// on-disk SHA-256 verification via `ChangeImpactWorker` guarded by request ID.
+    pub(crate) fn refresh_change_impact_async(&mut self) {
+        self.refresh_change_impact_fast();
+        if !self.is_demo && self.project_loaded {
+            self.async_ui
+                .impact_worker
+                .request(self.workspace_dir.clone(), self.project.clone());
+        }
+    }
+
+    /// Load bounded first-frame thumbnails + fallback still off the window thread (`0` PNG reads).
+    pub(crate) fn request_selected_shot_first_frames_async(&mut self) {
+        if self.is_demo || !self.project_loaded {
+            self.first_frame_cache.clear();
+            self.review.fallback_first_frame_shot_id = None;
+            self.review.fallback_first_frame = None;
+            return;
+        }
+        let Some(shot) = self.current_shot().cloned() else {
+            self.first_frame_cache.clear();
+            self.review.fallback_first_frame_shot_id = None;
+            self.review.fallback_first_frame = None;
+            return;
+        };
+        let keep_ids: BTreeSet<&str> = shot.first_frames.iter().map(|c| c.id.as_str()).collect();
+        self.first_frame_cache
+            .retain(|k, _| keep_ids.contains(k.as_str()));
+        let thumbs: Vec<(String, vcue_model::FileRef)> = shot
+            .first_frames
+            .iter()
+            .filter(|c| !self.first_frame_cache.contains_key(&c.id))
+            .map(|c| (c.id.clone(), c.image.clone()))
+            .collect();
+        let needs_fallback = self.active_preview_take().is_none()
+            && self.review.fallback_first_frame_shot_id.as_deref() != Some(shot.id.as_str());
+        let fallback = if needs_fallback {
+            shot.approved_first_frame_id
+                .as_deref()
+                .and_then(|id| shot.first_frames.iter().find(|c| c.id == id))
+                .or_else(|| {
+                    shot.selected_first_frame_id
+                        .as_deref()
+                        .and_then(|id| shot.first_frames.iter().find(|c| c.id == id))
+                })
+                .or_else(|| shot.first_frames.first())
+                .map(|c| c.image.clone())
+        } else {
+            if self.active_preview_take().is_some() {
+                self.review.fallback_first_frame_shot_id = None;
+                self.review.fallback_first_frame = None;
+            }
+            None
+        };
+        if thumbs.is_empty() && fallback.is_none() {
+            return;
+        }
+        self.async_ui.first_frame_worker.request(
+            self.workspace_dir.clone(),
+            shot.id,
+            thumbs,
+            fallback,
+        );
+    }
+
+    /// Stat-only lookup in `take_hash_cache` (`0` media bytes read on the window thread).
+    /// Returns `None` if file is missing, `Some((mtime, len, Some(ok)))` on cache hit, or
+    /// `Some((mtime, len, None))` on cache miss (requiring worker SHA-256 verification).
+    pub(crate) fn lookup_take_hash_cache(
+        &self,
+        take: &Take,
+        video_path: &Path,
+    ) -> Option<(u64, u64, Option<bool>)> {
+        let (mtime_nanos, file_len) = file_mtime_and_len(video_path)?;
+        if self.is_demo {
+            return Some((mtime_nanos, file_len, Some(true)));
+        }
+        if let Some((c_path, c_mtime, c_len, c_sha, c_ok)) = self.take_hash_cache.get(&take.id) {
+            if *c_path == video_path
+                && *c_mtime == mtime_nanos
+                && *c_len == file_len
+                && *c_sha == take.video.sha256
+            {
+                return Some((mtime_nanos, file_len, Some(*c_ok)));
+            }
+        }
+        Some((mtime_nanos, file_len, None))
+    }
+
+    /// Non-blocking scrub/selection request (`0` media bytes read on the window thread):
+    /// hits cached ring in `< 1ms`, or enqueues background SHA-256 verification + proxy decode
+    /// via `ProxyPrefetcher` on cache miss while setting `proxy_loading_take_id`.
+    pub(crate) fn request_proxy_frame_async(&mut self, frame: u32) {
+        let Some(take) = self.active_preview_take().cloned() else {
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.proxy_in_frame = 0;
+            self.async_ui.proxy_loading_take_id = None;
+            return;
+        };
+        let video_path = resolve_workspace_path(&self.workspace_dir, &take.video.path);
+        let Some((mtime_nanos, file_len, cached_hash)) =
+            self.lookup_take_hash_cache(&take, &video_path)
+        else {
+            self.proxy_cache.retain(|(id, _, _)| id != &take.id);
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.proxy_in_frame = 0;
+            self.async_ui.proxy_loading_take_id = None;
+            return;
+        };
+        if cached_hash == Some(false) {
+            self.proxy_cache.retain(|(id, _, _)| id != &take.id);
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.proxy_in_frame = 0;
+            self.async_ui.proxy_loading_take_id = None;
+            self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
+            return;
+        }
+        if cached_hash == Some(true) {
+            if self.proxy_take_id.as_deref() != Some(take.id.as_str()) {
+                self.save_current_proxy_to_cache();
+                if let Some(pos) = self.proxy_cache.iter().position(|(id, inf, win)| {
+                    id == &take.id && *inf == take.in_frame && win.video_path == video_path
+                }) {
+                    let (tid, inf, win) = self.proxy_cache.remove(pos);
+                    self.proxy_window = Some(win);
+                    self.proxy_take_id = Some(tid);
+                    self.proxy_in_frame = inf;
+                }
+            }
+            if let Some(ref win) = self.proxy_window {
+                if self.proxy_take_id.as_deref() == Some(take.id.as_str())
+                    && win.video_path == video_path
+                    && self.proxy_in_frame == take.in_frame
+                    && win.ring.get(frame).is_some()
+                {
+                    self.async_ui.proxy_loading_take_id = None;
+                    self.maybe_request_proxy_prefetch(frame);
+                    return;
+                }
+            }
+        } else {
+            if self.proxy_take_id.as_deref() != Some(take.id.as_str()) {
+                self.save_current_proxy_to_cache();
+            }
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.proxy_in_frame = 0;
+        }
+        let verify_req = if cached_hash.is_none() && !self.is_demo {
+            Some((mtime_nanos, file_len, take.video.sha256.clone()))
+        } else {
+            None
+        };
+        let total = take.frame_count.max(self.current_shot_frames()).max(1);
+        let clamped = frame.min(total.saturating_sub(1));
+        let chunk_start = (clamped / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
+        let count = total
+            .saturating_sub(chunk_start)
+            .min(PREFETCH_CHUNK_FRAMES)
+            .max(1);
+        self.async_ui.proxy_loading_take_id = Some(take.id.clone());
+        self.proxy_prefetcher.reset();
+        self.proxy_prefetcher.request(
+            &take.id,
+            &video_path,
+            verify_req,
+            total,
+            take.in_frame,
+            chunk_start,
+            count,
+        );
+    }
+
+    /// Drain all non-blocking async UI workers (proxy hash+decode, change impact, first frames,
+    /// and deferred workspace save retries). Returns `true` if visible state changed.
+    pub(crate) fn poll_async_media_workers(&mut self) -> bool {
+        let mut changed = false;
+
+        if self.async_ui.pending_workspace_save && !self.is_demo && self.project_loaded {
+            if self.persist_workspace_merging_disk().is_ok() {
+                self.dirty = false;
+                self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+                changed = true;
+            }
+        }
+
+        let cur_gen = self.proxy_prefetcher.current_gen_id();
+        for done in self.proxy_prefetcher.try_recv() {
+            match done {
+                PrefetchDone::Tampered {
+                    gen_id,
+                    take_id,
+                    video_path,
+                    mtime_nanos,
+                    file_len,
+                    expected_sha256,
+                } => {
+                    self.take_hash_cache.insert(
+                        take_id.clone(),
+                        (video_path.clone(), mtime_nanos, file_len, expected_sha256, false),
+                    );
+                    let active_matches = gen_id == cur_gen
+                        && self.active_preview_take().is_some_and(|t| {
+                            t.id == take_id
+                                && resolve_workspace_path(&self.workspace_dir, &t.video.path)
+                                    == video_path
+                        });
+                    if active_matches {
+                        self.clear_proxy_for_take(&take_id);
+                        self.async_ui.proxy_loading_take_id = None;
+                        self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
+                        changed = true;
+                    }
+                }
+                PrefetchDone::Failed {
+                    gen_id, take_id, ..
+                } => {
+                    if gen_id == cur_gen
+                        && self.async_ui.proxy_loading_take_id.as_deref() == Some(take_id.as_str())
+                    {
+                        self.async_ui.proxy_loading_take_id = None;
+                        changed = true;
+                    }
+                }
+                PrefetchDone::Decoded {
+                    gen_id,
+                    take_id,
+                    video_path,
+                    verified_hash,
+                    in_frame,
+                    start_frame,
+                    frames,
+                } => {
+                    if let Some((m, l, sha)) = verified_hash {
+                        self.take_hash_cache
+                            .insert(take_id.clone(), (video_path.clone(), m, l, sha, true));
+                    }
+                    if gen_id != cur_gen {
+                        continue;
+                    }
+                    let active_take = self.active_preview_take().cloned();
+                    let matches_active = active_take.as_ref().is_some_and(|t| {
+                        let p = resolve_workspace_path(&self.workspace_dir, &t.video.path);
+                        t.id == take_id && p == video_path && t.in_frame == in_frame && p.is_file()
+                    });
+                    if matches_active {
+                        self.async_ui.proxy_loading_take_id = None;
+                        let active_tid = active_take.map(|t| t.id);
+                        let fps = self.project.chapter.fps.max(1);
+                        let win = self.proxy_window.get_or_insert_with(|| ProxyFrameWindow {
+                            ring: FrameRingBuffer::new(
+                                PROXY_RING_CAPACITY_FRAMES,
+                                PROXY_RING_MAX_BYTES,
+                            ),
+                            start_frame,
+                            end_frame: start_frame,
+                            video_path: video_path.clone(),
+                            fps,
+                        });
+                        if win.video_path != video_path
+                            || self.proxy_in_frame != in_frame
+                            || self.proxy_take_id != active_tid
+                        {
+                            win.ring.clear();
+                            win.video_path = video_path;
+                            win.fps = fps;
+                            self.proxy_in_frame = in_frame;
+                            self.proxy_take_id = active_tid;
+                        }
+                        for pf in frames {
+                            win.end_frame = win.end_frame.max(pf.frame_index.saturating_add(1));
+                            win.ring.push(pf.frame_index, pf.into_rgb_frame());
+                        }
+                        changed = true;
+                    } else if let Some(lookahead_take) = self
+                        .project
+                        .takes
+                        .iter()
+                        .find(|t| {
+                            let p = resolve_workspace_path(&self.workspace_dir, &t.video.path);
+                            t.id == take_id
+                                && p == video_path
+                                && t.in_frame == in_frame
+                                && p.is_file()
+                        })
+                        .cloned()
+                    {
+                        let fps = self.project.chapter.fps.max(1);
+                        if let Some(pos) = self.proxy_cache.iter().position(|(id, inf, win)| {
+                            id == &lookahead_take.id
+                                && *inf == lookahead_take.in_frame
+                                && win.video_path == video_path
+                        }) {
+                            let win = &mut self.proxy_cache[pos].2;
+                            for pf in frames {
+                                win.end_frame =
+                                    win.end_frame.max(pf.frame_index.saturating_add(1));
+                                win.ring.push(pf.frame_index, pf.into_rgb_frame());
+                            }
+                        } else {
+                            let mut ring = FrameRingBuffer::new(
+                                PROXY_RING_CAPACITY_FRAMES,
+                                PROXY_RING_MAX_BYTES,
+                            );
+                            let mut end_f = start_frame;
+                            for pf in frames {
+                                end_f = end_f.max(pf.frame_index.saturating_add(1));
+                                ring.push(pf.frame_index, pf.into_rgb_frame());
+                            }
+                            while self.proxy_cache.len() >= MAX_PROXY_CACHE_TAKES {
+                                self.proxy_cache.remove(0);
+                            }
+                            self.proxy_cache.push((
+                                lookahead_take.id,
+                                lookahead_take.in_frame,
+                                ProxyFrameWindow {
+                                    ring,
+                                    start_frame,
+                                    end_frame: end_f,
+                                    video_path,
+                                    fps,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if !self.proxy_prefetcher.is_busy() && self.async_ui.proxy_loading_take_id.is_some() {
+            self.async_ui.proxy_loading_take_id = None;
+        }
+
+        if let Some(done) = self.async_ui.impact_worker.try_recv() {
+            self.change_impact = done.report;
+            self.line_timing_violations = if self.project_loaded {
+                validate_chapter_line_timings(&self.workspace_dir, &self.project)
+            } else {
+                Vec::new()
+            };
+            self.load_errors = self.base_load_errors.clone();
+            if !self.is_demo && self.project_loaded {
+                for missing in &self.change_impact.missing_files {
+                    self.load_errors
+                        .push(self.i18n.tf("status.missing_file", &[("path", missing)]));
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(done) = self.async_ui.first_frame_worker.try_recv() {
+            if self.current_shot().is_some_and(|s| s.id == done.shot_id) {
+                for (cid, frame) in done.thumbs {
+                    self.first_frame_cache.insert(cid, frame);
+                }
+                if let Some(fb) = done.fallback {
+                    self.review.fallback_first_frame_shot_id = Some(done.shot_id);
+                    self.review.fallback_first_frame = Some(fb);
+                }
+                changed = true;
+            }
+        }
+
+        changed
+    }
+}

@@ -486,7 +486,9 @@ impl WorkbenchState {
         self.review.review_frame_accum = 0.0;
         self.sync_clock.seek_frame(self.playhead_frame as u64);
         if self.playing {
-            if (!self.audio_player.has_loaded_audio() || !self.v0.chapter_audio_loaded)
+            if (self.async_ui.audio_player_dirty
+                || !self.audio_player.has_loaded_audio()
+                || !self.v0.chapter_audio_loaded)
                 && !self.is_demo
             {
                 self.refresh_shot_audio_player();

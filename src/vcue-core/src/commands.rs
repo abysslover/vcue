@@ -174,7 +174,9 @@ fn cmd_status(root: &Path, opts: &DispatchOptions) -> CommandOutcome {
 
     let data = json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::build_ident::VERSION,
+        "commit": crate::build_ident::BUILT_COMMIT,
+        "build_state": crate::build_ident::build_state_tag(),
         "root": root.display().to_string(),
         "rss_kib": rss_kib,
         "rss_mib": ((rss_kib as f64) / 1024.0 * 100.0).round() / 100.0,
@@ -741,7 +743,7 @@ pub fn run_cli(raw_args: &[String]) -> i32 {
         return 0;
     }
     if raw_args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("vcue {}", env!("CARGO_PKG_VERSION"));
+        println!("{}", crate::build_ident::cli_version_line());
         return 0;
     }
 

@@ -230,6 +230,11 @@ fn a3_gate_blocks_scrub_giant_tick_missing_and_swapped_candidate() {
         s2.current_proxy_frame().is_none(),
         "tampered candidate must not expose proxy frames"
     );
+    s2.wait_for_background_jobs();
+    assert!(
+        s2.current_proxy_frame().is_none(),
+        "tampered candidate must remain blocked after background SHA-256 check"
+    );
     assert!(
         s2.status_line.contains("SHA-256") || s2.status_line.contains("변조"),
         "expected tamper warning status, got: {}",

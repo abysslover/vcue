@@ -593,8 +593,10 @@ impl WorkbenchState {
             .saturating_sub(chunk_start)
             .min(PREFETCH_CHUNK_FRAMES)
             .max(1);
-        self.proxy_prefetcher
-            .request(&video_path, total, next_take.in_frame, chunk_start, count);
+        let verify_req = self.lookup_take_hash_cache(&next_take, &video_path).and_then(|(m, l, c)| {
+            (c.is_none() && !self.is_demo).then(|| (m, l, next_take.video.sha256.clone()))
+        });
+        self.proxy_prefetcher.request(&next_take.id, &video_path, verify_req, total, next_take.in_frame, chunk_start, count);
     }
 
     fn action_set_review_loop_mode(&mut self, code: u8) {
@@ -777,15 +779,11 @@ impl WorkbenchState {
         self.sync_clock.seek_frame(keep_frame as u64);
         self.clear_seam_loop();
         self.proxy_prefetcher.reset();
-        if !self.verify_take_video_hash_on_disk(&take) {
-            self.clear_proxy_for_take(&take.id);
-            self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
+        self.request_proxy_frame_async(keep_frame);
+        if self.status_line == TAMPERED_CANDIDATE_MSG {
             return;
         }
-        if !self.try_restore_cached_proxy_for_active(keep_frame) {
-            self.ensure_proxy_frame_sync(keep_frame);
-        }
-        self.refresh_review_fallback_first_frame();
+        self.request_selected_shot_first_frames_async();
         self.record_review_position();
         self.refresh_tier_summary();
         self.dirty = true;

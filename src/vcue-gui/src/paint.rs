@@ -257,12 +257,14 @@ fn paint_header(
     rect(buf, width, height, 0, 0, width as i32, header_h as i32, SURFACE);
     hline(buf, width, height, 0, header_h as i32 - 1, width as i32, BORDER);
 
-    let title = if state.is_demo {
-        i18n.t("app.title_demo")
+    let demo_tag = if i18n.t("app.title_demo").contains("데모") {
+        "[데모]"
     } else {
-        i18n.t("app.title")
+        "[Demo]"
     };
-    let title_color = if state.is_demo {
+    let title_owned = vcue_core::build_ident::top_bar_badge(state.is_demo, demo_tag);
+    let title = title_owned.as_str();
+    let title_color = if state.is_demo || vcue_core::build_ident::is_dirty() {
         ACCENT_AMBER
     } else {
         TEXT_PRIMARY
@@ -278,7 +280,7 @@ fn paint_header(
         175,
         title,
         true,
-        if state.is_demo { 96 } else { 112 },
+        if state.is_demo { 190 } else { 176 },
         color_from_argb(title_color),
     );
 
@@ -296,7 +298,7 @@ fn paint_header(
     let open_x = lang_x - open_w - 5.0;
     let imp_x = open_x - imp_w - 5.0;
 
-    let mut tx = if state.is_demo { 156.0 } else { 112.0 };
+    let mut tx = if state.is_demo { 206.0 } else { 192.0 };
     let tab_gap = 3.0;
     let max_tabs_right = (imp_x - 8.0).max(tx + 360.0);
     let avail_tabs_w = (max_tabs_right - tx - tab_gap * ((WorkbenchTab::ALL.len() - 1) as f32)).max(280.0);

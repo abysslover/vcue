@@ -291,6 +291,7 @@ fn d_in_frame() {
     s.use_null_audio_backend();
     s.apply_action(A::SelectShot(1));
     s.apply_action(A::ScrubFrame(0));
+    s.wait_for_background_jobs();
     let f0 = s.current_proxy_frame().expect("proxy frame 0");
     assert!(
         f0.pixels[0] >= 200 && f0.pixels[1] >= 200 && f0.pixels[2] >= 200,

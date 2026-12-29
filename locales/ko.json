@@ -1,7 +1,9 @@
 {
   "_label": "한국어",
-  "app.title": "VCUE 0.0.1",
-  "app.title_demo": "VCUE 0.0.1 [데모]",
+  "app.title": "VCUE",
+  "app.title_demo": "VCUE [데모]",
+  "video.loading_preview": "불러오는 중...",
+  "status.save_waiting_lock": "다른 작업이 저장 중입니다 (잠금 해제 후 자동 저장)",
   "header.tab.watch": "0. 보기",
   "header.tab.plan": "1. 기획",
   "header.tab.characters": "2. 캐릭터",

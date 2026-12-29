@@ -1,5 +1,6 @@
 //! Layer-2 VCUE orchestrator and unified CLI command registry.
 
+pub mod build_ident;
 mod cmd_helpers;
 pub mod commands;
 mod director_schema;
@@ -177,7 +178,8 @@ pub use v4_workflow::{
     load_v4_workspace_recovering_history, mark_seam_reviewed, merge_detached_splice_in_memory,
     merge_detached_splice_result, move_shot_in_project, next_free_line_offset_frames,
     plan_repair_id_for_upsert, redo_v4, run_repair_splice_detached, save_v4_workspace,
-    save_v4_workspace_pair, save_v4_workspace_pair_merging_disk, set_shot_line_offset,
+    save_v4_workspace_pair, save_v4_workspace_pair_merging_disk,
+    save_v4_workspace_pair_merging_disk_with_timeout, set_shot_line_offset,
     unassign_line_from_shot, undo_v4, update_line_text_safely, upsert_or_fork_repair,
     validate_chapter_line_timings, validate_repair_keyframe_on_disk, workspace_project_sha256,
     CandidateBuildReport, ChapterExportReport, DetachedSpliceResult, ExportMode,

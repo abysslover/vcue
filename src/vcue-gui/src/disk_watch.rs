@@ -15,8 +15,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use vcue_core::{
-    load_remarks, load_v4_workspace_recovering_history, save_v4_workspace_pair_merging_disk,
-    workspace_project_sha256, ReviewLoopMode,
+    load_remarks, load_v4_workspace_recovering_history,
+    save_v4_workspace_pair_merging_disk_with_timeout, workspace_project_sha256, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{
@@ -45,6 +45,8 @@ pub struct PreBlurActionSnapshot {
 }
 
 const DISK_WATCH_POLL_INTERVAL: Duration = Duration::from_millis(1000);
+const EXTERNAL_RELOAD_COALESCE_WINDOW: Duration = Duration::from_millis(180);
+const INTERACTIVE_SAVE_LOCK_TIMEOUT: Duration = Duration::from_millis(120);
 
 pub(crate) fn file_disk_stamp(path: &Path) -> Option<DiskFileStamp> {
     let meta = fs::metadata(path).ok()?;
@@ -430,13 +432,25 @@ impl WorkbenchState {
         self.history.selected_shot_id = prev_shot_id.clone();
         self.history.playhead_frame = self.playhead_frame;
 
-        let new_sha = save_v4_workspace_pair_merging_disk(
+        let new_sha = match save_v4_workspace_pair_merging_disk_with_timeout(
             &self.workspace_dir,
             self.v0.last_saved_project_snapshot.as_ref(),
             self.v0.last_saved_project_sha.as_deref(),
             &mut self.project,
             &mut self.history,
-        )?;
+            INTERACTIVE_SAVE_LOCK_TIMEOUT,
+        ) {
+            Ok(sha) => {
+                self.async_ui.pending_workspace_save = false;
+                sha
+            }
+            Err(e) if e.contains("timed out") || e.contains("workspace lock") => {
+                self.async_ui.pending_workspace_save = true;
+                self.status_line = self.i18n.t("status.save_waiting_lock").to_string();
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         self.v0.last_saved_project_sha = Some(new_sha);
         self.v0.last_saved_project_snapshot = Some(self.project.clone());
         self.v0.project_disk_stamp =
@@ -456,14 +470,9 @@ impl WorkbenchState {
         let takes_changed = self.project.takes.len() != prev_takes || new_cur_sel != prev_cur_sel;
 
         if takes_changed || shot_order_changed || shot_changed {
+            self.retain_valid_take_hash_cache();
+            self.retain_valid_proxy_caches();
             self.proxy_prefetcher.reset();
-            self.proxy_cache.clear();
-            self.proxy_window = None;
-            self.proxy_take_id = None;
-            self.take_hash_cache.clear();
-            self.first_frame_cache.clear();
-            self.review.fallback_first_frame_shot_id = None;
-            self.review.fallback_first_frame = None;
             self.review.audio_wav_cache_gen.clear();
             self.v0.waveform_cache_gen = None;
             self.bgm_ui.chapter_mix_cache_gen = None;
@@ -540,25 +549,26 @@ impl WorkbenchState {
         self.v0.last_watch_poll = Some(Instant::now());
     }
 
-    /// Throttled 1-second wrapper called from the native window event loop.
+    /// Throttled + coalescing wrapper called from the native window event loop:
+    /// merges rapid consecutive external saves within `EXTERNAL_RELOAD_COALESCE_WINDOW` into one reload.
     pub fn poll_external_disk_changes_throttled(&mut self) -> bool {
         if self.is_demo || !self.project_loaded || self.is_text_input_active() {
             return false;
+        }
+        if self.async_ui.pending_project_reload_stamp.is_some() {
+            return self.poll_external_disk_changes_coalesced(EXTERNAL_RELOAD_COALESCE_WINDOW);
         }
         if let Some(last) = self.v0.last_watch_poll {
             if last.elapsed() < DISK_WATCH_POLL_INTERVAL {
                 return false;
             }
         }
-        self.poll_external_disk_changes()
+        self.poll_external_disk_changes_coalesced(EXTERNAL_RELOAD_COALESCE_WINDOW)
     }
 
-    /// Poll `vcue_project.json` and `vcue_remarks.json` for external updates and hot-reload
-    /// cleanly while preserving the user's current shot, playhead, tab, and review range.
-    ///
-    /// Skipped in demo mode, when no project is loaded, or while actively editing text.
-    /// Returns `true` if any state changed and the UI should redraw.
-    pub fn poll_external_disk_changes(&mut self) -> bool {
+    /// Coalescing external disk watcher: when `vcue_project.json` changes rapidly in a burst,
+    /// waits until writes settle for `debounce` before executing a single non-blocking hot-reload.
+    pub fn poll_external_disk_changes_coalesced(&mut self, debounce: Duration) -> bool {
         if self.is_demo || !self.project_loaded || self.is_text_input_active() {
             return false;
         }
@@ -568,13 +578,32 @@ impl WorkbenchState {
         let rem_path = self.workspace_dir.join(REMARKS_V1_FILENAME);
         let cur_proj_stamp = file_disk_stamp(&proj_path);
         let cur_rem_stamp = file_disk_stamp(&rem_path);
-
         let mut changed = false;
 
         if cur_proj_stamp.is_some() && cur_proj_stamp != self.v0.project_disk_stamp {
-            if self.hot_reload_external_project(cur_proj_stamp) {
-                changed = true;
+            if debounce.is_zero() {
+                self.async_ui.pending_project_reload_stamp = None;
+                self.async_ui.pending_project_reload_at = None;
+                if self.hot_reload_external_project(cur_proj_stamp) {
+                    changed = true;
+                }
+            } else if self.async_ui.pending_project_reload_stamp != cur_proj_stamp {
+                self.async_ui.pending_project_reload_stamp = cur_proj_stamp;
+                self.async_ui.pending_project_reload_at = Some(Instant::now());
+            } else if self
+                .async_ui
+                .pending_project_reload_at
+                .is_some_and(|t| t.elapsed() >= debounce)
+            {
+                let stamp = self.async_ui.pending_project_reload_stamp.take();
+                self.async_ui.pending_project_reload_at = None;
+                if self.hot_reload_external_project(stamp) {
+                    changed = true;
+                }
             }
+        } else {
+            self.async_ui.pending_project_reload_stamp = None;
+            self.async_ui.pending_project_reload_at = None;
         }
 
         if cur_rem_stamp != self.v0.remarks_disk_stamp {
@@ -582,15 +611,18 @@ impl WorkbenchState {
                 changed = true;
             }
         }
-
         changed
+    }
+
+    /// Immediate external disk poll (used by CLI/tests and direct reload probes).
+    pub fn poll_external_disk_changes(&mut self) -> bool {
+        self.poll_external_disk_changes_coalesced(Duration::ZERO)
     }
 
     fn hot_reload_external_project(&mut self, new_stamp: Option<DiskFileStamp>) -> bool {
         let Ok((new_project, new_history, _hist_warn)) =
             load_v4_workspace_recovering_history(&self.workspace_dir)
         else {
-            // Half-written or temporarily invalid JSON: do not crash and retry on next poll.
             return false;
         };
 
@@ -603,6 +635,8 @@ impl WorkbenchState {
         let saved_range_start = self.review.review_range_start;
         let saved_range_end = self.review.review_range_end;
         let saved_playing = self.playing;
+        let audio_changed = self.project.lines != new_project.lines
+            || self.project.chapter.bgm_regions != new_project.chapter.bgm_regions;
 
         self.project = new_project;
         self.history = new_history;
@@ -610,20 +644,17 @@ impl WorkbenchState {
         self.v0.last_saved_project_sha = workspace_project_sha256(&self.workspace_dir);
         self.v0.last_saved_project_snapshot = Some(self.project.clone());
 
-        // Invalidate media / proxy / waveform caches so new takes render immediately
+        // Preserve verified take hashes and valid proxy windows whose path/mtime/size/sha256 match!
+        self.retain_valid_take_hash_cache();
+        self.retain_valid_proxy_caches();
         self.proxy_prefetcher.reset();
-        self.proxy_cache.clear();
-        self.proxy_window = None;
-        self.proxy_take_id = None;
-        self.take_hash_cache.clear();
-        self.first_frame_cache.clear();
-        self.review.fallback_first_frame_shot_id = None;
-        self.review.fallback_first_frame = None;
-        self.review.audio_wav_cache_gen.clear();
-        self.v0.waveform_cache_gen = None;
+        if audio_changed {
+            self.review.audio_wav_cache_gen.clear();
+            self.v0.waveform_cache_gen = None;
+            self.bgm_ui.chapter_mix_cache_gen = None;
+        }
         self.v0.fallback_blocking_shot_id = None;
         self.v0.fallback_blocking_frame = None;
-        self.bgm_ui.chapter_mix_cache_gen = None;
 
         self.active_tab = saved_tab;
         self.resync_selection_by_ids(
@@ -638,14 +669,9 @@ impl WorkbenchState {
         self.note_non_text_mutation();
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-        let fast_watch = self.active_tab == crate::state::WorkbenchTab::Main
-            && self.is_large_media_workspace();
-        if fast_watch {
-            self.refresh_change_impact_fast();
-        } else {
-            self.refresh_change_impact();
-        }
-        self.sync_shot_context_inner(Some(preserved_frame), !fast_watch || saved_playing);
+        // Never run full-workspace SHA-256 on the UI thread during hot-reload: fast impact now + async worker.
+        self.refresh_change_impact_async();
+        self.sync_shot_context_inner(Some(preserved_frame), false);
 
         let tl = self.chapter_timeline();
         let clamp_opt = |opt: Option<u32>| opt.map(|g| tl.clamp_global(g));
@@ -668,7 +694,9 @@ impl WorkbenchState {
         self.playing = saved_playing;
         self.dirty = false;
 
-        self.ensure_v0_waveform_cached();
+        if self.active_tab == crate::state::WorkbenchTab::Main && audio_changed {
+            self.ensure_v0_waveform_cached();
+        }
         self.refresh_remarks_from_disk();
 
         let kept_shot = self

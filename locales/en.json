@@ -1,7 +1,9 @@
 {
   "_label": "EN",
-  "app.title": "VCUE 0.0.1",
-  "app.title_demo": "VCUE 0.0.1 [Demo]",
+  "app.title": "VCUE",
+  "app.title_demo": "VCUE [Demo]",
+  "video.loading_preview": "Loading...",
+  "status.save_waiting_lock": "Another writer holds the workspace lock (auto-retrying save)",
   "header.tab.watch": "0. Watch",
   "header.tab.plan": "1. Plan",
   "header.tab.characters": "2. Characters",

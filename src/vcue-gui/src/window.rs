@@ -110,7 +110,7 @@ impl ApplicationHandler for VcueApp {
             return;
         }
         let attrs = WindowAttributes::default()
-            .with_title("VCUE 0.0.1 - Visual Chapter Studio")
+            .with_title(vcue_core::build_ident::window_title())
             .with_inner_size(LogicalSize::new(1366.0, 840.0));
         let Ok(win) = event_loop.create_window(attrs) else {
             event_loop.exit();
@@ -155,7 +155,10 @@ impl ApplicationHandler for VcueApp {
                 }
             }
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.last_tick + frame_dur));
-        } else if self.state.has_active_bg_job() || self.state.proxy_prefetcher.is_busy() {
+        } else if self.state.has_active_bg_job()
+            || self.state.proxy_prefetcher.is_busy()
+            || self.state.has_pending_async_ui()
+        {
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(25),
             ));

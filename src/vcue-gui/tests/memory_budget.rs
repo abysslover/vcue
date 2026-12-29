@@ -146,6 +146,7 @@ fn real_proxy_playback_anchor_extraction_candidate_splice_and_export_under_100mi
     assert!(state.project_loaded);
     assert_eq!(state.candidate_files.len(), 1);
 
+    state.wait_for_background_jobs();
     let frame = state.current_proxy_frame().expect("decoded proxy frame");
     assert_eq!(frame.width, PROXY_WIDTH);
     assert_eq!(frame.height, PROXY_HEIGHT);

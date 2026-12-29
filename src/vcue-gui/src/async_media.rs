@@ -1,0 +1,406 @@
+//! Non-blocking background workers for `vcue-gui` disk-heavy operations that must NEVER run on
+//! the interactive window thread:
+//! 1. `ChangeImpactWorker`: coalescing worker running `ProjectV4::compute_change_impact_on_disk`
+//!    with monotonic `req_id` staleness rejection so hot-reloads never freeze on 300+ MiB SHA-256.
+//! 2. `FirstFrameWorker`: coalescing worker decoding bounded first-frame / fallback PNG thumbnails
+//!    off the window thread with monotonic `req_id` staleness rejection.
+
+use crate::state_types::DiskFileStamp;
+use crate::workspace::load_bounded_png_thumbnail;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use vcue_model::{ChangeImpactReport, FileRef, ProjectV4};
+use vcue_splice::RgbFrame;
+
+/// Bundled non-blocking UI worker state kept on `WorkbenchState` so `state.rs` stays lean.
+pub(crate) struct AsyncUiState {
+    pub impact_worker: ChangeImpactWorker,
+    pub first_frame_worker: FirstFrameWorker,
+    pub proxy_loading_take_id: Option<String>,
+    pub pending_project_reload_stamp: Option<DiskFileStamp>,
+    pub pending_project_reload_at: Option<Instant>,
+    pub pending_workspace_save: bool,
+    pub audio_player_dirty: bool,
+}
+
+impl AsyncUiState {
+    pub fn new() -> Self {
+        Self {
+            impact_worker: ChangeImpactWorker::new(),
+            first_frame_worker: FirstFrameWorker::new(),
+            proxy_loading_take_id: None,
+            pending_project_reload_stamp: None,
+            pending_project_reload_at: None,
+            pending_workspace_save: false,
+            audio_player_dirty: false,
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.impact_worker.is_busy()
+            || self.first_frame_worker.is_busy()
+            || self.pending_project_reload_stamp.is_some()
+            || self.pending_workspace_save
+    }
+}
+
+pub(crate) const MAX_ASYNC_FIRST_FRAME_THUMBS: usize = 8;
+pub(crate) const ASYNC_FIRST_FRAME_THUMB_DIM: u32 = 240;
+pub(crate) const ASYNC_FALLBACK_FIRST_FRAME_DIM: u32 = 672;
+
+struct ImpactRequest {
+    req_id: u64,
+    workspace_dir: PathBuf,
+    project: ProjectV4,
+    cancel: Arc<AtomicBool>,
+}
+
+enum ImpactCmd {
+    Compute(ImpactRequest),
+    Shutdown,
+}
+
+pub(crate) struct ImpactDone {
+    pub req_id: u64,
+    pub report: ChangeImpactReport,
+}
+
+pub(crate) struct ChangeImpactWorker {
+    tx: Option<Sender<ImpactCmd>>,
+    rx: Receiver<ImpactDone>,
+    handle: Option<JoinHandle<()>>,
+    req_id: u64,
+    in_flight: Option<u64>,
+    active_cancel: Option<Arc<AtomicBool>>,
+    test_delay_ms: Arc<AtomicU64>,
+}
+
+impl ChangeImpactWorker {
+    pub fn new() -> Self {
+        let (tx, rx_cmd) = mpsc::channel::<ImpactCmd>();
+        let (tx_done, rx) = mpsc::channel::<ImpactDone>();
+        let test_delay_ms = Arc::new(AtomicU64::new(0));
+        let delay_worker = Arc::clone(&test_delay_ms);
+
+        let handle = thread::Builder::new()
+            .name("vcue-impact-worker".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx_cmd.recv() {
+                    let ImpactCmd::Compute(mut req) = cmd else {
+                        break;
+                    };
+                    let mut shutdown = false;
+                    while let Ok(next) = rx_cmd.try_recv() {
+                        match next {
+                            ImpactCmd::Compute(newer) => req = newer,
+                            ImpactCmd::Shutdown => {
+                                shutdown = true;
+                                break;
+                            }
+                        }
+                    }
+                    if shutdown {
+                        break;
+                    }
+                    let dms = delay_worker.load(Ordering::Relaxed);
+                    if dms > 0 {
+                        sleep_with_cancel(Duration::from_millis(dms), &req.cancel);
+                    }
+                    if req.cancel.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let report = req
+                        .project
+                        .compute_change_impact_on_disk(&req.workspace_dir);
+                    if !req.cancel.load(Ordering::SeqCst) {
+                        let _ = tx_done.send(ImpactDone {
+                            req_id: req.req_id,
+                            report,
+                        });
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            tx: Some(tx),
+            rx,
+            handle,
+            req_id: 0,
+            in_flight: None,
+            active_cancel: None,
+            test_delay_ms,
+        }
+    }
+
+    pub fn set_test_delay(&self, delay: Duration) {
+        self.test_delay_ms
+            .store(delay.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        self.req_id = self.req_id.saturating_add(1);
+        if let Some(ref c) = self.active_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        self.active_cancel = None;
+        self.in_flight = None;
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    pub fn request(&mut self, workspace_dir: PathBuf, project: ProjectV4) -> u64 {
+        self.req_id = self.req_id.saturating_add(1);
+        if let Some(ref c) = self.active_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_cancel = Some(cancel.clone());
+        let id = self.req_id;
+        if let Some(ref tx) = self.tx {
+            self.in_flight = Some(id);
+            let _ = tx.send(ImpactCmd::Compute(ImpactRequest {
+                req_id: id,
+                workspace_dir,
+                project,
+                cancel,
+            }));
+        }
+        id
+    }
+
+    pub fn try_recv(&mut self) -> Option<ImpactDone> {
+        let mut latest = None;
+        while let Ok(done) = self.rx.try_recv() {
+            if done.req_id == self.req_id {
+                if self.in_flight == Some(done.req_id) {
+                    self.in_flight = None;
+                }
+                latest = Some(done);
+            }
+        }
+        latest
+    }
+}
+
+impl Drop for ChangeImpactWorker {
+    fn drop(&mut self) {
+        if let Some(ref c) = self.active_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(ImpactCmd::Shutdown);
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+struct FirstFrameRequest {
+    req_id: u64,
+    workspace_dir: PathBuf,
+    shot_id: String,
+    thumbs: Vec<(String, FileRef)>,
+    fallback: Option<FileRef>,
+    cancel: Arc<AtomicBool>,
+}
+
+enum FirstFrameCmd {
+    Load(FirstFrameRequest),
+    Shutdown,
+}
+
+pub(crate) struct FirstFrameDone {
+    pub req_id: u64,
+    pub shot_id: String,
+    pub thumbs: BTreeMap<String, RgbFrame>,
+    pub fallback: Option<RgbFrame>,
+}
+
+pub(crate) struct FirstFrameWorker {
+    tx: Option<Sender<FirstFrameCmd>>,
+    rx: Receiver<FirstFrameDone>,
+    handle: Option<JoinHandle<()>>,
+    req_id: u64,
+    in_flight: Option<u64>,
+    active_cancel: Option<Arc<AtomicBool>>,
+    test_delay_ms: Arc<AtomicU64>,
+}
+
+impl FirstFrameWorker {
+    pub fn new() -> Self {
+        let (tx, rx_cmd) = mpsc::channel::<FirstFrameCmd>();
+        let (tx_done, rx) = mpsc::channel::<FirstFrameDone>();
+        let test_delay_ms = Arc::new(AtomicU64::new(0));
+        let delay_worker = Arc::clone(&test_delay_ms);
+
+        let handle = thread::Builder::new()
+            .name("vcue-first-frame-worker".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx_cmd.recv() {
+                    let FirstFrameCmd::Load(mut req) = cmd else {
+                        break;
+                    };
+                    let mut shutdown = false;
+                    while let Ok(next) = rx_cmd.try_recv() {
+                        match next {
+                            FirstFrameCmd::Load(newer) => req = newer,
+                            FirstFrameCmd::Shutdown => {
+                                shutdown = true;
+                                break;
+                            }
+                        }
+                    }
+                    if shutdown {
+                        break;
+                    }
+                    let dms = delay_worker.load(Ordering::Relaxed);
+                    if dms > 0 {
+                        sleep_with_cancel(Duration::from_millis(dms), &req.cancel);
+                    }
+                    if req.cancel.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let mut thumbs = BTreeMap::new();
+                    for (cid, fref) in req.thumbs.iter().take(MAX_ASYNC_FIRST_FRAME_THUMBS) {
+                        if req.cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Some(t) = load_bounded_png_thumbnail(
+                            &req.workspace_dir,
+                            fref,
+                            ASYNC_FIRST_FRAME_THUMB_DIM,
+                        ) {
+                            thumbs.insert(cid.clone(), t);
+                        }
+                    }
+                    if req.cancel.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let fallback = req.fallback.as_ref().and_then(|fref| {
+                        load_bounded_png_thumbnail(
+                            &req.workspace_dir,
+                            fref,
+                            ASYNC_FALLBACK_FIRST_FRAME_DIM,
+                        )
+                    });
+                    if !req.cancel.load(Ordering::SeqCst) {
+                        let _ = tx_done.send(FirstFrameDone {
+                            req_id: req.req_id,
+                            shot_id: req.shot_id,
+                            thumbs,
+                            fallback,
+                        });
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            tx: Some(tx),
+            rx,
+            handle,
+            req_id: 0,
+            in_flight: None,
+            active_cancel: None,
+            test_delay_ms,
+        }
+    }
+
+    pub fn set_test_delay(&self, delay: Duration) {
+        self.test_delay_ms
+            .store(delay.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        self.req_id = self.req_id.saturating_add(1);
+        if let Some(ref c) = self.active_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        self.active_cancel = None;
+        self.in_flight = None;
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    pub fn request(
+        &mut self,
+        workspace_dir: PathBuf,
+        shot_id: String,
+        thumbs: Vec<(String, FileRef)>,
+        fallback: Option<FileRef>,
+    ) -> u64 {
+        self.req_id = self.req_id.saturating_add(1);
+        if let Some(ref c) = self.active_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_cancel = Some(cancel.clone());
+        let id = self.req_id;
+        if let Some(ref tx) = self.tx {
+            self.in_flight = Some(id);
+            let _ = tx.send(FirstFrameCmd::Load(FirstFrameRequest {
+                req_id: id,
+                workspace_dir,
+                shot_id,
+                thumbs,
+                fallback,
+                cancel,
+            }));
+        }
+        id
+    }
+
+    pub fn try_recv(&mut self) -> Option<FirstFrameDone> {
+        let mut latest = None;
+        while let Ok(done) = self.rx.try_recv() {
+            if done.req_id == self.req_id {
+                if self.in_flight == Some(done.req_id) {
+                    self.in_flight = None;
+                }
+                latest = Some(done);
+            }
+        }
+        latest
+    }
+}
+
+impl Drop for FirstFrameWorker {
+    fn drop(&mut self) {
+        if let Some(ref c) = self.active_cancel {
+            c.store(true, Ordering::SeqCst);
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(FirstFrameCmd::Shutdown);
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+pub(crate) fn sleep_with_cancel(dur: Duration, cancel: &AtomicBool) {
+    let deadline = std::time::Instant::now() + dur;
+    while std::time::Instant::now() < deadline {
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let step = Duration::from_millis(10)
+            .min(deadline.saturating_duration_since(std::time::Instant::now()));
+        if !step.is_zero() {
+            thread::sleep(step);
+        }
+    }
+}
