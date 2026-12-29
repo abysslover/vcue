@@ -5,8 +5,8 @@
 //! opening another file/folder cleanly supersedes any stale in-flight disk operation.
 
 pub(crate) use crate::async_md_picker::{
-    compute_zenity_flag, ExternalPickerOutcome, ExternalPickerWorker, MarkdownImportWorker,
-    MdImportOutcome,
+    compute_zenity_flag, ExternalPickerOutcome, ExternalPickerTarget, ExternalPickerWorker,
+    MarkdownImportWorker, MdImportOutcome,
 };
 use crate::state_types::{ClusterJobView, DiskFileStamp, LineAudioPreview};
 use crate::v4_demo::{empty_cluster, empty_project};
@@ -26,7 +26,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use vcue_audio::AudioPrefilterReport;
 use vcue_core::{
     compute_chapter_waveform_summary, get_remarks_lico_session, load_remarks,
-    load_v4_workspace_recovering_history, normalize_lico_session_name,
+    load_v4_workspace_recovering_history_with_sha, normalize_lico_session_name,
     reconcile_stale_sending_remarks, ChapterWaveformSummary,
 };
 use vcue_job::ModelCatalog;
@@ -103,6 +103,7 @@ struct WorkspaceLoadSlot {
     pending: Option<(u64, PathBuf)>,
     shutdown: bool,
     test_delay: Duration,
+    test_post_read_delay: Duration,
 }
 
 pub(crate) struct WorkspaceLoadWorker {
@@ -122,6 +123,7 @@ impl WorkspaceLoadWorker {
                 pending: None,
                 shutdown: false,
                 test_delay: Duration::ZERO,
+                test_post_read_delay: Duration::ZERO,
             }),
             Condvar::new(),
         ));
@@ -174,6 +176,12 @@ impl WorkspaceLoadWorker {
         }
     }
 
+    pub fn set_post_read_delay(&self, delay: Duration) {
+        if let Ok(mut g) = self.shared.0.lock() {
+            g.test_post_read_delay = delay;
+        }
+    }
+
     pub fn try_recv_latest(&self) -> Option<WorkspaceLoadDone> {
         let mut latest = None;
         while let Ok(done) = self.rx.try_recv() {
@@ -202,7 +210,7 @@ fn workspace_load_loop(
     tx: Sender<WorkspaceLoadDone>,
 ) {
     loop {
-        let (req_id, dir, delay) = {
+        let (req_id, dir, delay, post_delay) = {
             let Ok(mut g) = shared.0.lock() else { return };
             while g.pending.is_none() && !g.shutdown {
                 g = match shared.1.wait(g) {
@@ -216,7 +224,7 @@ fn workspace_load_loop(
             let Some((id, d)) = g.pending.take() else {
                 continue;
             };
-            (id, d, g.test_delay)
+            (id, d, g.test_delay, g.test_post_read_delay)
         };
 
         if !delay.is_zero() {
@@ -232,7 +240,7 @@ fn workspace_load_loop(
             continue;
         }
 
-        let done = load_workspace_payload(req_id, dir);
+        let done = load_workspace_payload(req_id, dir, post_delay);
         if next_id.load(Ordering::SeqCst) == req_id {
             let _ = tx.send(done);
             busy.store(false, Ordering::SeqCst);
@@ -240,29 +248,36 @@ fn workspace_load_loop(
     }
 }
 
-fn load_workspace_payload(req_id: u64, dir: PathBuf) -> WorkspaceLoadDone {
-    let exists = dir.join(PROJECT_V4_FILENAME).exists();
+fn load_workspace_payload(req_id: u64, dir: PathBuf, post_read_delay: Duration) -> WorkspaceLoadDone {
+    let project_path = dir.join(PROJECT_V4_FILENAME);
+    // Capture disk stamp BEFORE reading `vcue_project.json` and hash the EXACT bytes parsed
+    // so an external writer updating the file right after our read is always detected!
+    let project_disk_stamp = file_stamp_worker(&project_path);
+    let exists = project_disk_stamp.is_some() || project_path.exists();
     let mut load_errors = Vec::new();
     let mut interrupted_notice = None;
-    let (project, history, project_loaded, missing_project) = if !exists {
-        (empty_project(), ProjectHistoryV4::new(), false, true)
+    let (project, history, project_loaded, missing_project, project_disk_sha) = if !exists {
+        (empty_project(), ProjectHistoryV4::new(), false, true, None)
     } else {
-        match load_v4_workspace_recovering_history(&dir) {
-            Ok((p, mut h, hist_warn)) => {
+        match load_v4_workspace_recovering_history_with_sha(&dir) {
+            Ok((p, mut h, hist_warn, sha)) => {
                 if let Some(w) = hist_warn {
                     load_errors.push(w);
                 }
                 if let Some(note) = h.interrupted_job_note.take() {
                     interrupted_notice = Some(note);
                 }
-                (p, h, true, false)
+                (p, h, true, false, Some(sha))
             }
             Err(e) => {
                 load_errors.push(format!("Failed to load {PROJECT_V4_FILENAME}: {e}"));
-                (empty_project(), ProjectHistoryV4::new(), false, false)
+                (empty_project(), ProjectHistoryV4::new(), false, false, None)
             }
         }
     };
+    if !post_read_delay.is_zero() {
+        thread::sleep(post_read_delay);
+    }
 
     let cluster = load_json::<ComputeClusterConfig>(dir.join("vcue_cluster.json"))
         .unwrap_or_else(|_| empty_cluster());
@@ -284,6 +299,8 @@ fn load_workspace_payload(req_id: u64, dir: PathBuf) -> WorkspaceLoadDone {
         };
     let change_impact = project.compute_change_impact();
 
+    let remarks_path = dir.join(vcue_model::REMARKS_V1_FILENAME);
+    let remarks_disk_stamp = file_stamp_worker(&remarks_path);
     let (remarks_items, remarks_lico_session) = if project_loaded {
         let _ = reconcile_stale_sending_remarks(&dir);
         if let Ok(store) = load_remarks(&dir) {
@@ -299,15 +316,6 @@ fn load_workspace_payload(req_id: u64, dir: PathBuf) -> WorkspaceLoadDone {
     } else {
         (Vec::new(), None)
     };
-
-    let project_path = dir.join(PROJECT_V4_FILENAME);
-    let project_disk_stamp = file_stamp_worker(&project_path);
-    let project_disk_sha = if project_loaded {
-        fs::read(&project_path).ok().map(|b| sha256_bytes(&b))
-    } else {
-        None
-    };
-    let remarks_disk_stamp = file_stamp_worker(&dir.join(vcue_model::REMARKS_V1_FILENAME));
 
     WorkspaceLoadDone {
         req_id,
@@ -371,6 +379,7 @@ struct WaveformRequest {
 struct WaveformSlot {
     pending: Option<WaveformRequest>,
     shutdown: bool,
+    test_delay: Duration,
 }
 
 pub(crate) struct WaveformWorker {
@@ -389,6 +398,7 @@ impl WaveformWorker {
             Mutex::new(WaveformSlot {
                 pending: None,
                 shutdown: false,
+                test_delay: Duration::ZERO,
             }),
             Condvar::new(),
         ));
@@ -447,6 +457,12 @@ impl WaveformWorker {
         self.busy.load(Ordering::SeqCst)
     }
 
+    pub fn set_test_delay(&self, delay: Duration) {
+        if let Ok(mut g) = self.shared.0.lock() {
+            g.test_delay = delay;
+        }
+    }
+
     pub fn try_recv_latest(&self) -> Option<WaveformDone> {
         let mut latest = None;
         while let Ok(done) = self.rx.try_recv() {
@@ -475,7 +491,7 @@ fn waveform_loop(
     tx: Sender<WaveformDone>,
 ) {
     loop {
-        let req = {
+        let (req, delay) = {
             let Ok(mut g) = shared.0.lock() else { return };
             while g.pending.is_none() && !g.shutdown {
                 g = match shared.1.wait(g) {
@@ -489,9 +505,18 @@ fn waveform_loop(
             let Some(r) = g.pending.take() else {
                 continue;
             };
-            r
+            (r, g.test_delay)
         };
 
+        if !delay.is_zero() {
+            let steps = ((delay.as_millis() as u64) / 10).max(1);
+            for _ in 0..steps {
+                if next_id.load(Ordering::SeqCst) != req.req_id {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         if next_id.load(Ordering::SeqCst) != req.req_id {
             continue;
         }

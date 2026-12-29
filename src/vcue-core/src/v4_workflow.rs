@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_audio::read_wav_header;
 use vcue_model::{
-    Line, ProjectHistoryV4, ProjectV4, ShotLineRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME,
-    SCHEMA_HISTORY_V4,
+    sha256_bytes, Line, ProjectHistoryV4, ProjectV4, ShotLineRef, HISTORY_V4_FILENAME,
+    PROJECT_V4_FILENAME, SCHEMA_HISTORY_V4,
 };
 
 pub use crate::v4_crud::{
@@ -115,8 +115,21 @@ pub fn backup_corrupt_history(root: &Path) -> Result<Option<PathBuf>, String> {
 pub fn load_v4_workspace_recovering_history(
     root: &Path,
 ) -> Result<(ProjectV4, ProjectHistoryV4, Option<String>), String> {
+    let (project, history, warning, _sha) = load_v4_workspace_recovering_history_with_sha(root)?;
+    Ok((project, history, warning))
+}
+
+/// Same as [`load_v4_workspace_recovering_history`], and also returns the SHA-256 hex digest of
+/// the **exact raw bytes** parsed into `ProjectV4` so concurrent writers replacing
+/// `vcue_project.json` right after the read are always detected by subsequent disk-merge saves.
+pub fn load_v4_workspace_recovering_history_with_sha(
+    root: &Path,
+) -> Result<(ProjectV4, ProjectHistoryV4, Option<String>, String), String> {
     let project_path = root.join(PROJECT_V4_FILENAME);
-    let project = ProjectV4::load(&project_path)
+    let raw_bytes = fs::read(&project_path)
+        .map_err(|e| format!("failed to load {}: {e}", project_path.display()))?;
+    let project_sha = sha256_bytes(&raw_bytes);
+    let project: ProjectV4 = serde_json::from_slice(&raw_bytes)
         .map_err(|e| format!("failed to load {}: {e}", project_path.display()))?;
     project
         .validate()
@@ -124,11 +137,11 @@ pub fn load_v4_workspace_recovering_history(
 
     let history_path = root.join(HISTORY_V4_FILENAME);
     if !history_path.exists() {
-        return Ok((project, ProjectHistoryV4::new(), None));
+        return Ok((project, ProjectHistoryV4::new(), None, project_sha));
     }
 
     match ProjectHistoryV4::load(&history_path) {
-        Ok(history) => Ok((project, history, None)),
+        Ok(history) => Ok((project, history, None, project_sha)),
         Err(hist_err) => {
             let backup = backup_corrupt_history(root)?;
             let warning = match backup {
@@ -142,7 +155,7 @@ pub fn load_v4_workspace_recovering_history(
                     HISTORY_V4_FILENAME
                 ),
             };
-            Ok((project, ProjectHistoryV4::new(), Some(warning)))
+            Ok((project, ProjectHistoryV4::new(), Some(warning), project_sha))
         }
     }
 }

@@ -202,6 +202,7 @@ pub use v4_workflow::{
     export_v4_chapter_for_part, export_v4_chapter_with_cancel, export_v4_chapter_with_mode,
     export_v4_chapter_with_options, is_automated_registration_undo_label, line_assigned_shot_id,
     line_audio_duration_frames, load_v4_workspace, load_v4_workspace_recovering_history,
+    load_v4_workspace_recovering_history_with_sha,
     mark_seam_reviewed, merge_detached_splice_in_memory, merge_detached_splice_result,
     move_shot_in_project, next_free_line_offset_frames, plan_repair_id_for_upsert,
     preserve_media_on_history_restore, redo_v4, run_repair_splice_detached, save_v4_workspace,

@@ -152,9 +152,7 @@ pub(crate) fn paint_export_tab(
     );
     ry += 28.0;
 
-    let wav_ready = state.line_audio_cache.values().filter(|p| p.has_real_wav).count();
-    let pf_passed = state.prefilter_cache.values().filter(|r| r.passed).count();
-    let pf_failed = state.prefilter_cache.values().filter(|r| !r.passed).count();
+    let (audio_summary_line, audio_summary_col) = export_audio_summary_display(state);
     let non_ready = spans.len().saturating_sub(state.tier_summary.ready_shots);
     let has_mock_only = state
         .tier_summary
@@ -178,16 +176,6 @@ pub(crate) fn paint_export_tab(
     let unap_s = impact.unapproved_shot_ids.len().to_string();
     let st_s = impact.stale_shot_count.to_string();
     let mis_s = impact.missing_files.len().to_string();
-    let wr_s = wav_ready.to_string();
-    let lt_s = state
-        .project
-        .lines
-        .iter()
-        .filter(|l| !l.subtitle_only)
-        .count()
-        .to_string();
-    let pp_s = pf_passed.to_string();
-    let pf_s = pf_failed.to_string();
 
     let summary_lines = [
         (
@@ -216,13 +204,7 @@ pub(crate) fn paint_export_tab(
                 STATUS_PASS
             },
         ),
-        (
-            i18n.tf(
-                "export.audio_line",
-                &[("wav", &wr_s), ("total", &lt_s), ("pass", &pp_s), ("fail", &pf_s)],
-            ),
-            TEXT_PRIMARY,
-        ),
+        (audio_summary_line, audio_summary_col),
     ];
 
     for (line, col) in &summary_lines {
@@ -344,4 +326,65 @@ pub(crate) fn paint_export_tab(
             i18n.t("export.output_hint"), false, 84, color_from_argb(TEXT_MUTED),
         );
     }
+}
+
+/// Format the Export-tab dialogue audio summary line, showing explicit "Pending (N unchecked)"
+/// instead of "0/N WAV | Pass 0" when lines have linked WAVs whose prefilter cache was cleared
+/// or deferred on a large workspace.
+pub fn export_audio_summary_display(state: &WorkbenchState) -> (String, u32) {
+    let i18n = &state.i18n;
+    let voiced_total = state.project.lines.iter().filter(|l| !l.subtitle_only).count();
+    let wav_linked = state
+        .project
+        .lines
+        .iter()
+        .filter(|l| !l.subtitle_only && l.audio.is_some())
+        .count();
+    let pf_passed = state.prefilter_cache.values().filter(|r| r.passed).count();
+    let pf_failed = state.prefilter_cache.values().filter(|r| !r.passed).count();
+    let lt_s = voiced_total.to_string();
+
+    if wav_linked > 0 && state.prefilter_cache.is_empty() {
+        let wl_s = wav_linked.to_string();
+        return (
+            i18n.tf(
+                "export.audio_line_pending",
+                &[("wav", &wl_s), ("total", &lt_s), ("pending", &wl_s)],
+            ),
+            ACCENT_AMBER,
+        );
+    }
+
+    let wav_ready = if state.line_audio_cache.is_empty() {
+        wav_linked
+    } else {
+        state
+            .line_audio_cache
+            .values()
+            .filter(|p| p.has_real_wav)
+            .count()
+    };
+    let unchecked = wav_linked.saturating_sub(pf_passed + pf_failed);
+    if unchecked > 0 {
+        let wr_s = wav_ready.to_string();
+        let un_s = unchecked.to_string();
+        return (
+            i18n.tf(
+                "export.audio_line_pending",
+                &[("wav", &wr_s), ("total", &lt_s), ("pending", &un_s)],
+            ),
+            ACCENT_AMBER,
+        );
+    }
+
+    let wr_s = wav_ready.to_string();
+    let pp_s = pf_passed.to_string();
+    let pf_s = pf_failed.to_string();
+    (
+        i18n.tf(
+            "export.audio_line",
+            &[("wav", &wr_s), ("total", &lt_s), ("pass", &pp_s), ("fail", &pf_s)],
+        ),
+        TEXT_PRIMARY,
+    )
 }

@@ -192,9 +192,24 @@ fn r57_quit_during_loading_exits_cleanly_and_protects_unsaved_edits_during_md_im
     );
     assert!(s2.is_md_import_busy());
 
-    // First Quit must protect existing unsaved work rather than silently dropping it!
-    let orig_title = s2.project.shots[0].title.clone();
-    assert!(orig_title.contains("[Edited]"));
+    // Actually trigger window close / quit while slow .md import is still in flight!
+    // Must flush/save existing edits cleanly, cancel the in-flight .md import, and leave
+    // on-disk vcue_project.json intact with the user's unsaved edit (never corrupted or half-merged).
+    let closed = vcue_gui::handle_close_requested(&mut s2);
+    assert!(closed, "handle_close_requested during in-flight .md import should flush and allow close");
+    drop(s2);
+
+    // Wait past the cancelled .md worker delay to ensure it does not touch disk after quit.
+    thread::sleep(Duration::from_millis(320));
+    let disk_proj1 = ProjectV4::load(ws1.join("vcue_project.json")).expect("reload ws1 after quit");
+    assert_eq!(disk_proj1.chapter.title, "Quit Startup");
+    let disk_proj2 = ProjectV4::load(ws2.join("vcue_project.json")).expect("reload ws2 after quit");
+    assert_eq!(disk_proj2.chapter.title, "Existing Work", "cancelled .md must not overwrite disk");
+    assert!(
+        disk_proj2.shots[0].title.contains("[Edited]"),
+        "unsaved title edit must be saved to disk on close during .md import, got: {}",
+        disk_proj2.shots[0].title
+    );
     let _ = fs::remove_dir_all(&ws1);
     let _ = fs::remove_dir_all(&ws2);
 }

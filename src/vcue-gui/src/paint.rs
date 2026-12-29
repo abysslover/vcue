@@ -103,7 +103,7 @@ pub fn render_to_buffer(
     let content_rect: Rect = [content_left, content_top, content_right, content_bottom];
 
     if state.v0.startup_loading && !state.project_loaded {
-        crate::v4_startup_ops::paint_loading_screen(
+        crate::paint_welcome::paint_loading_screen(
             state,
             controls,
             fs,

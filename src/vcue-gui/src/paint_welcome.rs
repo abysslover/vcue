@@ -456,3 +456,112 @@ pub(crate) fn paint_welcome_screen(
         Action::OpenDemoMode,
     );
 }
+
+/// Paint a clean, responsive workspace loading card while `WorkspaceLoadWorker` reads
+/// project JSONs on a background thread (window is already live and interactive).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_loading_screen(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    bounds: Rect,
+) {
+    let i18n = &state.i18n;
+    let cw = (bounds[2] - bounds[0]).min(640.0).max(320.0);
+    let ch = 196.0;
+    let x0 = bounds[0] + ((bounds[2] - bounds[0] - cw) * 0.5).max(0.0);
+    let y0 = bounds[1] + ((bounds[3] - bounds[1] - ch) * 0.42).max(16.0);
+    let card: Rect = [x0, y0, x0 + cw, y0 + ch];
+    paint_panel(buf, width, height, card);
+    rect(buf, width, height, x0 as i32, y0 as i32, 5, ch as i32, ACCENT_BLUE);
+
+    let inner_x = x0 + 22.0;
+    let inner_w = (cw - 40.0).max(200.0);
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        inner_x,
+        y0 + 20.0,
+        (card[2] - 16.0) as i32,
+        i18n.t("loading.title"),
+        true,
+        124,
+        color_from_argb(TEXT_PRIMARY),
+    );
+    controls.text_wrapped(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        inner_x,
+        y0 + 54.0,
+        inner_w,
+        y0 + 104.0,
+        i18n.t("loading.subtitle"),
+        false,
+        90,
+        color_from_argb(TEXT_MUTED),
+    );
+
+    let path_txt = state.workspace_dir.display().to_string();
+    let path_box: Rect = [inner_x, y0 + 104.0, card[2] - 18.0, y0 + 134.0];
+    rect(
+        buf,
+        width,
+        height,
+        path_box[0] as i32,
+        path_box[1] as i32,
+        (path_box[2] - path_box[0]) as i32,
+        30,
+        0xFF0E_141E,
+    );
+    rect_border(
+        buf,
+        width,
+        height,
+        path_box[0] as i32,
+        path_box[1] as i32,
+        (path_box[2] - path_box[0]) as i32,
+        30,
+        1,
+        BORDER,
+    );
+    controls.text_styled(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        path_box[0] + 10.0,
+        path_box[1] + 6.0,
+        (path_box[2] - 8.0) as i32,
+        &path_txt,
+        false,
+        82,
+        color_from_argb(TEXT_PRIMARY),
+    );
+
+    let lbl = i18n.t("header.open");
+    let bw = (controls.width(fs, lbl) + 22.0).clamp(96.0, 200.0);
+    let by = y0 + 148.0;
+    controls.button(
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [inner_x, by, inner_x + bw, by + 30.0],
+        lbl,
+        SURFACE_ALT,
+        color_from_argb(TEXT_PRIMARY),
+        Action::OpenProjectFolder,
+    );
+}

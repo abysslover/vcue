@@ -48,6 +48,7 @@ mod v4_bgm_actions;
 mod v4_blocking_actions;
 mod v4_chapter_audio;
 mod v4_shot_audio_mix;
+mod v4_startup_import;
 mod v4_startup_ops;
 mod v4_demo;
 mod v4_first_frame_actions;
@@ -69,6 +70,8 @@ pub use bg_worker::BgJobKind;
 pub use disk_watch::PreBlurActionSnapshot;
 pub use paint::render_to_buffer;
 pub use paint_blocking_right::lookup_blocking_sheet_name;
+pub use paint_export::export_audio_summary_display;
+pub use paint_sound::sound_line_prefilter_display;
 pub use paint_welcome::format_recent_project_label;
 pub use state::{
     BgmUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState, SeamLoopMode,

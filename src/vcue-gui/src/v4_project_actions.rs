@@ -382,6 +382,10 @@ impl WorkbenchState {
     ///   without ever overwriting existing projects and switches live into it.
     /// - Inside a loaded project: imports into the current project with Undo snapshot support.
     pub(crate) fn import_markdown_plan_file(&mut self, plan_path: &Path) {
+        if self.v0.startup_loading {
+            self.status_line = self.i18n.t("status.loading_workspace").to_string();
+            return;
+        }
         if self.v0.async_io_enabled {
             self.start_async_markdown_import(plan_path);
             return;

@@ -769,7 +769,7 @@ impl WorkbenchState {
         }
         self.finish_reloaded_disk_save_state(preserve_local, had_disk_error);
         if self.active_tab == crate::state::WorkbenchTab::Main && audio_changed {
-            self.ensure_v0_waveform_cached();
+            if self.v0.async_io_enabled || self.is_large_media_workspace() { self.request_v0_waveform_async(); } else { self.ensure_v0_waveform_cached(); }
         }
         self.refresh_remarks_from_disk();
         self.clamp_active_text_cursor();

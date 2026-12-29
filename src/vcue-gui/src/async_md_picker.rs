@@ -3,8 +3,9 @@
 //! the 800-line file guardrail.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -265,14 +266,23 @@ fn md_import_loop(
 }
 
 // ---------------------------------------------------------------------------
-// 2. ExternalPickerWorker (non-blocking zenity/kdialog)
+// 2. ExternalPickerWorker (non-blocking zenity/kdialog with target & child kill)
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExternalPickerTarget {
+    pub workspace_dir: PathBuf,
+    pub shot_id: Option<String>,
+    pub line_id: Option<String>,
+    pub sheet_id: Option<String>,
+}
 
 pub(crate) enum ExternalPickerOutcome {
     Selected {
         req_id: u64,
         kind: FilePickerKind,
         path: PathBuf,
+        target: ExternalPickerTarget,
     },
     Cancelled {
         req_id: u64,
@@ -295,6 +305,8 @@ impl ExternalPickerOutcome {
 pub(crate) struct ExternalPickerWorker {
     next_id: Arc<AtomicU64>,
     busy: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    active_handle: Mutex<Option<JoinHandle<()>>>,
     tx: Sender<ExternalPickerOutcome>,
     rx: Receiver<ExternalPickerOutcome>,
 }
@@ -305,6 +317,8 @@ impl ExternalPickerWorker {
         Self {
             next_id: Arc::new(AtomicU64::new(0)),
             busy: Arc::new(AtomicBool::new(false)),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            active_handle: Mutex::new(None),
             tx,
             rx,
         }
@@ -316,22 +330,36 @@ impl ExternalPickerWorker {
         is_folder: bool,
         start_dir: String,
         zenity_flag: String,
+        target: ExternalPickerTarget,
     ) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         self.busy.store(true, Ordering::SeqCst);
         let nid = Arc::clone(&self.next_id);
         let bz = Arc::clone(&self.busy);
+        let sd = Arc::clone(&self.shutdown);
         let tx = self.tx.clone();
-        let _ = thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("vcue-ext-picker".to_string())
             .spawn(move || {
-                let outcome =
-                    run_external_picker_cmd(id, kind, is_folder, &start_dir, &zenity_flag);
-                if nid.load(Ordering::SeqCst) == id {
+                let outcome = run_external_picker_cmd(
+                    id,
+                    kind,
+                    is_folder,
+                    &start_dir,
+                    &zenity_flag,
+                    target,
+                    &nid,
+                    &sd,
+                );
+                if nid.load(Ordering::SeqCst) == id && !sd.load(Ordering::SeqCst) {
                     let _ = tx.send(outcome);
                     bz.store(false, Ordering::SeqCst);
                 }
-            });
+            })
+            .ok();
+        if let Ok(mut g) = self.active_handle.lock() {
+            *g = handle;
+        }
         id
     }
 
@@ -357,14 +385,25 @@ impl ExternalPickerWorker {
     }
 }
 
-pub(crate) fn run_external_picker_cmd(
-    req_id: u64,
+impl Drop for ExternalPickerWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.cancel();
+        if let Ok(mut g) = self.active_handle.lock() {
+            if let Some(h) = g.take() {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+fn spawn_external_picker_child(
     kind: FilePickerKind,
     is_folder: bool,
     start_dir: &str,
     zenity_flag: &str,
-) -> ExternalPickerOutcome {
-    let out = if is_folder {
+) -> std::io::Result<std::process::Child> {
+    if is_folder {
         Command::new("zenity")
             .args([
                 "--file-selection",
@@ -373,11 +412,17 @@ pub(crate) fn run_external_picker_cmd(
                 "VCUE Select Folder",
                 zenity_flag,
             ])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .or_else(|_| {
                 Command::new("kdialog")
                     .args(["--getexistingdirectory", start_dir])
-                    .output()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
             })
     } else {
         let filter_glob = match kind {
@@ -401,28 +446,69 @@ pub(crate) fn run_external_picker_cmd(
                 "--file-filter",
                 filter_glob,
             ])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .or_else(|_| {
                 Command::new("kdialog")
                     .args(["--getopenfilename", start_dir, filter_glob])
-                    .output()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
             })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_external_picker_cmd(
+    req_id: u64,
+    kind: FilePickerKind,
+    is_folder: bool,
+    start_dir: &str,
+    zenity_flag: &str,
+    target: ExternalPickerTarget,
+    next_id: &AtomicU64,
+    shutdown: &AtomicBool,
+) -> ExternalPickerOutcome {
+    let Ok(mut child) = spawn_external_picker_child(kind, is_folder, start_dir, zenity_flag) else {
+        return ExternalPickerOutcome::Unavailable { req_id };
     };
-    match out {
-        Ok(o) if o.status.success() => {
-            let raw = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if raw.is_empty() {
-                ExternalPickerOutcome::Cancelled { req_id }
-            } else {
-                ExternalPickerOutcome::Selected {
+    let mut stdout_pipe = child.stdout.take();
+    loop {
+        if next_id.load(Ordering::SeqCst) != req_id || shutdown.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return ExternalPickerOutcome::Cancelled { req_id };
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return ExternalPickerOutcome::Cancelled { req_id };
+                }
+                let mut raw_bytes = Vec::new();
+                if let Some(ref mut pipe) = stdout_pipe {
+                    let _ = pipe.read_to_end(&mut raw_bytes);
+                }
+                let raw = String::from_utf8_lossy(&raw_bytes).trim().to_string();
+                if raw.is_empty() {
+                    return ExternalPickerOutcome::Cancelled { req_id };
+                }
+                return ExternalPickerOutcome::Selected {
                     req_id,
                     kind,
                     path: PathBuf::from(&raw),
-                }
+                    target,
+                };
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return ExternalPickerOutcome::Cancelled { req_id };
             }
         }
-        Ok(_) => ExternalPickerOutcome::Cancelled { req_id },
-        Err(_) => ExternalPickerOutcome::Unavailable { req_id },
     }
 }
 

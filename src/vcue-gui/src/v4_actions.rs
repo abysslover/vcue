@@ -446,6 +446,7 @@ impl WorkbenchState {
             Action::OpenFilePicker(kind) => self.action_open_file_picker(kind),
             Action::CloseFilePicker => {
                 self.file_picker = None;
+                self.async_ui.startup_workers.ext_picker.cancel();
                 self.status_line = self.i18n.t("status.picker_closed").to_string();
             }
             Action::PickBrowserFile(idx) => self.action_pick_browser_file(idx),
@@ -609,6 +610,7 @@ impl WorkbenchState {
             self.status_line = self.i18n.t("status.ready").to_string();
         } else if self.file_picker.is_some() {
             self.file_picker = None;
+            self.async_ui.startup_workers.ext_picker.cancel();
             self.status_line = self.i18n.t("status.picker_closed").to_string();
         } else if self.show_anchor_picker {
             self.show_anchor_picker = false;

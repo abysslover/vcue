@@ -387,27 +387,8 @@ fn paint_dialogue_lines(
 
         // Second row: Shot assignment badge + prefilter badge + WAV floor metrics
         let preview = state.line_audio_cache.get(&line.id);
-        let prefilter = state.prefilter_cache.get(&line.id);
-        let (pf_label, pf_color, pf_ink) = if line.subtitle_only {
-            (i18n.t("audio.subtitle_only_badge").to_string(), 0xFF2B_3A4F, TEXT_PRIMARY)
-        } else {
-            match prefilter {
-                Some(rep) if rep.passed => {
-                    let sc = format!("{:.0}", rep.score_0_100);
-                    (i18n.tf("audio.prefilter_score_pass", &[("score", &sc)]), STATUS_PASS, 0xFF0A_0D12)
-                }
-                Some(rep) => {
-                    let sc = format!("{:.0}", rep.score_0_100);
-                    (i18n.tf("audio.prefilter_score_review", &[("score", &sc)]), STATUS_LOOK, 0xFF0A_0D12)
-                }
-                None => match preview {
-                    Some(p) if p.has_real_wav => {
-                        (i18n.t("audio.prefilter_pending").to_string(), ACCENT_BLUE, TEXT_PRIMARY)
-                    }
-                    _ => (i18n.t("audio.prefilter_missing").to_string(), STATUS_LOCKED, TEXT_PRIMARY),
-                },
-            }
-        };
+        let (pf_label, pf_color, pf_ink, floor_text) =
+            sound_line_prefilter_display(state, line);
 
         let mut px = row[0] + 10.0;
         let py = row[1] + 41.0;
@@ -429,22 +410,6 @@ fn paint_dialogue_lines(
             &pf_label, pf_color, color_from_argb(pf_ink),
         ) + 8.0;
 
-        let floor_text = if line.subtitle_only {
-            i18n.t("audio.subtitle_only_hint").to_string()
-        } else {
-            match preview {
-                Some(p) if p.has_real_wav => {
-                    let dur = format!("{:.2}", p.duration_sec);
-                    let lufs = format!("{:.1}", p.lufs);
-                    if p.silence_floor_ok {
-                        i18n.tf("audio.floor_stable", &[("dur", &dur), ("lufs", &lufs)])
-                    } else {
-                        i18n.tf("audio.floor_tail", &[("dur", &dur), ("lufs", &lufs)])
-                    }
-                }
-                _ => i18n.t("audio.no_wav_hint").to_string(),
-            }
-        };
         controls.text_styled(
             fs, swash, buf, width, height, px, py + 2.0,
             text_right as i32, &floor_text, false, 80, color_from_argb(TEXT_MUTED),
@@ -488,7 +453,17 @@ fn paint_dialogue_lines(
 
         let wave_rect: Rect = [row[2] - wave_w - 8.0, row[1] + 10.0, row[2] - 8.0, row[3] - 10.0];
         paint_real_wav_bars(
-            state, controls, fs, swash, buf, width, height, wave_rect, preview, line.subtitle_only,
+            state,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            wave_rect,
+            preview,
+            line.subtitle_only,
+            line.audio.is_some(),
         );
 
         y += row_h + row_gap;
@@ -520,6 +495,82 @@ fn paint_dialogue_lines(
     }
 }
 
+/// Resolve the Sound-tab prefilter badge `(label, bg, ink)` and floor hint text for a line,
+/// distinguishing "Pending Check" (WAV linked on disk, cache cleared/deferred) from "No Audio".
+pub fn sound_line_prefilter_display(
+    state: &WorkbenchState,
+    line: &vcue_model::Line,
+) -> (String, u32, u32, String) {
+    let i18n = &state.i18n;
+    let preview = state.line_audio_cache.get(&line.id);
+    let prefilter = state.prefilter_cache.get(&line.id);
+    let has_linked_wav = line.audio.is_some();
+
+    let (pf_label, pf_color, pf_ink) = if line.subtitle_only {
+        (
+            i18n.t("audio.subtitle_only_badge").to_string(),
+            0xFF2B_3A4F,
+            TEXT_PRIMARY,
+        )
+    } else {
+        match prefilter {
+            Some(rep) if rep.passed => {
+                let sc = format!("{:.0}", rep.score_0_100);
+                (
+                    i18n.tf("audio.prefilter_score_pass", &[("score", &sc)]),
+                    STATUS_PASS,
+                    0xFF0A_0D12,
+                )
+            }
+            Some(rep) => {
+                let sc = format!("{:.0}", rep.score_0_100);
+                (
+                    i18n.tf("audio.prefilter_score_review", &[("score", &sc)]),
+                    STATUS_LOOK,
+                    0xFF0A_0D12,
+                )
+            }
+            None => match preview {
+                Some(p) if p.has_real_wav => (
+                    i18n.t("audio.prefilter_pending").to_string(),
+                    ACCENT_BLUE,
+                    TEXT_PRIMARY,
+                ),
+                None if has_linked_wav => (
+                    i18n.t("audio.prefilter_pending").to_string(),
+                    ACCENT_BLUE,
+                    TEXT_PRIMARY,
+                ),
+                _ => (
+                    i18n.t("audio.prefilter_missing").to_string(),
+                    STATUS_LOCKED,
+                    TEXT_PRIMARY,
+                ),
+            },
+        }
+    };
+
+    let floor_text = if line.subtitle_only {
+        i18n.t("audio.subtitle_only_hint").to_string()
+    } else {
+        match preview {
+            Some(p) if p.has_real_wav => {
+                let dur = format!("{:.2}", p.duration_sec);
+                let lufs = format!("{:.1}", p.lufs);
+                if p.silence_floor_ok {
+                    i18n.tf("audio.floor_stable", &[("dur", &dur), ("lufs", &lufs)])
+                } else {
+                    i18n.tf("audio.floor_tail", &[("dur", &dur), ("lufs", &lufs)])
+                }
+            }
+            None if has_linked_wav => i18n.t("audio.wav_pending_hint").to_string(),
+            _ => i18n.t("audio.no_wav_hint").to_string(),
+        }
+    };
+
+    (pf_label, pf_color, pf_ink, floor_text)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_real_wav_bars(
     state: &WorkbenchState,
@@ -532,6 +583,7 @@ fn paint_real_wav_bars(
     bounds: Rect,
     preview: Option<&crate::state::LineAudioPreview>,
     subtitle_only: bool,
+    has_linked_audio: bool,
 ) {
     let x0 = bounds[0] as i32;
     let y0 = bounds[1] as i32;
@@ -543,10 +595,12 @@ fn paint_real_wav_bars(
     hline(buf, width, height, x0 + 1, mid_y, w - 2, 0xFF23_2B3A);
 
     let Some(p) = preview.filter(|p| !subtitle_only && p.has_real_wav && !p.peaks.is_empty()) else {
-        let msg = if subtitle_only {
-            state.i18n.t("audio.subtitle_only_box")
+        let (msg, col) = if subtitle_only {
+            (state.i18n.t("audio.subtitle_only_box"), TEXT_MUTED)
+        } else if preview.is_none() && has_linked_audio {
+            (state.i18n.t("audio.wav_pending_box"), ACCENT_BLUE)
         } else {
-            state.i18n.t("audio.no_wav_box")
+            (state.i18n.t("audio.no_wav_box"), STATUS_LOCKED)
         };
         controls.text_styled(
             fs,
@@ -560,7 +614,7 @@ fn paint_real_wav_bars(
             msg,
             false,
             78,
-            color_from_argb(if subtitle_only { TEXT_MUTED } else { STATUS_LOCKED }),
+            color_from_argb(col),
         );
         return;
     };
