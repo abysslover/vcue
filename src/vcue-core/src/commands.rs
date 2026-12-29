@@ -18,6 +18,7 @@ use crate::v4_cli_pipeline::{
     cmd_batch_phase, cmd_import_bgm_plan, cmd_import_v4, cmd_models_status, cmd_prefilter,
     cmd_run_stage, cmd_tier_plan, cmd_tier_set,
 };
+use crate::v4_add_shot::cmd_add_shot;
 use crate::v4_remarks_cli::cmd_remarks;
 use crate::v4_select_take::cmd_select_take;
 use serde::{Deserialize, Serialize};
@@ -130,6 +131,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "import-plan" => cmd_import_plan(&root, args, opts),
         "import-take" => cmd_import_take(&root, args, opts),
         "select-take" => cmd_select_take(&root, args, opts),
+        "add-shot" => cmd_add_shot(&root, args, opts),
         "import-voice" => cmd_import_voice(&root, args, opts),
         "import-bgm-plan" => cmd_import_bgm_plan(&root, args, opts),
         "bgm-label" => cmd_bgm_label(&root, args, opts),

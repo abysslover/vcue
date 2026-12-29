@@ -130,6 +130,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model"],
         ),
         spec(
+            "add-shot",
+            "Insert a new shot into a v4 chapter (--before|--after <shot_id> or append) with undo history and dry-run shift preview",
+            "vcue add-shot --root <dir> [--before <shot_id> | --after <shot_id>] [--id <shot_id>] [--title <text>] [--direction <text>] [--duration-frames <u32> | --duration-sec <f64>] [--tier standard|highlight|hero] [--act-label <text>] [--part-label <text>] [--no-first-frame] [--json] [--dry-run]",
+            &["vcue-model"],
+        ),
+        spec(
             "import-voice",
             "Import one voice WAV or a directory of line/shot WAVs non-destructively with undo history",
             "vcue import-voice --root <dir> (--line <id> --audio <file.wav> | --dir <folder>) [--changed-only] [--json] [--dry-run]",
@@ -252,6 +258,21 @@ pub fn format_command_help_text(spec: &CommandSpec) -> String {
         out.push_str("                                  (with --keep-selection, compares against any existing take for that shot)\n");
         out.push_str("  --dry-run                       Print the planned import options without modifying any files\n");
         out.push_str("  --json                          Print structured JSON output\n");
+    } else if spec.id == "add-shot" {
+        out.push_str("\nOptions:\n");
+        out.push_str("  --before <shot_id>       Insert immediately before <shot_id> (mutually exclusive with --after)\n");
+        out.push_str("  --after <shot_id>        Insert immediately after <shot_id> (default: append at end)\n");
+        out.push_str("  --id <shot_id>           Explicit unique shot ID (auto-allocated if omitted)\n");
+        out.push_str("  --title <text>           Shot title (defaults to shot_id or 'Shot N')\n");
+        out.push_str("  --direction <text>       Shot direction/notes (default: empty)\n");
+        out.push_str("  --duration-frames <u32>  Shot duration in frames (mutually exclusive with --duration-sec)\n");
+        out.push_str("  --duration-sec <f64>     Shot duration in seconds (default: 5s = fps*5)\n");
+        out.push_str("  --tier <tier>            Quality tier: draft|standard|highlight|hero (default: standard)\n");
+        out.push_str("  --act-label <text>       Optional act label\n");
+        out.push_str("  --part-label <text>      Optional part label\n");
+        out.push_str("  --no-first-frame         Mark shot as requiring no first-frame keyframe\n");
+        out.push_str("  --dry-run                Preview insertion index and shifted subsequent shots without writing to disk\n");
+        out.push_str("  --json                   Print structured JSON output\n");
     }
     out
 }

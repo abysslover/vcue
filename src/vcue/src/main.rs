@@ -588,6 +588,19 @@ mod tests {
             ])),
             None
         );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "add-shot",
+                "--root",
+                "dir",
+                "--before",
+                "a2.05b",
+                "--id",
+                "a2.05c",
+                "--dry-run"
+            ])),
+            None
+        );
         assert_eq!(parse_launch_mode(&sv(&["--help"])), None);
         assert_eq!(parse_launch_mode(&sv(&["--version"])), None);
         assert_eq!(

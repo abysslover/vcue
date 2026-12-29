@@ -19,6 +19,7 @@ mod segmented_film_probe;
 mod segmented_film_stitch;
 pub mod still_image_correction;
 mod still_image_correction_jobs;
+pub mod v4_add_shot;
 pub mod v4_bgm_duck;
 pub mod v4_bgm_ops;
 mod v4_bgm_validate;
@@ -165,6 +166,11 @@ pub use v4_remarks_ops::{
     prepare_remark_for_lico_retry, reconcile_stale_sending_remarks, reply_remark,
     reply_remark_with_about, resolve_remark, set_remarks_lico_session,
     update_remark_lico_delivery, update_remark_lico_state, utc_now_rfc3339,
+};
+pub use v4_add_shot::{
+    add_shot_in_workspace, dry_run_add_shot_in_workspace, format_shot_tc, insert_shot_in_project,
+    plan_add_shot_in_project, validate_safe_shot_id, AddShotReport, AddShotRequest,
+    ShiftedShotSpan, ShotInsertPosition,
 };
 pub use v4_select_take::{select_shot_take, SelectTakeReport};
 pub use v4_take_import::{
