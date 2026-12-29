@@ -180,6 +180,7 @@ impl WorkbenchState {
         if let Some(shot) = self.project.shot_mut(&shot_id) {
             shot.quality_tier = tier;
         }
+        self.history.tag_last_undo_created_media(&self.project);
         self.note_non_text_mutation();
         self.refresh_tier_summary();
         self.dirty = true;
@@ -306,6 +307,7 @@ impl WorkbenchState {
             }
         }
 
+        self.history.tag_last_undo_created_media(&self.project);
         self.note_non_text_mutation();
         self.refresh_tier_summary();
         self.refresh_selected_sheet_views();

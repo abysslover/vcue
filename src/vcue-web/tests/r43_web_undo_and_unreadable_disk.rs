@@ -179,6 +179,90 @@ fn r43_web_undo_redo_preserves_external_takes_and_other_shot_selection() {
 }
 
 #[test]
+fn r47_web_import_video_and_first_frame_undo_reverts_user_item_while_keeping_queue() {
+    let ws = temp_ws("web_user_media_undo");
+    create_gen09_sample_project(&ws).expect("create sample");
+    let (proj, _) = load_v4_workspace(&ws).expect("load sample");
+    let s1 = proj.chapter.shot_ids[0].clone();
+    let s2 = proj.chapter.shot_ids[1].clone();
+    let orig_s1 = proj.shot(&s1).unwrap().selected_take_id.clone().unwrap();
+    let ext_mp4 = ws.join("ext_web_import.mp4");
+    fs::copy(ws.join(&proj.take(&orig_s1).unwrap().video.path), &ext_mp4).expect("copy mp4");
+
+    let mut server = start_web_server(WebServerConfig {
+        workspace_dir: ws.clone(),
+        port: 0,
+        demo: false,
+        auto_port_fallback: false,
+        lang_override: Some("ko".to_string()),
+    })
+    .expect("start web server");
+    let port = server.port;
+
+    // 1. Web Import Video -> adds take & selects it on s1.
+    let (st_imp, body_imp) = http_req(
+        port,
+        "POST",
+        "/api/video/import",
+        Some(&json!({ "shot_id": s1, "src_path": ext_mp4.to_string_lossy() })),
+    );
+    assert_eq!(st_imp, 200, "web import failed: {body_imp}");
+    let imported_tid = ProjectV4::load(ws.join(PROJECT_V4_FILENAME))
+        .unwrap()
+        .shot(&s1)
+        .unwrap()
+        .selected_take_id
+        .clone()
+        .unwrap();
+    assert_ne!(imported_tid, orig_s1);
+
+    // 2. External queue adds `tk_q_web` on s2 and selects it.
+    {
+        let (mut p_ext, h_ext) = load_v4_workspace(&ws).expect("load ext");
+        let s2_src = p_ext.takes.iter().find(|t| t.shot_id == s2).unwrap().video.path.clone();
+        let q_rel = "media/tk_q_web.mp4";
+        fs::copy(ws.join(&s2_src), ws.join(q_rel)).expect("copy q");
+        p_ext
+            .append_take(Take {
+                id: "tk_q_web".to_string(),
+                shot_id: s2.clone(),
+                origin: TakeOrigin::Generated,
+                video: FileRef::from_file(ws.join(q_rel), q_rel).expect("hash q"),
+                in_frame: 0,
+                frame_count: 108,
+                parent_take_id: None,
+                repair_id: None,
+                recipe: None,
+                quality_tier: None,
+                first_frame_sha256: None,
+            })
+            .expect("append q");
+        p_ext.shot_mut(&s2).unwrap().selected_take_id = Some("tk_q_web".to_string());
+        save_v4_workspace_pair(&ws, &p_ext, &h_ext).expect("save ext");
+    }
+
+    // 3. Web Undo -> reverts ONLY imported_tid on s1 while keeping tk_q_web on s2!
+    let (st_u, body_u) = http_req(port, "POST", "/api/undo", Some(&json!({})));
+    assert_eq!(st_u, 200, "web undo failed: {body_u}");
+    let d_u = ProjectV4::load(ws.join(PROJECT_V4_FILENAME)).expect("load d_u");
+    assert!(d_u.take(&imported_tid).is_none(), "web import take must be undone");
+    assert_eq!(d_u.shot(&s1).unwrap().selected_take_id.as_deref(), Some(orig_s1.as_str()));
+    assert!(d_u.take("tk_q_web").is_some(), "queue take must survive web import Undo");
+    assert_eq!(d_u.shot(&s2).unwrap().selected_take_id.as_deref(), Some("tk_q_web"));
+
+    // 4. Web Redo -> restores imported_tid on s1 while keeping tk_q_web on s2!
+    let (st_r, body_r) = http_req(port, "POST", "/api/redo", Some(&json!({})));
+    assert_eq!(st_r, 200, "web redo failed: {body_r}");
+    let d_r = ProjectV4::load(ws.join(PROJECT_V4_FILENAME)).expect("load d_r");
+    assert!(d_r.take(&imported_tid).is_some(), "web import take must return on Redo");
+    assert_eq!(d_r.shot(&s1).unwrap().selected_take_id.as_deref(), Some(imported_tid.as_str()));
+    assert!(d_r.take("tk_q_web").is_some());
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
 fn r42_web_refuses_to_overwrite_unreadable_modified_project_on_disk() {
     let ws = temp_ws("web_unreadable");
     create_gen09_sample_project(&ws).expect("create sample");

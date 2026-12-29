@@ -97,6 +97,7 @@ impl WorkbenchState {
             }
             match self.synthesize_shot_take_inner(&shot.id, tier) {
                 Ok(tid) => {
+                    self.history.tag_last_undo_created_media(&self.project);
                     self.note_non_text_mutation();
                     self.compare_take_id = Some(tid.clone());
                     self.refresh_tier_summary();
@@ -642,6 +643,7 @@ impl WorkbenchState {
             if let Some(rep) = self.project.repair_mut(repair_id) {
                 rep.candidate_take_ids.push(new_take_id.to_string());
             }
+            self.history.tag_last_undo_created_media(&self.project);
             self.compare_take_id = Some(new_take_id.to_string());
             self.refresh_tier_summary();
             self.ensure_proxy_frame_sync(self.playhead_frame);

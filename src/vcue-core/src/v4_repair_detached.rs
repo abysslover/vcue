@@ -350,6 +350,7 @@ pub fn merge_detached_splice_in_memory(
     }
 
     live_history.active_repair_id = Some(effective_repair_id.clone());
+    live_history.tag_last_undo_created_media(live_project);
     live_history.record_seam_verification_for_hash(
         &effective_repair_id,
         &candidate_take_id,

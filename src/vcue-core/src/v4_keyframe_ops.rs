@@ -116,6 +116,7 @@ fn attach_shot_first_frame_inner(
     }
     if let Some(snap) = pre_snapshot {
         history.push_undo(format!("첫 프레임 추가 ({shot_id}: {cand_id})"), snap);
+        history.tag_last_undo_created_media(project);
     }
     Ok(candidate)
 }

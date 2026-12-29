@@ -45,8 +45,26 @@ pub struct HistoryEntry {
     pub snapshot: Option<ProjectV4>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_take_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_repair_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_first_frame_ids: Vec<String>,
     #[serde(skip)]
     pub epoch: u64,
+}
+
+/// Result of popping an entry from `undo_stack` or `redo_stack`, carrying the IDs of any
+/// media entities explicitly created by that user action so Undo reverts only those IDs.
+#[derive(Debug, Clone)]
+pub struct UndoRedoPop {
+    pub label: String,
+    pub epoch: u64,
+    pub restored: ProjectV4,
+    pub created_take_ids: Vec<String>,
+    pub created_repair_ids: Vec<String>,
+    pub created_first_frame_ids: Vec<String>,
 }
 
 impl PartialEq for HistoryEntry {
@@ -67,6 +85,9 @@ impl HistoryEntry {
             label: label.into(),
             snapshot: Some(snapshot),
             snapshot_file: None,
+            created_take_ids: Vec::new(),
+            created_repair_ids: Vec::new(),
+            created_first_frame_ids: Vec::new(),
             epoch,
         }
     }
@@ -154,6 +175,12 @@ struct PersistedHistoryEntry<'a> {
     snapshot: Option<&'a ProjectV4>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_file: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    created_take_ids: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    created_repair_ids: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    created_first_frame_ids: &'a Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -193,6 +220,9 @@ fn externalize_entry<'a>(
             label: &entry.label,
             snapshot: None,
             snapshot_file: Some(rel.clone()),
+            created_take_ids: &entry.created_take_ids,
+            created_repair_ids: &entry.created_repair_ids,
+            created_first_frame_ids: &entry.created_first_frame_ids,
         });
     }
 
@@ -217,6 +247,9 @@ fn externalize_entry<'a>(
             label: &entry.label,
             snapshot: None,
             snapshot_file: Some(rel),
+            created_take_ids: &entry.created_take_ids,
+            created_repair_ids: &entry.created_repair_ids,
+            created_first_frame_ids: &entry.created_first_frame_ids,
         });
     }
 
@@ -224,6 +257,9 @@ fn externalize_entry<'a>(
         label: &entry.label,
         snapshot: None,
         snapshot_file: None,
+        created_take_ids: &entry.created_take_ids,
+        created_repair_ids: &entry.created_repair_ids,
+        created_first_frame_ids: &entry.created_first_frame_ids,
     })
 }
 
@@ -534,21 +570,75 @@ impl ProjectHistoryV4 {
         self.redo_stack.clear();
     }
 
-    /// Pops the latest undo entry with its recording `epoch`, pushing `current` onto `redo_stack`.
-    pub fn undo_with_epoch(&mut self, current: ProjectV4) -> Option<(String, u64, ProjectV4)> {
+    /// Records on the top `undo_stack` entry which takes, repairs, and first-frames were
+    /// created by this user action (diffing `post` against the entry's pre-mutation snapshot).
+    pub fn tag_last_undo_created_media(&mut self, post: &ProjectV4) {
+        let ws = self.workspace_dir.as_deref();
+        let Some(entry) = self.undo_stack.last_mut() else {
+            return;
+        };
+        let (take_ids, repair_ids, kf_ids) = {
+            let Some(pre) = entry.resolve_snapshot_cow(ws) else {
+                return;
+            };
+            let take_ids: Vec<String> = post
+                .takes
+                .iter()
+                .filter(|t| pre.take(&t.id).is_none())
+                .map(|t| t.id.clone())
+                .collect();
+            let repair_ids: Vec<String> = post
+                .repairs
+                .iter()
+                .filter(|r| pre.repair(&r.id).is_none())
+                .map(|r| r.id.clone())
+                .collect();
+            let mut kf_ids = Vec::new();
+            for shot in &post.shots {
+                let pre_shot = pre.shot(&shot.id);
+                for kf in &shot.first_frames {
+                    if !pre_shot.is_some_and(|ps| ps.first_frame(&kf.id).is_some()) {
+                        kf_ids.push(kf.id.clone());
+                    }
+                }
+            }
+            (take_ids, repair_ids, kf_ids)
+        };
+        entry.created_take_ids = take_ids;
+        entry.created_repair_ids = repair_ids;
+        entry.created_first_frame_ids = kf_ids;
+    }
+
+    /// Pops the latest undo entry with its recording `epoch` and created-media metadata,
+    /// pushing `current` onto `redo_stack` (preserving created-media IDs across Redo -> Undo).
+    pub fn undo_with_meta(&mut self, current: ProjectV4) -> Option<UndoRedoPop> {
         let idx = self.undo_stack.len().checked_sub(1)?;
         let restored = self.undo_stack[idx].resolve_snapshot(self.workspace_dir.as_deref())?;
         let entry = self.undo_stack.pop()?;
-        self.redo_stack.push(HistoryEntry::new_with_epoch(
-            entry.label.clone(),
-            current,
-            self.current_epoch,
-        ));
+        let mut redo_entry =
+            HistoryEntry::new_with_epoch(entry.label.clone(), current, self.current_epoch);
+        redo_entry.created_take_ids = entry.created_take_ids.clone();
+        redo_entry.created_repair_ids = entry.created_repair_ids.clone();
+        redo_entry.created_first_frame_ids = entry.created_first_frame_ids.clone();
+        self.redo_stack.push(redo_entry);
         if self.redo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.redo_stack.len() - MAX_UNDO_ENTRIES;
             self.redo_stack.drain(0..excess);
         }
-        Some((entry.label, entry.epoch, restored))
+        Some(UndoRedoPop {
+            label: entry.label,
+            epoch: entry.epoch,
+            restored,
+            created_take_ids: entry.created_take_ids,
+            created_repair_ids: entry.created_repair_ids,
+            created_first_frame_ids: entry.created_first_frame_ids,
+        })
+    }
+
+    /// Pops the latest undo entry with its recording `epoch`, pushing `current` onto `redo_stack`.
+    pub fn undo_with_epoch(&mut self, current: ProjectV4) -> Option<(String, u64, ProjectV4)> {
+        self.undo_with_meta(current)
+            .map(|p| (p.label, p.epoch, p.restored))
     }
 
     /// Pops the latest undo entry, pushing `current` onto `redo_stack`.
@@ -557,21 +647,36 @@ impl ProjectHistoryV4 {
             .map(|(label, _epoch, restored)| (label, restored))
     }
 
-    /// Pops the latest redo entry with its recording `epoch`, pushing `current` onto `undo_stack`.
-    pub fn redo_with_epoch(&mut self, current: ProjectV4) -> Option<(String, u64, ProjectV4)> {
+    /// Pops the latest redo entry with its recording `epoch` and created-media metadata,
+    /// pushing `current` onto `undo_stack`.
+    pub fn redo_with_meta(&mut self, current: ProjectV4) -> Option<UndoRedoPop> {
         let idx = self.redo_stack.len().checked_sub(1)?;
         let restored = self.redo_stack[idx].resolve_snapshot(self.workspace_dir.as_deref())?;
         let entry = self.redo_stack.pop()?;
-        self.undo_stack.push(HistoryEntry::new_with_epoch(
-            entry.label.clone(),
-            current,
-            self.current_epoch,
-        ));
+        let mut undo_entry =
+            HistoryEntry::new_with_epoch(entry.label.clone(), current, self.current_epoch);
+        undo_entry.created_take_ids = entry.created_take_ids.clone();
+        undo_entry.created_repair_ids = entry.created_repair_ids.clone();
+        undo_entry.created_first_frame_ids = entry.created_first_frame_ids.clone();
+        self.undo_stack.push(undo_entry);
         if self.undo_stack.len() > MAX_UNDO_ENTRIES {
             let excess = self.undo_stack.len() - MAX_UNDO_ENTRIES;
             self.undo_stack.drain(0..excess);
         }
-        Some((entry.label, entry.epoch, restored))
+        Some(UndoRedoPop {
+            label: entry.label,
+            epoch: entry.epoch,
+            restored,
+            created_take_ids: entry.created_take_ids,
+            created_repair_ids: entry.created_repair_ids,
+            created_first_frame_ids: entry.created_first_frame_ids,
+        })
+    }
+
+    /// Pops the latest redo entry with its recording `epoch`, pushing `current` onto `undo_stack`.
+    pub fn redo_with_epoch(&mut self, current: ProjectV4) -> Option<(String, u64, ProjectV4)> {
+        self.redo_with_meta(current)
+            .map(|p| (p.label, p.epoch, p.restored))
     }
 
     /// Pops the latest redo entry, pushing `current` onto `undo_stack`.

@@ -207,6 +207,7 @@ fn handle_video_import(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) ->
     }
     st.history
         .push_undo(format!("Import video: {take_id}"), prev);
+    { let r = &mut *st; r.history.tag_last_undo_created_media(&r.project); }
     if let Err(e) = st.persist_workspace() {
         return HttpResponse::bad_request(e);
     }
@@ -344,6 +345,7 @@ fn handle_video_mock_shot(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>)
         format!("(Mock) Generate {} video: {}", tier.as_str(), shot.title),
         prev,
     );
+    { let r = &mut *st; r.history.tag_last_undo_created_media(&r.project); }
     if let Err(e) = st.persist_workspace() {
         return HttpResponse::bad_request(e);
     }
@@ -513,6 +515,7 @@ fn handle_video_batch_tier(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>
 
     st.history
         .push_undo(format!("(Mock) Batch pass: {}", tier.as_str()), prev);
+    { let r = &mut *st; r.history.tag_last_undo_created_media(&r.project); }
     if let Err(e) = st.persist_workspace() {
         return HttpResponse::bad_request(e);
     }

@@ -562,14 +562,39 @@ fn i_cancel_bg_ffmpeg_and_ime_and_quit_protection() {
     s.apply_action(A::BlurTextInput);
     assert!(!s.is_text_input_active());
 
-    // 3. P2 Q quit protection when dirty
+    // 3a. Dirty + save succeeds: first Q persists changes to vcue_project.json and exits cleanly.
+    s.project.chapter.title = "Saved On Quit Title".to_string();
     s.dirty = true;
-    assert!(!s.apply_action(A::Quit), "first Q with unsaved changes must ask for confirmation");
+    assert!(s.apply_action(A::Quit), "first Q with saveable dirty changes must save and quit");
+    assert!(!s.dirty);
+    let saved_disk = ProjectV4::load(d.join(PROJECT_V4_FILENAME)).expect("reload saved on quit");
+    assert_eq!(saved_disk.chapter.title, "Saved On Quit Title");
+
+    // 3b. Dirty + save fails (corrupted modified vcue_project.json on disk):
+    //     first Q refuses & sets pending_quit_confirm, CancelActive clears it,
+    //     first Q refuses again, second Q confirms and quits.
+    let orig_proj_bytes = fs::read(d.join(PROJECT_V4_FILENAME)).expect("read proj bytes");
+    fs::write(d.join(PROJECT_V4_FILENAME), b"{ invalid json from newer version").expect("corrupt");
+    s.project.chapter.title = "Unsaveable Dirty Title".to_string();
+    s.dirty = true;
+    assert!(!s.apply_action(A::Quit), "first Q when save fails must refuse and ask confirmation");
     assert!(s.pending_quit_confirm);
     s.apply_action(A::CancelActive);
     assert!(!s.pending_quit_confirm);
-    assert!(!s.apply_action(A::Quit), "first Q after cancel must ask again");
+    assert!(!s.apply_action(A::Quit), "first Q after cancel must refuse again");
+    assert!(s.pending_quit_confirm);
     assert!(s.apply_action(A::Quit), "second Q must confirm and quit");
+    fs::write(d.join(PROJECT_V4_FILENAME), &orig_proj_bytes).expect("restore proj bytes");
+
+    // 3c. Active background job (export) with !dirty: first Q must refuse and ask confirmation.
+    s.dirty = false;
+    s.pending_quit_confirm = false;
+    s.apply_action(A::ExportChapter);
+    assert!(s.has_active_bg_job(), "export should be running on background thread");
+    assert!(!s.apply_action(A::Quit), "first Q during active background job must refuse");
+    assert!(s.pending_quit_confirm);
+    s.apply_action(A::CancelActive);
+    s.wait_for_background_jobs();
 
     // Optional screenshot export when VCUE_R3_SCREENSHOT_DIR is set
     if let Ok(shot_dir) = std::env::var("VCUE_R3_SCREENSHOT_DIR") {

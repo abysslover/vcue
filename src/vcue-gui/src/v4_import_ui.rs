@@ -743,6 +743,7 @@ impl WorkbenchState {
             s.selected_take_id = Some(take_id.clone());
             s.duration_frames = probed_frames;
         }
+        self.history.tag_last_undo_created_media(&self.project);
         self.note_non_text_mutation();
         self.playhead_frame = self.playhead_frame.min(probed_frames.saturating_sub(1));
         self.compare_take_id = Some(take_id);

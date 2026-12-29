@@ -518,6 +518,7 @@ impl WorkbenchState {
                     }
                     s.selected_take_id = Some(result.take.id.clone());
                 }
+                self.history.tag_last_undo_created_media(&self.project);
                 self.note_non_text_mutation();
                 if self.current_shot().is_some_and(|s| s.id == result.shot_id) {
                     self.save_current_proxy_to_cache();

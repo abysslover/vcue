@@ -285,6 +285,7 @@ pub(crate) fn run_stage_video_shots(
 
     if mutated {
         history.push_undo("샷 영상 생성 단계 실행", pre_snapshot);
+        history.tag_last_undo_created_media(&project);
         save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
     }
 

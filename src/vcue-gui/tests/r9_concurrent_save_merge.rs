@@ -187,6 +187,7 @@ fn r9_gui_explicit_undo_still_reverts_user_added_take() {
     }
     gui.history
         .push_undo("Add user take on Shot 2", pre_snapshot);
+    gui.history.tag_last_undo_created_media(&gui.project);
     gui.dirty = true;
     gui.apply_action(Action::SaveTimeline);
 
@@ -196,19 +197,26 @@ fn r9_gui_explicit_undo_still_reverts_user_added_take() {
     );
 
     // Even when an external writer adds a DIFFERENT take on Shot 1 right before Undo,
-    // Undo never deletes existing takes from the catalog while preserving both takes cleanly.
+    // Undo reverts the user's own added take while preserving the externally added take!
     let ext_take_id = external_import_take(&ws, SAMPLE_SHOT1_ID, "undo_concurrent");
 
     gui.apply_action(Action::Undo);
 
     let (disk_proj, _) = load_v4_workspace(&ws).expect("reload after undo");
     assert!(
-        disk_proj.take(&user_take_id).is_some(),
-        "Undo must preserve existing take '{user_take_id}' in catalog on disk"
+        disk_proj.take(&user_take_id).is_none(),
+        "explicit Undo must revert user-added take '{user_take_id}' on disk"
     );
     assert!(
-        gui.project.take(&user_take_id).is_some(),
-        "Undo must preserve existing take '{user_take_id}' in GUI memory"
+        gui.project.take(&user_take_id).is_none(),
+        "explicit Undo must revert user-added take '{user_take_id}' in GUI memory"
+    );
+    assert_eq!(
+        disk_proj
+            .shot(SAMPLE_SHOT2_ID)
+            .and_then(|s| s.selected_take_id.as_deref()),
+        Some("take_shot2_base"),
+        "Shot 2 selected_take_id must revert to take_shot2_base after Undo"
     );
     assert!(
         disk_proj.take(&ext_take_id).is_some(),

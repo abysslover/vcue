@@ -198,6 +198,7 @@ fn commit_staged_takes_locked(
     }
 
     history.push_undo(undo_label, pre_snapshot);
+    history.tag_last_undo_created_media(&project);
     save_v4_workspace_pair_unlocked(root, &project, &history)?;
     Ok(items)
 }

@@ -214,16 +214,28 @@ pub fn is_automated_registration_undo_label(label: &str) -> bool {
 
 /// Preserve all existing takes, repairs, first-frame candidates, and newly-registered shot
 /// take/keyframe selections when restoring a snapshot via Undo or Redo so history navigation
-/// never deletes produced or externally registered media from the project catalog (works across
-/// restarts, CLI, Desktop GUI, and Web Studio without relying on in-memory diff logs).
+/// never deletes externally registered (e.g. queue) media, while still reverting any specific
+/// take/repair/first-frame IDs explicitly created by the undone user action.
 pub fn preserve_media_on_history_restore(current: &ProjectV4, restored: &mut ProjectV4) {
+    let empty: BTreeSet<String> = BTreeSet::new();
+    preserve_media_on_history_restore_excluding(current, restored, &empty, &empty, &empty);
+}
+
+fn preserve_media_on_history_restore_excluding(
+    current: &ProjectV4,
+    restored: &mut ProjectV4,
+    excluded_takes: &BTreeSet<String>,
+    excluded_repairs: &BTreeSet<String>,
+    excluded_first_frames: &BTreeSet<String>,
+) {
     let restored_orig_take_ids: BTreeSet<String> =
         restored.takes.iter().map(|t| t.id.clone()).collect();
     let valid_shots: BTreeSet<String> = restored.shots.iter().map(|s| s.id.clone()).collect();
 
     let mut reinserted_takes: BTreeSet<String> = BTreeSet::new();
     for cur_take in &current.takes {
-        if !restored_orig_take_ids.contains(&cur_take.id)
+        if !excluded_takes.contains(&cur_take.id)
+            && !restored_orig_take_ids.contains(&cur_take.id)
             && valid_shots.contains(&cur_take.shot_id)
             && restored.take(&cur_take.id).is_none()
         {
@@ -234,25 +246,39 @@ pub fn preserve_media_on_history_restore(current: &ProjectV4, restored: &mut Pro
 
     let take_ids: BTreeSet<String> = restored.takes.iter().map(|t| t.id.clone()).collect();
     for cur_rep in &current.repairs {
+        if excluded_repairs.contains(&cur_rep.id) {
+            continue;
+        }
         if let Some(rep_mut) = restored.repair_mut(&cur_rep.id) {
             for cid in &cur_rep.candidate_take_ids {
-                if take_ids.contains(cid) && !rep_mut.candidate_take_ids.iter().any(|x| x == cid) {
+                if !excluded_takes.contains(cid)
+                    && take_ids.contains(cid)
+                    && !rep_mut.candidate_take_ids.iter().any(|x| x == cid)
+                {
                     rep_mut.candidate_take_ids.push(cid.clone());
                 }
             }
             continue;
         }
+        let filtered_cands: Vec<String> = cur_rep
+            .candidate_take_ids
+            .iter()
+            .filter(|cid| !excluded_takes.contains(*cid))
+            .cloned()
+            .collect();
+        let chosen = cur_rep
+            .chosen_take_id
+            .as_ref()
+            .filter(|cid| !excluded_takes.contains(*cid))
+            .cloned();
         let refs_ok = take_ids.contains(&cur_rep.base_take_id)
-            && cur_rep
-                .candidate_take_ids
-                .iter()
-                .all(|cid| take_ids.contains(cid))
-            && cur_rep
-                .chosen_take_id
-                .as_deref()
-                .is_none_or(|cid| take_ids.contains(cid));
+            && filtered_cands.iter().all(|cid| take_ids.contains(cid))
+            && chosen.as_deref().is_none_or(|cid| take_ids.contains(cid));
         if refs_ok {
-            restored.repairs.push(cur_rep.clone());
+            let mut rep_copy = cur_rep.clone();
+            rep_copy.candidate_take_ids = filtered_cands;
+            rep_copy.chosen_take_id = chosen;
+            restored.repairs.push(rep_copy);
         }
     }
 
@@ -295,27 +321,39 @@ pub fn preserve_media_on_history_restore(current: &ProjectV4, restored: &mut Pro
         let orig_kf_ids: BTreeSet<String> =
             shot.first_frames.iter().map(|k| k.id.clone()).collect();
         for cur_kf in &cur_shot.first_frames {
-            if !orig_kf_ids.contains(&cur_kf.id) {
+            if !excluded_first_frames.contains(&cur_kf.id) && !orig_kf_ids.contains(&cur_kf.id) {
                 shot.first_frames.push(cur_kf.clone());
             }
         }
         if let Some(cur_sel) = cur_shot.selected_take_id.as_deref() {
-            if !restored_orig_take_ids.contains(cur_sel) && take_belongs(cur_sel, &shot.id) {
+            if !excluded_takes.contains(cur_sel)
+                && !restored_orig_take_ids.contains(cur_sel)
+                && take_belongs(cur_sel, &shot.id)
+            {
                 shot.selected_take_id = Some(cur_sel.to_string());
             }
         }
         if let Some(cur_app) = cur_shot.approved_take_id.as_deref() {
-            if !restored_orig_take_ids.contains(cur_app) && take_belongs(cur_app, &shot.id) {
+            if !excluded_takes.contains(cur_app)
+                && !restored_orig_take_ids.contains(cur_app)
+                && take_belongs(cur_app, &shot.id)
+            {
                 shot.approved_take_id = Some(cur_app.to_string());
             }
         }
         if let Some(cur_sel_kf) = cur_shot.selected_first_frame_id.as_deref() {
-            if !orig_kf_ids.contains(cur_sel_kf) && shot.first_frame(cur_sel_kf).is_some() {
+            if !excluded_first_frames.contains(cur_sel_kf)
+                && !orig_kf_ids.contains(cur_sel_kf)
+                && shot.first_frame(cur_sel_kf).is_some()
+            {
                 shot.selected_first_frame_id = Some(cur_sel_kf.to_string());
             }
         }
         if let Some(cur_app_kf) = cur_shot.approved_first_frame_id.as_deref() {
-            if !orig_kf_ids.contains(cur_app_kf) && shot.first_frame(cur_app_kf).is_some() {
+            if !excluded_first_frames.contains(cur_app_kf)
+                && !orig_kf_ids.contains(cur_app_kf)
+                && shot.first_frame(cur_app_kf).is_some()
+            {
                 shot.approved_first_frame_id = Some(cur_app_kf.to_string());
             }
         }
@@ -323,8 +361,8 @@ pub fn preserve_media_on_history_restore(current: &ProjectV4, restored: &mut Pro
 }
 
 /// Pop the latest non-automated undo snapshot from `history`, skipping legacy automated
-/// batch/GPU registration entries, and preserve all takes/repairs/first-frames currently
-/// present in `current`.
+/// batch/GPU registration entries, reverting any media IDs created by this specific user
+/// action while preserving all other takes/repairs/first-frames (e.g. background queue takes).
 pub fn apply_undo_preserving_media(
     current: &ProjectV4,
     history: &mut ProjectHistoryV4,
@@ -336,9 +374,42 @@ pub fn apply_undo_preserving_media(
     {
         history.undo_stack.pop();
     }
-    let (label, epoch, mut restored) = history.undo_with_epoch(current.clone())?;
-    preserve_media_on_history_restore(current, &mut restored);
-    Some((label, epoch, restored))
+    let mut pop = history.undo_with_meta(current.clone())?;
+    let mut ex_takes: BTreeSet<String> = pop.created_take_ids.into_iter().collect();
+    let mut ex_repairs: BTreeSet<String> = pop.created_repair_ids.into_iter().collect();
+    let mut ex_kfs: BTreeSet<String> = pop.created_first_frame_ids.into_iter().collect();
+    // Legacy history fallback: if the entry predates explicit `created_*_ids`, identify any
+    // newly-added take/repair/first-frame whose exact ID appears in the undo label.
+    if ex_takes.is_empty() && ex_repairs.is_empty() && ex_kfs.is_empty() {
+        for t in &current.takes {
+            if pop.restored.take(&t.id).is_none() && pop.label.contains(&t.id) {
+                ex_takes.insert(t.id.clone());
+            }
+        }
+        for r in &current.repairs {
+            if pop.restored.repair(&r.id).is_none() && pop.label.contains(&r.id) {
+                ex_repairs.insert(r.id.clone());
+            }
+        }
+        for s in &current.shots {
+            let rs = pop.restored.shot(&s.id);
+            for kf in &s.first_frames {
+                if !rs.is_some_and(|x| x.first_frame(&kf.id).is_some())
+                    && pop.label.contains(&kf.id)
+                {
+                    ex_kfs.insert(kf.id.clone());
+                }
+            }
+        }
+    }
+    preserve_media_on_history_restore_excluding(
+        current,
+        &mut pop.restored,
+        &ex_takes,
+        &ex_repairs,
+        &ex_kfs,
+    );
+    Some((pop.label, pop.epoch, pop.restored))
 }
 
 /// Pop the latest non-automated redo snapshot from `history` and preserve all
@@ -354,9 +425,9 @@ pub fn apply_redo_preserving_media(
     {
         history.redo_stack.pop();
     }
-    let (label, epoch, mut restored) = history.redo_with_epoch(current.clone())?;
-    preserve_media_on_history_restore(current, &mut restored);
-    Some((label, epoch, restored))
+    let mut pop = history.redo_with_meta(current.clone())?;
+    preserve_media_on_history_restore(current, &mut pop.restored);
+    Some((pop.label, pop.epoch, pop.restored))
 }
 
 #[cfg(test)]
