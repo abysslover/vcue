@@ -3,7 +3,7 @@
 
 pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
   const V = window.VCUE;
-  const { S, esc, t, tf, baseName, fmtTimecode, mediaUrl, orderedShots, shotPayload, linePayload, tierLabel, tierPillClass, toast, apiPost, openPicker, render } = V;
+  const { S, esc, t, tf, baseName, fmtTimecode, mediaUrl, orderedShots, shotPayload, linePayload, tierLabel, tierPillClass, toast, apiGet, apiPost, hydrateState, openPicker, render } = V;
 
   function findLineAssignment(shots, lineId) {
     for (let si = 0; si < shots.length; si++) {
@@ -264,7 +264,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
             '<button class="btn btn-sm" data-act="video-import" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '">' + esc(t("video.import_video", "Import Video")) + "</button>" +
             '<button class="btn btn-sm" data-act="video-mock-shot" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '">' + esc(t("video.shot_mock_short", "Render Tier (Mock)")) + "</button>" +
             (V.renderLiveGpuControls ? V.renderLiveGpuControls(d, shot, selIdx) : "") +
-            '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
+            '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-expected-take-id="' + esc(activePlayerTake ? activePlayerTake.id : "") + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
           "</div>" +
         "</div>" +
         (V.renderFirstFrameSection ? V.renderFirstFrameSection(shot) : "") +
@@ -388,7 +388,7 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
           '<button class="btn btn-sm btn-primary" data-act="repair-adopt" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!canAdopt ? "disabled" : "") + ">" +
             esc(canAdopt ? t("video.repair.adopt_ready", "Adopt Candidate") : (seamFailed && !warnAcked ? t("video.repair.adopt_blocked_warn", "Acknowledge Seam Warning First") : t("video.repair.adopt_blocked_loop", "Adopt (Review Seams First)"))) +
           "</button>" +
-          '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
+          '<button class="btn btn-sm btn-ok" data-act="video-approve" data-shot-id="' + esc(shot.id) + '" data-shot-idx="' + selIdx + '" data-expected-take-id="' + esc(activePlayerTake ? activePlayerTake.id : "") + '" ' + (!selectedTake ? "disabled" : "") + ">" + esc(t("video.repair.approve", "Approve")) + "</button>" +
           '<button class="btn btn-sm" data-act="tab" data-tab="export">' + esc(t("stepper.next_export", "Next: Export ->")) + "</button>" +
         "</div>" +
       "</div>";
@@ -580,7 +580,16 @@ pub const JS_AUDIO_VIDEO: &str = r#####"(function () {
     }
     if (act === "video-mock-shot") { await apiPost("/api/video/mock-shot", shotPayload(el)); return true; }
     if (V.handleLiveGpuAction && (await V.handleLiveGpuAction(act, el))) return true;
-    if (act === "video-approve") { await apiPost("/api/video/approve", shotPayload(el)); return true; }
+    if (act === "video-approve") {
+      const expectedTakeId = el.dataset.expectedTakeId || "";
+      const payload = shotPayload(el, expectedTakeId ? { expected_take_id: expectedTakeId } : {});
+      const ok = await apiPost("/api/video/approve", payload);
+      if (!ok) {
+        try { hydrateState(await apiGet("/api/state")); } catch (_) {}
+        render();
+      }
+      return true;
+    }
     if (act === "repair-extract-anchors") {
       await apiPost("/api/repair/anchors", shotPayload(el, {
         defect_start: S.repair.defectStart,

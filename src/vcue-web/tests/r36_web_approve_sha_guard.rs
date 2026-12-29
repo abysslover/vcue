@@ -158,3 +158,112 @@ fn r36_web_and_core_approve_block_tampered_and_missing_mp4_and_allow_authentic()
     drop(server);
     let _ = fs::remove_dir_all(&ws);
 }
+
+fn get_text(port: u16, path: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).expect("write hdr");
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).expect("read");
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("hdr split");
+    let hdr = String::from_utf8_lossy(&raw[..split]);
+    let status = hdr
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(0);
+    (status, String::from_utf8_lossy(&raw[split + 4..]).into_owned())
+}
+
+#[test]
+fn r42_web_approve_rejects_unseen_take_mismatch_and_button_sends_expected_take_id() {
+    let ws = temp_ws("approve_expected_take");
+    create_gen09_sample_project(&ws).expect("create sample");
+
+    let (proj, _) = load_v4_workspace(&ws).expect("load sample");
+    let shot_id = proj.chapter.shot_ids[1].clone();
+    let orig_sel = proj
+        .shot(&shot_id)
+        .and_then(|s| s.selected_take_id.clone())
+        .expect("shot2 selected take");
+
+    let mut server = start_web_server(WebServerConfig {
+        workspace_dir: ws.clone(),
+        port: 0,
+        demo: false,
+        auto_port_fallback: false,
+        lang_override: Some("ko".to_string()),
+    })
+    .expect("start web server");
+    let port = server.port;
+
+    // 1. Verify embedded JS attaches `data-expected-take-id` on the approve button,
+    //    sends `expected_take_id` in `/api/video/approve`, and re-renders on error.
+    let (js_st, js_body) = get_text(port, "/app.js");
+    assert_eq!(js_st, 200);
+    assert!(
+        js_body.contains("data-expected-take-id="),
+        "video-approve button must carry data-expected-take-id"
+    );
+    assert!(
+        js_body.contains("expected_take_id: expectedTakeId"),
+        "video-approve handler must send expected_take_id"
+    );
+
+    // 2. External process registers and selects `tk_queue_new` on disk while browser still
+    //    shows `orig_sel` (e.g. during playback with deferred re-render).
+    {
+        let (mut p_ext, h_ext) = load_v4_workspace(&ws).expect("reload ext");
+        let mut q = p_ext.take(&orig_sel).unwrap().clone();
+        q.id = "tk_queue_new".to_string();
+        p_ext.takes.push(q);
+        p_ext.shot_mut(&shot_id).unwrap().selected_take_id = Some("tk_queue_new".to_string());
+        vcue_core::save_v4_workspace_pair(&ws, &p_ext, &h_ext).expect("save ext");
+    }
+
+    // 3. Stale `expected_take_id` (orig_sel) MUST return 400 and leave approval & selection untouched!
+    let (st_stale, body_stale) = post_json(
+        port,
+        "/api/video/approve",
+        &json!({ "shot_id": shot_id, "expected_take_id": orig_sel }),
+    );
+    assert_eq!(
+        st_stale, 400,
+        "approve with stale expected_take_id must return 400, got: {body_stale}"
+    );
+    let disk_after_stale = ProjectV4::load(&ws.join(PROJECT_V4_FILENAME)).expect("reload disk");
+    assert_eq!(
+        disk_after_stale
+            .shot(&shot_id)
+            .unwrap()
+            .selected_take_id
+            .as_deref(),
+        Some("tk_queue_new"),
+        "selected_take_id must remain tk_queue_new after refused stale approve"
+    );
+    assert!(
+        disk_after_stale.shot(&shot_id).unwrap().approved_take_id.is_none(),
+        "approved_take_id must remain None after refused stale approve"
+    );
+
+    // 4. Matching `expected_take_id` (`tk_queue_new`) succeeds with 200 and approves `tk_queue_new`!
+    let (st_ok, body_ok) = post_json(
+        port,
+        "/api/video/approve",
+        &json!({ "shot_id": shot_id, "expected_take_id": "tk_queue_new" }),
+    );
+    assert_eq!(st_ok, 200, "matching expected_take_id must approve: {body_ok}");
+    let disk_after_ok = ProjectV4::load(&ws.join(PROJECT_V4_FILENAME)).expect("reload disk ok");
+    assert_eq!(
+        disk_after_ok
+            .shot(&shot_id)
+            .unwrap()
+            .approved_take_id
+            .as_deref(),
+        Some("tk_queue_new")
+    );
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&ws);
+}

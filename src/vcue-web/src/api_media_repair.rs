@@ -595,15 +595,41 @@ fn handle_video_approve(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
+    let expected_take_id = body
+        .get("expected_take_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
 
     let mut st = lock_state(state);
     if !st.project_loaded {
         return HttpResponse::bad_request("no loaded project");
     }
+    if !st.is_demo {
+        if let Err(e) = st.try_reload_if_project_changed_on_disk() {
+            return HttpResponse::bad_request(e);
+        }
+    }
     let (_, shot_id) = match resolve_shot_from_body(&st, &body) {
         Ok(v) => v,
         Err(e) => return HttpResponse::bad_request(e),
     };
+
+    if take_override.is_none() {
+        if let Some(ref expected) = expected_take_id {
+            let current_selected = st
+                .project
+                .shot(&shot_id)
+                .and_then(|s| s.selected_take_id.as_deref());
+            if current_selected != Some(expected.as_str()) {
+                let cur_label = current_selected.unwrap_or("(none)");
+                return HttpResponse::bad_request(format!(
+                    "cannot approve shot '{shot_id}': screen showed take '{expected}' but current selected take is '{cur_label}'; review the updated take first"
+                ));
+            }
+        }
+    }
 
     let old_project = st.project.clone();
     let old_history = st.history.clone();
