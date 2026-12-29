@@ -705,3 +705,80 @@ fn p1_2_still_resume_checks_seed_image_order_and_dimensions() {
     assert!(rep.resumed_existing_job);
     assert_eq!(srv.st.lock().unwrap().posts.len(), 1);
 }
+
+#[test]
+fn r22_single_dash_stray_tokens_dup_sheet_resume_and_template_sha() {
+    let (ws, missing) = setup_r18_ws("r22_all");
+    let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&missing));
+    let srv = R18Server::start(90, false);
+
+    let ws_s = ws.display().to_string();
+    let ep_s = srv.url();
+    let p_a = ws.join("media/dup.png");
+    fs::create_dir_all(ws.join("media")).unwrap();
+    fs::write(&p_a, minimal_png([9, 8, 7])).unwrap();
+    let a_s = p_a.display().to_string();
+
+    // R22 P1-1: Single-hyphen `-dry-run`, `-steps 8`, stray `foo.png`, `--jobs j1.json j2.json` -> exit 2, 0 POSTs
+    let bad_cli: &[&[&str]] = &[
+        &["render-batch-queue", "--root", &ws_s, "--jobs", "j1.json", "-dry-run"],
+        &["render-batch-queue", "--root", &ws_s, "--jobs", "j1.json", "j2.json"],
+        &["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--confirm-single-click", "-dry-run", "--endpoint", &ep_s],
+        &["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--confirm-single-click", "-steps", "8", "--dry-run"],
+        &["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--confirm-single-click", "foo.png", "--dry-run"],
+        &["live-gpu-still", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--change", "x", "--image", &a_s, "--confirm-single-click", "-dry-run", "--endpoint", &ep_s],
+    ];
+    for argv in bad_cli {
+        let owned: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+        let out = vcue_core::commands::run_cli_outcome(&owned);
+        assert_eq!(out.exit_code, 2, "must reject {:?}: {}", argv, out.human_text);
+    }
+    assert_eq!(srv.st.lock().unwrap().posts.len(), 0);
+
+    // R22 P2-1 + P2-2: Sheet with duplicate image in `face` & `front` + external workflow template
+    let dup_sha = sha256_file(&p_a).unwrap();
+    let (mut proj, hist) = v4_workflow::load_v4_workspace(&ws).unwrap();
+    let sid = proj.sheets[0].id.clone();
+    let dup_ref = FileRef { path: "media/dup.png".to_string(), sha256: dup_sha };
+    proj.sheets[0].views.face = Some(dup_ref.clone());
+    proj.sheets[0].views.front = Some(dup_ref);
+    proj.shot_mut(SAMPLE_SHOT1_ID).unwrap().sheet_ids = vec![sid];
+    v4_workflow::save_v4_workspace_pair(&ws, &proj, &hist).unwrap();
+
+    let tpl4 = ws.join("tpl4.json");
+    let tpl8 = ws.join("tpl8.json");
+    let mk_tpl = |steps: u32| json!({
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "m.safetensors"}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["1", 1], "text": "{{prompt}}"}},
+        "3": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["2", 0], "seed": "{{seed}}", "steps": steps}},
+        "4": {"class_type": "SaveVideo", "inputs": {"video": ["3", 0], "filename_prefix": "{{filename_prefix}}"}}
+    });
+    fs::write(&tpl4, mk_tpl(4).to_string()).unwrap();
+    fs::write(&tpl8, mk_tpl(8).to_string()).unwrap();
+
+    let make_tpl_req = |tpl: &Path, wait_ms: u64| {
+        let mut r = SingleLiveGpuJobRequest::draft_shot(SAMPLE_SHOT1_ID)
+            .with_explicit_user_click()
+            .with_approved_endpoint(&ep_s);
+        r.workflow_template_path = Some(tpl.to_path_buf());
+        r.timeouts.poll_interval = Duration::from_millis(15);
+        r.timeouts.max_wait = Duration::from_millis(wait_ms);
+        r
+    };
+
+    // Initial submit with tpl4 times out -> keeps active record
+    assert!(submit_single_live_gpu_job(&ws, &make_tpl_req(&tpl4, 100), Arc::new(AtomicBool::new(false))).is_err());
+    assert_eq!(srv.st.lock().unwrap().posts.len(), 1);
+    { let mut g = srv.st.lock().unwrap(); g.ready = true; g.running.clear(); }
+
+    // P2-2: Changing template from tpl4 -> tpl8 MUST refuse resume!
+    let diff_tpl = submit_single_live_gpu_job(&ws, &make_tpl_req(&tpl8, 2000), Arc::new(AtomicBool::new(false)));
+    assert!(diff_tpl.is_err(), "changed workflow template must refuse resume");
+    assert_eq!(srv.st.lock().unwrap().posts.len(), 1);
+
+    // P2-1: Same request with duplicate sheet views & tpl4 MUST resume cleanly!
+    let ok_res = submit_single_live_gpu_job(&ws, &make_tpl_req(&tpl4, 3000), Arc::new(AtomicBool::new(false)))
+        .expect("duplicate sheet views with same template must resume cleanly");
+    assert!(ok_res.resumed_existing_job);
+    assert_eq!(srv.st.lock().unwrap().posts.len(), 1);
+}

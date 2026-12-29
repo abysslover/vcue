@@ -334,6 +334,7 @@ pub fn submit_single_live_gpu_job(
         req,
         prompt_file_ref.as_ref(),
         guidance_abs_opt.as_deref(),
+        template_abs_opt.as_deref(),
     )?;
     let resume_spec = ResumeMatchSpec {
         shot_id: &req.shot_id,

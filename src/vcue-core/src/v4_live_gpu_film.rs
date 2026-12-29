@@ -87,6 +87,7 @@ pub(crate) fn compute_incoming_resume_fingerprint(
     req: &SingleLiveGpuJobRequest,
     prompt_file_ref: Option<&FileRef>,
     guidance_abs: Option<&Path>,
+    template_abs: Option<&Path>,
 ) -> Result<IncomingResumeFingerprint, String> {
     let seed = req
         .seed
@@ -144,19 +145,22 @@ pub(crate) fn compute_incoming_resume_fingerprint(
             }
         }
         _ => {
-            for fref in collect_shot_recipe_inputs(project, &shot.id) {
-                push_entry(None, &fref);
-            }
-            if let Some(pf) = prompt_file_ref {
-                push_entry(None, pf);
-            }
-            if let Some(g_abs) = guidance_abs {
-                if let Ok((g_ref, _)) =
-                    crate::v4_live_gpu_workflow::validate_and_hash_guidance(workspace_dir, g_abs)
-                {
-                    push_entry(Some("guidance".to_string()), &g_ref);
-                }
-            }
+            let g_ref = guidance_abs.and_then(|g_abs| {
+                crate::v4_live_gpu_workflow::validate_and_hash_guidance(workspace_dir, g_abs)
+                    .ok()
+                    .map(|(r, _)| r)
+            });
+            let (tpl_inputs, tpl_roles) =
+                crate::v4_live_gpu_workflow::collect_template_inputs_and_roles(
+                    workspace_dir,
+                    project,
+                    &shot.id,
+                    prompt_file_ref,
+                    g_ref.as_ref(),
+                    template_abs,
+                )?;
+            inputs = tpl_inputs.into_iter().map(|f| f.sha256).collect();
+            role_inputs = tpl_roles;
         }
     }
 

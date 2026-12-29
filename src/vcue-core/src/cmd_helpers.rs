@@ -491,7 +491,8 @@ pub fn default_cluster() -> ComputeClusterConfig {
 const REPEATABLE_CLI_FLAGS: &[&str] = &["ref", "image", "spec", "jobs"];
 
 /// Parses CLI flags after the subcommand name into `(DispatchOptions, args_json)`, rejecting
-/// duplicate occurrences of any non-repeatable flag (including `--root`).
+/// duplicate occurrences of any non-repeatable flag (including `--root`) and rejecting stray
+/// positional or single-hyphen tokens (such as `-dry-run`, `-steps`, or `--jobs a.json b.json`).
 pub(crate) fn parse_cli_flags(raw_flags: &[String]) -> Result<(DispatchOptions, Value), String> {
     let mut opts = DispatchOptions::default();
     let mut kv: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
@@ -501,9 +502,12 @@ pub(crate) fn parse_cli_flags(raw_flags: &[String]) -> Result<(DispatchOptions, 
         match tok {
             "--json" => opts.json = true,
             "--dry-run" => opts.dry_run = true,
-            "--root" if i + 1 < raw_flags.len() => {
+            "--root" => {
                 if opts.root.is_some() {
                     return Err("duplicate flag '--root' is not allowed".to_string());
+                }
+                if i + 1 >= raw_flags.len() || raw_flags[i + 1].starts_with("--") {
+                    return Err("flag '--root' requires a directory path".to_string());
                 }
                 opts.root = Some(PathBuf::from(&raw_flags[i + 1]));
                 i += 1;
@@ -542,7 +546,11 @@ pub(crate) fn parse_cli_flags(raw_flags: &[String]) -> Result<(DispatchOptions, 
                     kv.insert(key, parsed);
                 }
             }
-            _ => {}
+            other => {
+                return Err(format!(
+                    "unexpected argument '{other}' (flags must start with '--'; repeat repeatable flags such as --jobs/--ref/--image/--spec for multiple values)"
+                ));
+            }
         }
         i += 1;
     }

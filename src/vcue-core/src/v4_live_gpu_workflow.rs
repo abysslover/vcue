@@ -202,6 +202,62 @@ pub fn is_load_image_wired_in_workflow(workflow: &Value) -> bool {
     false
 }
 
+/// Shared input & role-input collector for template / standard ComfyUI live GPU jobs so
+/// `prepare_and_upload_live_workflow` and `compute_incoming_resume_fingerprint` produce
+/// byte-identical deduplicated `inputs` and `role_inputs` (including duplicate sheet views and
+/// external `workflow_template` sha256).
+pub(crate) fn collect_template_inputs_and_roles(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot_id: &str,
+    prompt_file_ref: Option<&FileRef>,
+    guidance_ref: Option<&FileRef>,
+    template_abs: Option<&Path>,
+) -> Result<(Vec<FileRef>, Vec<vcue_model::RoleBoundInput>), String> {
+    let mut inputs = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut role_inputs = Vec::new();
+    let mut push_inp = |fref: FileRef| {
+        if seen.insert((fref.path.clone(), fref.sha256.clone())) {
+            inputs.push(fref);
+        }
+    };
+    for fref in collect_shot_recipe_inputs(project, shot_id) {
+        push_inp(fref);
+    }
+    if let Some(pf) = prompt_file_ref {
+        push_inp(pf.clone());
+    }
+    if let Some(g) = guidance_ref {
+        role_inputs.push(vcue_model::RoleBoundInput {
+            role: "guidance".to_string(),
+            path: g.path.clone(),
+            sha256: g.sha256.clone(),
+        });
+        push_inp(g.clone());
+    }
+    if let Some(tpl) = template_abs {
+        if tpl.is_file() {
+            let tpl_sha = sha256_file(tpl)
+                .map_err(|e| format!("sha256 workflow template {}: {e}", tpl.display()))?;
+            let tpl_rel = tpl
+                .strip_prefix(workspace_dir)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| tpl.to_string_lossy().replace('\\', "/"));
+            role_inputs.push(vcue_model::RoleBoundInput {
+                role: "workflow_template".to_string(),
+                path: tpl_rel.clone(),
+                sha256: tpl_sha.clone(),
+            });
+            push_inp(FileRef {
+                path: tpl_rel,
+                sha256: tpl_sha,
+            });
+        }
+    }
+    Ok((inputs, role_inputs))
+}
+
 /// Validates guidance + sheet inputs, uploads them via `POST /upload/image` (extracting MP4
 /// frame 0 PNG via `ffmpeg` when needed for `LoadImage`), builds the real standard ComfyUI API
 /// graph (or substitutes placeholders into an external template), and re-scans final JSON.
@@ -345,14 +401,15 @@ pub(crate) fn prepare_and_upload_live_workflow(
         }
     }
 
-    // 3. Assemble prompt, negative prompt, seed, and inputs
-    let mut inputs = collect_shot_recipe_inputs(project, &shot.id);
-    if let Some(pf) = prompt_file_ref {
-        inputs.push(pf);
-    }
-    if let Some(ref gref) = guidance_uploaded {
-        inputs.push(gref.clone());
-    }
+    // 3. Assemble prompt, negative prompt, seed, and deduplicated inputs + role_inputs
+    let (inputs, role_inputs) = collect_template_inputs_and_roles(
+        workspace_dir,
+        project,
+        &shot.id,
+        prompt_file_ref.as_ref(),
+        guidance_uploaded.as_ref(),
+        template_abs,
+    )?;
     let mut negative_prompt = collect_shot_negative_prompts(project, &shot.id);
     for extra in negative_prompt_extra {
         let clean = extra.replace('\u{00B7}', " ");
@@ -434,14 +491,6 @@ pub(crate) fn prepare_and_upload_live_workflow(
     let canon_payload = canonical_json(&workflow);
     validate_payload_no_forbidden_episode(&canon_payload).map_err(|e| e.to_string())?;
     let payload_sha256 = sha256_bytes(canon_payload.as_bytes());
-    let mut role_inputs = Vec::new();
-    if let Some(ref g) = guidance_uploaded {
-        role_inputs.push(vcue_model::RoleBoundInput {
-            role: "guidance".to_string(),
-            path: g.path.clone(),
-            sha256: g.sha256.clone(),
-        });
-    }
     let guidance_used =
         if guidance_uploaded.is_some() && is_load_image_wired_in_workflow(&workflow) {
             guidance_uploaded
