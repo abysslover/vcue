@@ -4,7 +4,7 @@
 
 use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
 use crate::workspace::{load_real_jobs, scan_candidate_videos};
-use vcue_core::{mark_seam_reviewed, update_line_text_safely};
+use vcue_core::update_line_text_safely;
 use vcue_gui_primitives::controls::{Action, FilePickerKind};
 use vcue_model::{sha256_bytes, FileRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME};
 
@@ -36,10 +36,26 @@ impl WorkbenchState {
         }
         self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
         self.history.playhead_frame = self.playhead_frame;
+        self.async_ui.history_save_worker.cancel_pending_and_wait();
         let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
         if self.history.save_atomic(&hist_path).is_ok() {
             self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
         }
+    }
+
+    /// Non-blocking coalesced `vcue_history.json` save off the UI thread (0 `fsync` stalls on
+    /// `SelectShot` and seam-loop completion ticks; flushed cleanly on quit/drop/workspace save).
+    pub(crate) fn persist_history_async(&mut self) {
+        if self.is_demo || !self.project_loaded {
+            return;
+        }
+        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
+        self.history.playhead_frame = self.playhead_frame;
+        let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
+        self.async_ui
+            .history_save_worker
+            .request(hist_path, self.history.clone());
+        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
     }
 
     /// Fast atomic-rename history write (no blocking `fsync` on the UI thread) used when
@@ -212,24 +228,25 @@ impl WorkbenchState {
         if already {
             return false;
         }
-        if self.is_demo {
-            if is_after {
-                self.history
-                    .mark_after_checked_for_hash(&rid, &cid, &video_sha);
-            } else {
-                self.history
-                    .mark_before_checked_for_hash(&rid, &cid, &video_sha);
+        if !self.is_demo {
+            let valid_pair = self
+                .project
+                .repair(&rid)
+                .is_some_and(|r| r.candidate_take_ids.iter().any(|id| id == &cid));
+            if !valid_pair || video_sha.trim().is_empty() {
+                self.status_line = format!("Failed to record seam review for {rid}:{cid}");
+                return false;
             }
-        } else if let Err(e) = mark_seam_reviewed(
-            &self.workspace_dir,
-            &self.project,
-            &mut self.history,
-            &rid,
-            &cid,
-            is_after,
-        ) {
-            self.status_line = format!("Failed to record seam review: {e}");
-            return false;
+        }
+        if is_after {
+            self.history
+                .mark_after_checked_for_hash(&rid, &cid, &video_sha);
+        } else {
+            self.history
+                .mark_before_checked_for_hash(&rid, &cid, &video_sha);
+        }
+        if !self.is_demo {
+            self.persist_history_async();
         }
         self.status_line = if is_after {
             self.i18n.t("video.loop_after_ok").to_string()
@@ -286,7 +303,7 @@ impl WorkbenchState {
                     self.selected_shot = idx;
                     self.clear_stale_review_range_for_shot(idx);
                     self.sync_shot_context(Some(0));
-                    self.persist_history_only();
+                    self.persist_history_async();
                     if let Some(shot) = self.current_shot() {
                         self.status_line = format!("{} ({}f)", shot.id, shot.duration_frames);
                     }
@@ -579,6 +596,7 @@ impl WorkbenchState {
             }
         }
         if force || (!self.has_active_bg_job() && !self.dirty) {
+            self.async_ui.history_save_worker.flush_blocking();
             self.cancel_active_bg_job();
             return true;
         }
@@ -587,6 +605,7 @@ impl WorkbenchState {
             self.status_line = self.i18n.t("status.quit_confirm").to_string();
             return false;
         }
+        self.async_ui.history_save_worker.flush_blocking();
         self.cancel_active_bg_job();
         true
     }

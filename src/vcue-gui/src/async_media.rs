@@ -11,10 +11,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use vcue_model::{ChangeImpactReport, FileRef, ProjectV4};
+use vcue_audio::sync::{build_chapter_audio_mix_with_gains, BgmMixSpan, VoiceMixSpan};
+use vcue_model::{ChangeImpactReport, FileRef, ProjectHistoryV4, ProjectV4};
 use vcue_splice::RgbFrame;
 
 /// Recorded external disk transition (`base -> disk`) tagged with a monotonic history `epoch`
@@ -31,12 +32,15 @@ pub(crate) struct ExternalDiskDiff {
 pub(crate) struct AsyncUiState {
     pub impact_worker: ChangeImpactWorker,
     pub first_frame_worker: FirstFrameWorker,
+    pub history_save_worker: HistorySaveWorker,
+    pub chapter_mix_worker: ChapterMixWorker,
     pub proxy_loading_take_id: Option<String>,
     pub pending_project_reload_stamp: Option<DiskFileStamp>,
     pub pending_project_reload_at: Option<Instant>,
     pub pending_workspace_save: bool,
     pub next_save_retry_at: Option<Instant>,
     pub audio_player_dirty: bool,
+    pub preserve_live_audio_once: bool,
     pub external_diff_log: Vec<ExternalDiskDiff>,
 }
 
@@ -45,12 +49,15 @@ impl AsyncUiState {
         Self {
             impact_worker: ChangeImpactWorker::new(),
             first_frame_worker: FirstFrameWorker::new(),
+            history_save_worker: HistorySaveWorker::new(),
+            chapter_mix_worker: ChapterMixWorker::new(),
             proxy_loading_take_id: None,
             pending_project_reload_stamp: None,
             pending_project_reload_at: None,
             pending_workspace_save: false,
             next_save_retry_at: None,
             audio_player_dirty: false,
+            preserve_live_audio_once: false,
             external_diff_log: Vec::new(),
         }
     }
@@ -58,6 +65,7 @@ impl AsyncUiState {
     pub fn is_busy(&self) -> bool {
         self.impact_worker.is_busy()
             || self.first_frame_worker.is_busy()
+            || self.chapter_mix_worker.is_busy()
             || self.pending_project_reload_stamp.is_some()
             || self.pending_workspace_save
     }
@@ -417,6 +425,255 @@ pub(crate) fn sleep_with_cancel(dur: Duration, cancel: &AtomicBool) {
             .min(deadline.saturating_duration_since(std::time::Instant::now()));
         if !step.is_zero() {
             thread::sleep(step);
+        }
+    }
+}
+
+struct HistorySaveShared {
+    pending: Option<(PathBuf, ProjectHistoryV4)>,
+    writing: bool,
+    shutdown: bool,
+}
+
+/// Coalescing background `vcue_history.json` writer so `SelectShot` and seam-loop completion
+/// NEVER stall the UI thread on synchronous `fsync()`.
+pub(crate) struct HistorySaveWorker {
+    state: Arc<(Mutex<HistorySaveShared>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl HistorySaveWorker {
+    pub fn new() -> Self {
+        let state = Arc::new((
+            Mutex::new(HistorySaveShared {
+                pending: None,
+                writing: false,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let st2 = Arc::clone(&state);
+        let handle = thread::Builder::new()
+            .name("vcue-history-save".to_string())
+            .spawn(move || loop {
+                let task = {
+                    let (lock, cv) = &*st2;
+                    let Ok(mut g) = lock.lock() else {
+                        break;
+                    };
+                    while g.pending.is_none() && !g.shutdown {
+                        let Ok(ng) = cv.wait(g) else {
+                            return;
+                        };
+                        g = ng;
+                    }
+                    if let Some(t) = g.pending.take() {
+                        g.writing = true;
+                        Some(t)
+                    } else if g.shutdown {
+                        break;
+                    } else {
+                        None
+                    }
+                };
+                if let Some((path, hist)) = task {
+                    let _ = hist.save_atomic(&path);
+                    let (lock, cv) = &*st2;
+                    if let Ok(mut g) = lock.lock() {
+                        g.writing = false;
+                        cv.notify_all();
+                    }
+                }
+            })
+            .ok();
+        Self { state, handle }
+    }
+
+    pub fn request(&self, path: PathBuf, history: ProjectHistoryV4) {
+        let (lock, cv) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            g.pending = Some((path, history));
+            cv.notify_all();
+        }
+    }
+
+    pub fn flush_blocking(&self) {
+        let (lock, cv) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            while g.pending.is_some() || g.writing {
+                let Ok(ng) = cv.wait(g) else {
+                    break;
+                };
+                g = ng;
+            }
+        }
+    }
+
+    /// Discard any queued older history-only save and wait if one is currently mid-write,
+    /// so a newer full workspace save (`persist_workspace_merging_disk`) can never be overwritten.
+    pub fn cancel_pending_and_wait(&self) {
+        let (lock, cv) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            g.pending = None;
+            while g.writing {
+                let Ok(ng) = cv.wait(g) else {
+                    break;
+                };
+                g = ng;
+            }
+        }
+    }
+}
+
+impl Drop for HistorySaveWorker {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.state;
+            if let Ok(mut g) = lock.lock() {
+                g.shutdown = true;
+                cv.notify_all();
+            }
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+pub(crate) struct ChapterMixRequest {
+    pub req_id: u64,
+    pub project_gen: u64,
+    pub track_key: (bool, i32, bool, i32),
+    pub target_frame: u32,
+    pub total_sec: f64,
+    pub voice_spans: Vec<VoiceMixSpan>,
+    pub bgm_spans: Vec<BgmMixSpan>,
+    pub voice_gain: f32,
+    pub bgm_gain: f32,
+    pub mix_path: PathBuf,
+}
+
+enum ChapterMixCmd {
+    Build(ChapterMixRequest),
+    Shutdown,
+}
+
+pub(crate) struct ChapterMixDone {
+    pub req_id: u64,
+    pub project_gen: u64,
+    pub track_key: (bool, i32, bool, i32),
+    pub target_frame: u32,
+    pub mix_path: Option<PathBuf>,
+}
+
+/// Coalescing background worker for full-chapter audio mixing so clicking the chapter strip on
+/// multi-minute projects never stalls the UI thread for 5–9 seconds.
+pub(crate) struct ChapterMixWorker {
+    tx: Option<Sender<ChapterMixCmd>>,
+    rx: Receiver<ChapterMixDone>,
+    handle: Option<JoinHandle<()>>,
+    req_id: u64,
+    in_flight: Option<u64>,
+}
+
+impl ChapterMixWorker {
+    pub fn new() -> Self {
+        let (tx, rx_cmd) = mpsc::channel::<ChapterMixCmd>();
+        let (tx_done, rx) = mpsc::channel::<ChapterMixDone>();
+        let handle = thread::Builder::new()
+            .name("vcue-chapter-mix".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx_cmd.recv() {
+                    let ChapterMixCmd::Build(mut req) = cmd else {
+                        break;
+                    };
+                    let mut shutdown = false;
+                    while let Ok(next) = rx_cmd.try_recv() {
+                        match next {
+                            ChapterMixCmd::Build(newer) => req = newer,
+                            ChapterMixCmd::Shutdown => {
+                                shutdown = true;
+                                break;
+                            }
+                        }
+                    }
+                    if shutdown {
+                        break;
+                    }
+                    if let Some(parent) = req.mix_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let ok = build_chapter_audio_mix_with_gains(
+                        req.total_sec.max(0.2),
+                        48_000,
+                        &req.voice_spans,
+                        &req.bgm_spans,
+                        req.voice_gain,
+                        req.bgm_gain,
+                        &req.mix_path,
+                    )
+                    .is_ok();
+                    let _ = tx_done.send(ChapterMixDone {
+                        req_id: req.req_id,
+                        project_gen: req.project_gen,
+                        track_key: req.track_key,
+                        target_frame: req.target_frame,
+                        mix_path: ok.then_some(req.mix_path),
+                    });
+                }
+            })
+            .ok();
+        Self {
+            tx: Some(tx),
+            rx,
+            handle,
+            req_id: 0,
+            in_flight: None,
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        self.req_id = self.req_id.saturating_add(1);
+        self.in_flight = None;
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    pub fn request(&mut self, mut req: ChapterMixRequest) -> u64 {
+        self.req_id = self.req_id.saturating_add(1);
+        req.req_id = self.req_id;
+        let id = req.req_id;
+        if let Some(ref tx) = self.tx {
+            self.in_flight = Some(id);
+            let _ = tx.send(ChapterMixCmd::Build(req));
+        }
+        id
+    }
+
+    pub fn try_recv(&mut self) -> Option<ChapterMixDone> {
+        let mut latest = None;
+        while let Ok(done) = self.rx.try_recv() {
+            if done.req_id == self.req_id {
+                if self.in_flight == Some(done.req_id) {
+                    self.in_flight = None;
+                }
+                latest = Some(done);
+            }
+        }
+        latest
+    }
+}
+
+impl Drop for ChapterMixWorker {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(ChapterMixCmd::Shutdown);
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
         }
     }
 }

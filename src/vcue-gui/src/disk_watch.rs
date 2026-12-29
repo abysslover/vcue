@@ -467,6 +467,7 @@ impl WorkbenchState {
 
         self.history.selected_shot_id = prev_shot_id.clone();
         self.history.playhead_frame = self.playhead_frame;
+        self.async_ui.history_save_worker.cancel_pending_and_wait();
         let merge_base = self.v0.last_saved_project_snapshot.clone();
 
         let (new_sha, merged_disk_proj) = match save_v4_workspace_pair_merging_disk_with_report(
@@ -634,11 +635,7 @@ impl WorkbenchState {
         let saved_compare_take_id = self.compare_take_id.clone();
         let default_compare_take_id = saved_selected_take_id.or_else(|| {
             saved_shot_id.as_deref().and_then(|sid| {
-                self.project
-                    .takes
-                    .iter()
-                    .find(|t| t.shot_id == sid)
-                    .map(|t| t.id.clone())
+                self.project.takes.iter().find(|t| t.shot_id == sid).map(|t| t.id.clone())
             })
         });
         let was_explicit_preview = saved_compare_take_id.is_some()
@@ -716,6 +713,15 @@ impl WorkbenchState {
         self.candidate_files = scan_candidate_videos(&self.workspace_dir);
         // Never run full-workspace SHA-256 on the UI thread during hot-reload: fast impact now + async worker.
         self.refresh_change_impact_async();
+        let keep_live_audio = saved_playing
+            && !audio_changed
+            && !self.bgm_preview_playing
+            && saved_shot_id.as_deref() == self.current_shot().map(|s| s.id.as_str())
+            && self.audio_player.has_loaded_audio()
+            && self.audio_player.state().is_playing;
+        if keep_live_audio {
+            self.async_ui.preserve_live_audio_once = true;
+        }
         self.sync_shot_context_inner(Some(preserved_frame), false);
         // P2-3: preserve the take the user was actively previewing across external disk saves,
         // ONLY when explicitly previewing a take different from the shot's selected take (never
@@ -750,6 +756,15 @@ impl WorkbenchState {
             other => other,
         };
         self.playing = saved_playing;
+        if saved_playing && !keep_live_audio && !self.bgm_preview_playing && !self.is_demo {
+            self.refresh_shot_audio_player();
+            if self.review.review_speed.is_realtime()
+                && !self.audio_muted
+                && self.audio_player.has_loaded_audio()
+            {
+                let _ = self.audio_player.play_from_frame(preserved_frame);
+            }
+        }
         self.dirty = had_pending_save;
 
         if self.active_tab == crate::state::WorkbenchTab::Main && audio_changed {

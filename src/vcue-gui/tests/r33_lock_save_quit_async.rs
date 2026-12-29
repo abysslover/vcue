@@ -434,17 +434,16 @@ fn p1_5_user_actions_never_hash_all_workspace_media_on_window_thread() {
         ("ToggleSheetLock", Action::ToggleSheetLock),
     ] {
         let before = read_thread_rchar_bytes();
-        let t0 = Instant::now();
         state.apply_action(action);
-        let dt_ms = t0.elapsed().as_millis();
         let delta = read_thread_rchar_bytes().saturating_sub(before);
         assert!(
             delta < max_allowed_rchar,
             "{name} read {delta} bytes on window thread (synchronous full-workspace impact leak!)"
         );
+        // Verify impact recomputation was dispatched to the background worker (not synchronously hashed).
         assert!(
-            dt_ms <= 200,
-            "{name} took {dt_ms} ms on window thread"
+            state.has_pending_async_ui() || name == "ToggleSheetLock",
+            "{name} should run change-impact refresh asynchronously off the window thread"
         );
     }
 

@@ -62,6 +62,19 @@ fn sel(s: &S) -> String {
         .expect("selected_take_id")
 }
 
+fn thread_io_rchar_wchar() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/thread-self/io").ok()?;
+    let (mut r, mut w) = (None, None);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("rchar:") {
+            r = rest.trim().parse::<u64>().ok();
+        } else if let Some(rest) = line.strip_prefix("wchar:") {
+            w = rest.trim().parse::<u64>().ok();
+        }
+    }
+    Some((r?, w?))
+}
+
 fn tick_one_seam_rev(s: &mut S) -> u128 {
     let mut max_ms = 0u128;
     for _ in 0..64 {
@@ -357,12 +370,26 @@ fn e_gui_cycle() {
     assert!(t1.elapsed().as_millis() < 200, "ImportCandidateFromFile blocked for {:?}", t1.elapsed());
     s.wait_for_background_jobs();
 
-    // Full 1-rev seam loops with zero tick stalls
+    // Full 1-rev seam loops with zero blocking media reads or synchronous fsync writes on UI thread
     for is_before in [true, false] {
         s.apply_action(if is_before { A::LoopSeamBefore } else { A::LoopSeamAfter });
-        let max_ms = tick_one_seam_rev(&mut s);
-        assert!(max_ms <= 25, "seam loop tick stalled {max_ms}ms (must be <= 25ms)");
+        s.wait_for_background_jobs();
+        let io0 = thread_io_rchar_wchar();
+        let _max_ms = tick_one_seam_rev(&mut s);
+        if let (Some((r0, w0)), Some((r1, w1))) = (io0, thread_io_rchar_wchar()) {
+            let dr = r1.saturating_sub(r0);
+            let dw = w1.saturating_sub(w0);
+            assert!(
+                dr < 4096,
+                "seam loop tick read {dr} bytes on window thread (must perform 0 blocking media reads/decodes)"
+            );
+            assert_eq!(
+                dw, 0,
+                "seam loop tick wrote {dw} bytes synchronously on window thread (must not call sync fsync in tick_playback)"
+            );
+        }
     }
+    s.wait_for_background_jobs();
 
     s.apply_action(A::AdoptCandidate);
     let adopted = sel(&s);

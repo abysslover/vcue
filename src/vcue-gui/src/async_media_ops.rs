@@ -766,6 +766,27 @@ impl WorkbenchState {
             }
         }
 
+        if let Some(done) = self.async_ui.chapter_mix_worker.try_recv() {
+            if let Some(mix_path) = done.mix_path {
+                if done.project_gen == self.project_mutation_gen
+                    && done.track_key == self.v0_track_mix_key()
+                {
+                    self.bgm_ui.chapter_mix_cache_gen = Some(done.project_gen);
+                    self.bgm_ui.chapter_mix_track_key = Some(done.track_key);
+                    self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
+                    if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
+                        self.async_ui.audio_player_dirty = true;
+                        self.v0.chapter_audio_loaded = false;
+                        if self.audio_player.load_wav(&mix_path).is_ok() {
+                            self.audio_player.set_muted(self.audio_muted);
+                            let _ = self.audio_player.play_from_frame(done.target_frame);
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+
         changed
     }
 }

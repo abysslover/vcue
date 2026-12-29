@@ -698,8 +698,11 @@ impl WorkbenchState {
         preserve_frame: Option<u32>,
         prepare_audio: bool,
     ) {
+        let preserve_audio = std::mem::take(&mut self.async_ui.preserve_live_audio_once);
         self.playing = false;
-        self.audio_player.pause();
+        if !preserve_audio {
+            self.audio_player.pause();
+        }
         self.clear_seam_loop();
         self.anchor_before_candidates.clear();
         self.anchor_after_candidates.clear();
@@ -755,15 +758,11 @@ impl WorkbenchState {
         }
 
         self.compare_take_id = shot.selected_take_id.clone().or_else(|| {
-            self.project
-                .takes
-                .iter()
-                .find(|t| t.shot_id == shot.id)
-                .map(|t| t.id.clone())
+            self.project.takes.iter().find(|t| t.shot_id == shot.id).map(|t| t.id.clone())
         });
-
         self.request_proxy_frame_async(self.playhead_frame);
-        if prepare_audio && self.playing {
+        if preserve_audio {
+        } else if prepare_audio && self.playing {
             self.refresh_shot_audio_player();
         } else {
             self.audio_player.clear_source();

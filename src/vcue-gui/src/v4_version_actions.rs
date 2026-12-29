@@ -200,11 +200,24 @@ impl WorkbenchState {
         self.request_selected_shot_first_frames_async();
         self.record_review_position();
 
-        // Start playback on the previewed version. Never play stale audio from a prior shot.
+        // Start playback on the previewed version. Never leak chapter/BGM audio or stale prior-shot audio.
+        self.bgm_preview_playing = false;
+        self.bgm_ui.is_chapter_mix = false;
+        self.async_ui.chapter_mix_worker.cancel();
+        let loaded_is_non_shot_audio = self.audio_player.loaded_wav_path().is_some_and(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.starts_with("shot_"))
+        });
+        if loaded_is_non_shot_audio {
+            self.async_ui.audio_player_dirty = true;
+        }
         self.playing = true;
         self.review.review_frame_accum = 0.0;
         if self.review.review_speed.is_realtime() && !self.audio_muted {
-            if self.async_ui.audio_player_dirty && !self.is_demo {
+            if (self.async_ui.audio_player_dirty || !self.audio_player.has_loaded_audio())
+                && !self.is_demo
+            {
                 if self.audio_player.state().backend != AudioSinkBackend::NullHeadless {
                     self.refresh_shot_audio_player();
                 } else {

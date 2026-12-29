@@ -598,7 +598,8 @@ impl WorkbenchState {
         while (self.bg_job.is_some()
             || self.proxy_prefetcher.is_busy()
             || self.async_ui.impact_worker.is_busy()
-            || self.async_ui.first_frame_worker.is_busy())
+            || self.async_ui.first_frame_worker.is_busy()
+            || self.async_ui.chapter_mix_worker.is_busy())
             && Instant::now() < deadline
         {
             if !self.poll_background_tasks() {
@@ -606,5 +607,6 @@ impl WorkbenchState {
             }
         }
         self.poll_background_tasks();
+        self.async_ui.history_save_worker.flush_blocking();
     }
 }
