@@ -127,6 +127,7 @@ pub enum Action {
     CycleRemarkAbout,
     ResolveRemark(usize),
     CarryForwardRemark(usize),
+    RetryRemarkLico(usize),
     OpenShotPriorRemarks,
     RefreshRemarks,
     RunAudioPrefilter,

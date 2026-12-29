@@ -145,6 +145,14 @@ pub struct RemarkEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lico_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_retry_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lico_delivery_uncertain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_watch_again: Option<bool>,
 }
 
@@ -249,6 +257,10 @@ mod tests {
             replied_at: None,
             lico_session: None,
             lico_status: None,
+            lico_error: None,
+            lico_request_id: None,
+            lico_retry_seq: None,
+            lico_delivery_uncertain: None,
             fixed_watch_again: None,
         });
         store.next_seq = 2;

@@ -738,11 +738,7 @@ pub const JS_WATCH: &str = r#####"(function () {
         }
         return true;
       }
-      case "watch-toggle-chars": {
-        W.showShotChars = !W.showShotChars;
-        updateLiveUI(false);
-        return true;
-      }
+      case "watch-toggle-chars": W.showShotChars = !W.showShotChars; updateLiveUI(false); return true;
       case "watch-board-filter": W.boardFilter = el.dataset.filter || "all"; W.boardPage = 0; W.expandedRemarkId = null; { const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); } return true;
       case "watch-board-page": W.boardPage = Math.max(0, parseInt(el.dataset.page || "0", 10) || 0); W.expandedRemarkId = null; { const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); } return true;
       case "watch-board-toggle": { const rid = el.dataset.remarkId || ""; W.expandedRemarkId = (W.expandedRemarkId === rid) ? null : rid; const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); return true; }
@@ -750,6 +746,7 @@ pub const JS_WATCH: &str = r#####"(function () {
       case "watch-toggle-shot-prior": { W.shotPriorOpen = !W.shotPriorOpen; const sh = curShot(); const l = document.getElementById("watch-remarks-list"); if (l) l.innerHTML = P.renderRemarksListHtml(W, sh ? sh.id : "", fpsVal()); return true; }
       case "watch-resolve-remark": { const res = await apiPost("/api/remarks/resolve", { id: el.dataset.remarkId }, { silent: true }); if (res && res.remark) { toast(tf("remarks.prior.resolved_toast", { id: res.remark.id }, "Resolved"), "ok"); await refreshRemarksOnly(); } return true; }
       case "watch-carry-remark": { const oldId = el.dataset.remarkId || ""; const res = await apiPost("/api/remarks/carry-forward", { id: oldId }, { silent: true }); if (res && res.remark) { W.boardFilter = "all"; W.boardPage = 0; W.expandedRemarkId = res.remark.id; toast(tf("remarks.prior.carried_toast", { old: oldId, new: res.remark.id }, "Carried forward"), "ok"); await refreshRemarksOnly(); } return true; }
+      case "watch-retry-remark": { const rid = el.dataset.remarkId || ""; const res = await apiPost("/api/remarks/retry", { id: rid }, { silent: true }); if (res && res.ok) { toast(tf("remarks.lico_sending", { session: (res.remark && res.remark.lico_session) || W.licoSession || "Lico" }, "Retrying..."), "ok"); await refreshRemarksOnly(); } return true; }
       case "watch-send-remark": await submitRemark(); return true;
       case "watch-jump-remark": jumpToRemark(el.dataset.remarkId, false); return true;
       case "watch-fixed-again": jumpToRemark(el.dataset.remarkId, true); return true;

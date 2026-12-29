@@ -135,6 +135,10 @@ pub fn add_remark_with_about(
         replied_at: None,
         lico_session: None,
         lico_status: None,
+        lico_error: None,
+        lico_request_id: None,
+        lico_retry_seq: None,
+        lico_delivery_uncertain: None,
         fixed_watch_again: None,
     };
     store.next_seq = seq.saturating_add(1);
@@ -241,6 +245,16 @@ pub fn reply_remark_with_about(
     entry.reply = Some(clean_reply);
     entry.status = status;
     entry.replied_at = Some(utc_now_rfc3339());
+    if entry.lico_session.is_some()
+        || matches!(
+            entry.lico_status.as_deref(),
+            Some("sending" | "delivered_waiting" | "delivery_failed" | "offline_saved")
+        )
+    {
+        entry.lico_status = Some("replied".to_string());
+        entry.lico_error = None;
+        entry.lico_delivery_uncertain = None;
+    }
     if let Some(a) = about {
         entry.about = Some(a);
     }
@@ -364,6 +378,34 @@ pub fn update_remark_lico_state(
     lico_status: &str,
     reply: Option<&str>,
 ) -> Result<RemarkEntry, String> {
+    update_remark_lico_delivery(
+        root,
+        remark_id,
+        lico_session,
+        lico_status,
+        None,
+        None,
+        None,
+        None,
+        reply,
+    )
+}
+
+/// Atomically update full Lico delivery metadata for a remark (`lico_session`, `lico_status`,
+/// concise one-line `lico_error`, workspace-scoped `lico_request_id`, `lico_retry_seq`,
+/// `lico_delivery_uncertain`, and optional `reply`).
+#[allow(clippy::too_many_arguments)]
+pub fn update_remark_lico_delivery(
+    root: &Path,
+    remark_id: &str,
+    lico_session: Option<&str>,
+    lico_status: &str,
+    lico_error: Option<Option<&str>>,
+    lico_request_id: Option<&str>,
+    lico_retry_seq: Option<u32>,
+    lico_delivery_uncertain: Option<Option<bool>>,
+    reply: Option<&str>,
+) -> Result<RemarkEntry, String> {
     let target = remark_id.trim();
     if target.is_empty() {
         return Err("remark id or seq must not be empty".to_string());
@@ -390,12 +432,33 @@ pub fn update_remark_lico_state(
     if let Some(sess) = lico_session.and_then(normalize_lico_session_name) {
         entry.lico_session = Some(sess);
     }
-    entry.lico_status = Some(clean_status);
+    entry.lico_status = Some(clean_status.clone());
+    if let Some(err_opt) = lico_error {
+        entry.lico_error = err_opt
+            .map(|e| e.trim().replace('\u{00B7}', " "))
+            .filter(|e| !e.is_empty());
+    } else if matches!(
+        clean_status.as_str(),
+        "sending" | "delivered_waiting" | "replied"
+    ) {
+        entry.lico_error = None;
+    }
+    if let Some(req_id) = lico_request_id.map(str::trim).filter(|s| !s.is_empty()) {
+        entry.lico_request_id = Some(req_id.to_string());
+    }
+    if let Some(seq) = lico_retry_seq {
+        entry.lico_retry_seq = Some(seq);
+    }
+    if let Some(unc) = lico_delivery_uncertain {
+        entry.lico_delivery_uncertain = unc;
+    }
     if let Some(raw_reply) = reply {
         let clean_reply = raw_reply.trim().replace('\u{00B7}', " ");
         if !clean_reply.is_empty() {
             entry.reply = Some(clean_reply);
             entry.replied_at = Some(utc_now_rfc3339());
+            entry.lico_error = None;
+            entry.lico_delivery_uncertain = None;
         }
     }
 
@@ -405,6 +468,34 @@ pub fn update_remark_lico_state(
         .save_atomic(&path)
         .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
     Ok(updated)
+}
+
+/// Clean up any remarks left stuck in `lico_status == "sending"` from a previous process exit
+/// within the 180s send window. Marks them `"delivery_failed"` with `lico_delivery_uncertain = true`
+/// so a manual user retry reuses the same `--request-id` without duplicating delivery.
+/// Never auto-resends remarks and never creates `vcue_remarks.json` if absent.
+pub fn reconcile_stale_sending_remarks(root: &Path) -> Result<usize, String> {
+    let path = root.join(REMARKS_V1_FILENAME);
+    if !path.is_file() {
+        return Ok(0);
+    }
+    let mut store = load_remarks(root)?;
+    let mut cleaned = 0usize;
+    for remark in &mut store.remarks {
+        if remark.lico_status.as_deref() == Some("sending") {
+            remark.lico_status = Some("delivery_failed".to_string());
+            remark.lico_error =
+                Some("interrupted before reply (app closed while sending)".to_string());
+            remark.lico_delivery_uncertain = Some(true);
+            cleaned += 1;
+        }
+    }
+    if cleaned > 0 {
+        store
+            .save_atomic(&path)
+            .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
+    }
+    Ok(cleaned)
 }
 
 /// Set `fixed_watch_again = Some(true)` on open/replied remarks matching `shot_id`.

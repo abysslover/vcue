@@ -182,8 +182,8 @@ fn r49_gui_async_lico_verify_realistic_mock_and_alert_preserved_on_remark_focus(
     s.wait_for_background_jobs();
     assert_eq!(s.remarks.lico_session.as_deref(), Some("Disc-Agent"));
     assert!(
-        s.status_line.contains("disconnected"),
-        "disconnected session save must report state, got: {}",
+        s.status_line.contains("끊김"),
+        "disconnected session save must report localized state in KO, got: {}",
         s.status_line
     );
 

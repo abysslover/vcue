@@ -189,6 +189,7 @@ impl WebStudioState {
     pub fn reload_workspace_dir(&mut self, new_dir: &Path) {
         let dir = new_dir.to_path_buf();
         self.workspace_dir = dir.clone();
+        let _ = vcue_core::reconcile_stale_sending_remarks(&dir);
         self.is_demo = false;
         self.export_summary = None;
         self.last_anchors = None;

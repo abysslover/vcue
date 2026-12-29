@@ -240,10 +240,11 @@ fn r49_verify_lico_session_realistic_list_and_show_all_10_cases() {
 
     // Case 5: Duplicate name -> Ambiguous (refused with matching IDs!)
     match verify_lico_session("Dup-Agent") {
-        LicoSessionCheck::Ambiguous { count, ids } => {
+        LicoSessionCheck::Ambiguous { count, ids, sessions } => {
             assert_eq!(count, 2);
             assert!(ids.contains(&"s8cc333c001122335".to_string()));
             assert!(ids.contains(&"s9dd444d001122336".to_string()));
+            assert_eq!(sessions.len(), 2);
         }
         other => panic!("expected Ambiguous, got {other:?}"),
     }

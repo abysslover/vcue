@@ -363,7 +363,7 @@ impl WorkbenchState {
             state.sync_shot_context_inner(Some(restored_frame), false);
             state.refresh_selected_sheet_views();
             state.refresh_blocking_eval();
-            state.refresh_remarks_from_disk();
+            state.init_remarks_on_open();
             state.ensure_v0_waveform_cached();
             state.sync_v0_script_autoscroll();
             state.sync_disk_watch_stamps();

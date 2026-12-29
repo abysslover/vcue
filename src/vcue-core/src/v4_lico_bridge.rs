@@ -4,374 +4,73 @@
 //! CLI (`VCUE_LICO_BIN` > `$HOME/bin/lico` > `PATH`) and persists the reply atomically.
 //! Remarks are always saved locally first; any failure marks `lico_status = "offline_saved"`.
 
+use crate::v4_lico_verify::{
+    looks_like_lico_usage_dump, run_lico_readonly_until, LICO_VERIFY_TOTAL_TIMEOUT,
+};
+pub use crate::v4_lico_verify::{
+    concise_lico_failure_reason, verify_lico_session, verify_lico_session_with_timeout,
+    LicoSessionCheck,
+};
 use crate::v4_remarks_ops::{
-    load_remarks, normalize_lico_session_name, update_remark_lico_state,
+    load_remarks, normalize_lico_session_name, update_remark_lico_delivery,
 };
 use serde_json::Value;
 use std::env;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-use vcue_model::RemarkEntry;
+use std::time::Instant;
+use vcue_model::{sha256_bytes, RemarkEntry, REMARKS_V1_FILENAME};
 
 const DEFAULT_LICO_TIMEOUT_SECS: u64 = 180;
-const LICO_VERIFY_TOTAL_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Outcome of verifying a configured Lico session name against the local Lico CLI/host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LicoSessionCheck {
-    /// Lico host confirmed exactly one session matches (carrying its full ID and optional state).
-    Found {
-        session_id: String,
-        state: Option<String>,
-    },
-    /// Multiple sessions share the same name or >=7-char ID prefix (Lico send refuses duplicates).
-    Ambiguous {
-        count: usize,
-        ids: Vec<String>,
-    },
-    /// `session list` and EVERY `session show` succeeded with valid JSON and zero sessions matched.
-    NotFound(String),
-    /// Could not verify with certainty (CLI absent, socket env unset, offline, `list` failed,
-    /// any `show` failed/timed out/closed mid-check, or invalid JSON). Never blocks saving.
-    Unverified(String),
-}
-
-impl LicoSessionCheck {
-    pub fn is_disconnected_state(state: Option<&str>) -> bool {
-        state.is_some_and(|s| {
-            let low = s.trim().to_ascii_lowercase();
-            matches!(low.as_str(), "disconnected" | "stopped" | "closed" | "dead")
-        })
+/// Build a workspace-scoped idempotent `--request-id` for Lico so distinct workspaces (including
+/// copied folders) that both have `rem_0001` never collide in Lico's deduplication table.
+/// `retry_seq == 0` is the initial send; confirmed rejections increment `retry_seq` (`_r1`, `_r2`)
+/// while uncertain retries reuse the exact same ID.
+pub fn workspace_lico_request_id(root: &Path, remark_id: &str, retry_seq: u32) -> String {
+    let canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_hash = sha256_bytes(canon.to_string_lossy().as_bytes());
+    let ws_tag = &ws_hash[..10];
+    if retry_seq == 0 {
+        format!("vcue_{ws_tag}_{remark_id}")
+    } else {
+        format!("vcue_{ws_tag}_{remark_id}_r{retry_seq}")
     }
 }
 
-fn lico_socket_env_missing() -> bool {
-    let has_sock = env::var("LICO_SOCKET")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    let has_xdg = env::var("XDG_RUNTIME_DIR")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    !has_sock && !has_xdg
-}
-
-fn first_meaningful_line(primary: &str, fallback: &str) -> Option<String> {
-    for src in [primary, fallback] {
-        for raw in src.lines() {
-            let line = raw.trim().replace('\u{00B7}', " ");
-            if line.is_empty() {
-                continue;
-            }
-            if line.starts_with("usage: lico") || line.starts_with("Usage: lico") {
-                continue;
-            }
-            let truncated: String = line.chars().take(120).collect();
-            return Some(truncated);
+fn select_request_id_for_send(root: &Path, remark: &RemarkEntry) -> (String, u32) {
+    if let Some(ref existing) = remark.lico_request_id {
+        let uncertain = remark.lico_delivery_uncertain == Some(true)
+            || remark.lico_status.as_deref() == Some("delivered_waiting");
+        if uncertain {
+            return (existing.clone(), remark.lico_retry_seq.unwrap_or(0));
         }
-    }
-    None
-}
-
-fn looks_like_lico_usage_dump(stdout: &str, stderr: &str) -> bool {
-    let combined = format!("{stderr}\n{stdout}");
-    combined.contains("usage: lico") || combined.contains("Usage: lico")
-}
-
-/// Collapse raw `lico` CLI exit code + stdout/stderr into a concise single-line user-facing
-/// reason, explicitly distinguishing missing `LICO_SOCKET`/`XDG_RUNTIME_DIR` env vars on
-/// exit 1 usage dumps and offline host on exit 3.
-pub fn concise_lico_failure_reason(
-    exit_code: Option<i32>,
-    stdout: &str,
-    stderr: &str,
-) -> String {
-    let usage_dump = looks_like_lico_usage_dump(stdout, stderr);
-    if usage_dump {
-        if lico_socket_env_missing() {
-            return "Lico socket env missing (LICO_SOCKET / XDG_RUNTIME_DIR unset)".to_string();
-        }
-        return format!(
-            "Lico CLI rejected request (exit {})",
-            exit_code.unwrap_or(1)
+        let next_seq = remark.lico_retry_seq.unwrap_or(0).saturating_add(1);
+        return (
+            workspace_lico_request_id(root, &remark.id, next_seq),
+            next_seq,
         );
     }
-    if exit_code == Some(3)
-        || stderr.to_ascii_lowercase().contains("cannot reach the host")
-        || stdout.to_ascii_lowercase().contains("cannot reach the host")
-    {
-        return "cannot reach Lico host (offline)".to_string();
-    }
-    if exit_code == Some(4) || stdout.contains("\"timeout\"") || stderr.contains("\"timeout\"") {
-        return "timed out waiting for reply".to_string();
-    }
-    if let Some(line) = first_meaningful_line(stderr, stdout) {
-        return line;
-    }
-    match exit_code {
-        Some(2) => "session not found".to_string(),
-        Some(c) => format!("exit status {c}"),
-        None => "terminated by signal".to_string(),
-    }
+    (workspace_lico_request_id(root, &remark.id, 0), 0)
 }
 
-struct LicoCmdOut {
-    success: bool,
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
-fn run_lico_readonly_until(
-    lico_bin: &Path,
-    args: &[&str],
-    deadline: Instant,
-) -> Result<LicoCmdOut, String> {
-    if Instant::now() >= deadline {
-        return Err("lico verification timed out".to_string());
+fn is_lico_timeout_response(exit_code: Option<i32>, stdout: &str, stderr: &str) -> bool {
+    if exit_code == Some(4) {
+        return true;
     }
-    let mut child = Command::new(lico_bin)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to launch lico CLI: {e}"))?;
-
-    // Drain stdout and stderr concurrently so outputs larger than the 64 KiB OS pipe buffer
-    // never deadlock the child while waiting for exit.
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe {
-            let _ = r.read_to_end(&mut buf);
+    for src in [stdout, stderr] {
+        let trimmed = src.trim();
+        if trimmed.contains("\"error\":\"timeout\"") || trimmed.contains("\"error\": \"timeout\"") {
+            return true;
         }
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    // Detach readers on timeout so any grandchild holding pipe FDs cannot stall us.
-                    return Err("lico verification timed out".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(12));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("lico check failed: {e}"));
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if val.get("error").and_then(Value::as_str) == Some("timeout") {
+                return true;
             }
         }
-    };
-    let stdout_bytes = out_reader.join().unwrap_or_default();
-    let stderr_bytes = err_reader.join().unwrap_or_default();
-    Ok(LicoCmdOut {
-        success: status.success(),
-        code: status.code(),
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-    })
-}
-
-fn parse_lico_session_list(stdout: &str) -> Result<Vec<(String, Option<String>)>, String> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Err("empty output from lico session list".to_string());
     }
-    let items: Vec<Value> = match serde_json::from_str::<Value>(trimmed) {
-        Ok(Value::Array(arr)) => arr,
-        Ok(Value::Object(mut obj)) => match obj.remove("sessions") {
-            Some(Value::Array(arr)) => arr,
-            _ => return Err("unexpected JSON object from lico session list".to_string()),
-        },
-        Ok(_) => return Err("unexpected JSON value from lico session list".to_string()),
-        Err(_) => {
-            let mut lines_out = Vec::new();
-            for line in trimmed.lines() {
-                let l = line.trim();
-                if l.is_empty() {
-                    continue;
-                }
-                let v = serde_json::from_str::<Value>(l)
-                    .map_err(|_| "invalid JSON from lico session list".to_string())?;
-                if !v.is_object() {
-                    return Err("invalid JSON line from lico session list".to_string());
-                }
-                lines_out.push(v);
-            }
-            if lines_out.is_empty() {
-                return Err("invalid JSON from lico session list".to_string());
-            }
-            lines_out
-        }
-    };
-
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            return Err("invalid session entry in lico session list".to_string());
-        };
-        let Some(id) = obj
-            .get("session")
-            .or_else(|| obj.get("id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Err("missing session id in lico session list".to_string());
-        };
-        let state = obj
-            .get("state")
-            .or_else(|| obj.get("status"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        out.push((id.to_string(), state));
-    }
-    Ok(out)
-}
-
-/// Probe whether `raw_session` (normalized without leading `@`) exists in the local Lico host
-/// using `lico session list` + per-session `lico session show <full_id>` under a single overall
-/// timeout budget. Rejects as `NotFound` ONLY when `list` and every `show` succeed with valid
-/// JSON and zero sessions match; any partial failure, timeout, or mid-check session close
-/// returns `Unverified` so saving is never falsely blocked.
-pub fn verify_lico_session(raw_session: &str) -> LicoSessionCheck {
-    verify_lico_session_with_timeout(raw_session, LICO_VERIFY_TOTAL_TIMEOUT)
-}
-
-pub fn verify_lico_session_with_timeout(
-    raw_session: &str,
-    total_timeout: Duration,
-) -> LicoSessionCheck {
-    let Some(target) = normalize_lico_session_name(raw_session) else {
-        return LicoSessionCheck::NotFound("session name must not be empty".to_string());
-    };
-    let Some(lico_bin) = find_lico_bin() else {
-        return LicoSessionCheck::Unverified("lico CLI not found".to_string());
-    };
-    let deadline = Instant::now() + total_timeout;
-
-    let list_out = match run_lico_readonly_until(&lico_bin, &["session", "list"], deadline) {
-        Ok(o) => o,
-        Err(reason) => return LicoSessionCheck::Unverified(reason),
-    };
-    if !list_out.success {
-        let reason = concise_lico_failure_reason(list_out.code, &list_out.stdout, &list_out.stderr);
-        return LicoSessionCheck::Unverified(reason);
-    }
-    let sessions = match parse_lico_session_list(&list_out.stdout) {
-        Ok(s) => s,
-        Err(reason) => return LicoSessionCheck::Unverified(reason),
-    };
-
-    // Direct ID match: exact full ID, or >= 7-char ID prefix (per `lico session send` rules).
-    let exact_id: Vec<(String, Option<String>)> = sessions
-        .iter()
-        .filter(|(id, _)| id == &target)
-        .cloned()
-        .collect();
-    if exact_id.len() == 1 {
-        let (session_id, state) = exact_id.into_iter().next().unwrap();
-        return LicoSessionCheck::Found { session_id, state };
-    }
-    if target.len() >= 7 {
-        let prefix_ids: Vec<(String, Option<String>)> = sessions
-            .iter()
-            .filter(|(id, _)| id.starts_with(&target))
-            .cloned()
-            .collect();
-        if prefix_ids.len() == 1 {
-            let (session_id, state) = prefix_ids.into_iter().next().unwrap();
-            return LicoSessionCheck::Found { session_id, state };
-        }
-        if prefix_ids.len() >= 2 {
-            return LicoSessionCheck::Ambiguous {
-                count: prefix_ids.len(),
-                ids: prefix_ids.into_iter().map(|(id, _)| id).collect(),
-            };
-        }
-    }
-
-    // Name match: call `lico session show <full_id>` for each listed session under shared deadline.
-    let mut name_matches: Vec<(String, Option<String>)> = Vec::new();
-    let mut incomplete_reason: Option<String> = None;
-
-    for (full_id, list_state) in sessions {
-        let show_out =
-            match run_lico_readonly_until(&lico_bin, &["session", "show", &full_id], deadline) {
-                Ok(o) => o,
-                Err(reason) => {
-                    incomplete_reason.get_or_insert(reason);
-                    break;
-                }
-            };
-        if !show_out.success {
-            let reason = if show_out.code == Some(2) {
-                "session closed during verification".to_string()
-            } else {
-                concise_lico_failure_reason(show_out.code, &show_out.stdout, &show_out.stderr)
-            };
-            incomplete_reason.get_or_insert(reason);
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(show_out.stdout.trim()) else {
-            incomplete_reason
-                .get_or_insert_with(|| "invalid JSON from lico session show".to_string());
-            continue;
-        };
-        let Some(obj) = val.as_object() else {
-            incomplete_reason
-                .get_or_insert_with(|| "unexpected JSON from lico session show".to_string());
-            continue;
-        };
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let state = obj
-            .get("state")
-            .or_else(|| obj.get("status"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or(list_state);
-        if name == Some(target.as_str()) {
-            name_matches.push((full_id, state));
-        }
-    }
-
-    if name_matches.len() >= 2 {
-        return LicoSessionCheck::Ambiguous {
-            count: name_matches.len(),
-            ids: name_matches.into_iter().map(|(id, _)| id).collect(),
-        };
-    }
-    if name_matches.len() == 1 {
-        let (session_id, state) = name_matches.into_iter().next().unwrap();
-        return LicoSessionCheck::Found { session_id, state };
-    }
-    if let Some(reason) = incomplete_reason {
-        return LicoSessionCheck::Unverified(reason);
-    }
-    LicoSessionCheck::NotFound(format!("no session named '{target}'"))
+    false
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -498,11 +197,51 @@ fn parse_lico_answer(stdout: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-fn mark_offline(root: &Path, remark_id: &str, session: &str) {
-    let _ = update_remark_lico_state(root, remark_id, Some(session), "offline_saved", None);
+fn mark_delivery_failed(
+    root: &Path,
+    remark_id: &str,
+    session: &str,
+    reason: &str,
+    req_id: &str,
+    retry_seq: u32,
+    uncertain: bool,
+) {
+    let _ = update_remark_lico_delivery(
+        root,
+        remark_id,
+        Some(session),
+        "delivery_failed",
+        Some(Some(reason)),
+        Some(req_id),
+        Some(retry_seq),
+        Some(Some(uncertain)),
+        None,
+    );
 }
 
-/// Forward an already-saved remark to a live Lico session and persist its reply atomically.
+fn mark_delivered_waiting(
+    root: &Path,
+    remark_id: &str,
+    session: &str,
+    req_id: &str,
+    retry_seq: u32,
+) {
+    let _ = update_remark_lico_delivery(
+        root,
+        remark_id,
+        Some(session),
+        "delivered_waiting",
+        Some(None),
+        Some(req_id),
+        Some(retry_seq),
+        Some(Some(true)),
+        None,
+    );
+}
+
+/// Forward an already-saved remark to a live Lico session and persist its delivery state/reply
+/// atomically, distinguishing `"delivered_waiting"` (exit 4 / timeout) from `"delivery_failed"`
+/// with a concise one-line reason and workspace-scoped `--request-id`.
 pub fn send_remark_to_lico_and_store_reply(
     root: &Path,
     remark_id: &str,
@@ -528,18 +267,31 @@ pub fn send_remark_to_lico_and_store_reply(
         .cloned()
         .ok_or_else(|| format!("remark '{target}' not found"))?;
 
+    let (req_id, retry_seq) = select_request_id_for_send(root, &remark);
+
     let Some(lico_bin) = find_lico_bin() else {
-        mark_offline(root, &remark.id, session);
-        return Err("lico CLI not found (remark saved locally)".to_string());
+        let reason = "lico CLI not found";
+        mark_delivery_failed(root, &remark.id, session, reason, &req_id, retry_seq, false);
+        return Err(format!("{reason} (remark saved locally)"));
     };
 
-    update_remark_lico_state(root, &remark.id, Some(session), "sending", None)?;
+    update_remark_lico_delivery(
+        root,
+        &remark.id,
+        Some(session),
+        "sending",
+        Some(None),
+        Some(&req_id),
+        Some(retry_seq),
+        Some(Some(true)),
+        None,
+    )?;
 
     let message = format_lico_remark_message(root, &remark);
     let timeout_str = timeout_secs.max(1).to_string();
     let mut child = Command::new(&lico_bin)
         .args([
-            "session", "send", session, "-", "--request-id", &remark.id, "--wait", "--timeout",
+            "session", "send", session, "-", "--request-id", &req_id, "--wait", "--timeout",
             &timeout_str,
         ])
         .stdin(Stdio::piped())
@@ -547,57 +299,170 @@ pub fn send_remark_to_lico_and_store_reply(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
-            mark_offline(root, &remark.id, session);
-            format!("failed to spawn lico CLI: {e}")
+            let reason = format!("failed to spawn lico CLI: {e}");
+            mark_delivery_failed(root, &remark.id, session, &reason, &req_id, retry_seq, false);
+            reason
         })?;
 
     if let Some(mut stdin) = child.stdin.take() {
         if let Err(e) = stdin.write_all(message.as_bytes()) {
             let _ = child.kill();
             let _ = child.wait();
-            mark_offline(root, &remark.id, session);
-            return Err(format!("failed to write remark to lico stdin: {e}"));
+            let reason = format!("failed writing remark to lico stdin: {e}");
+            mark_delivery_failed(root, &remark.id, session, &reason, &req_id, retry_seq, true);
+            return Err(reason);
         }
     }
 
     let output = child.wait_with_output().map_err(|e| {
-        mark_offline(root, &remark.id, session);
-        format!("failed waiting for lico CLI: {e}")
+        let reason = format!("failed waiting for lico CLI: {e}");
+        mark_delivery_failed(root, &remark.id, session, &reason, &req_id, retry_seq, true);
+        reason
     })?;
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let code = output.status.code();
+
     if !output.status.success() {
-        mark_offline(root, &remark.id, session);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = concise_lico_failure_reason(output.status.code(), &stdout, &stderr);
+        if is_lico_timeout_response(code, &stdout, &stderr) {
+            mark_delivered_waiting(root, &remark.id, session, &req_id, retry_seq);
+            return Err("delivered to Lico, waiting for reply (timeout)".to_string());
+        }
+        let detail = concise_lico_failure_reason(code, &stdout, &stderr);
+        let confirmed_not_delivered = matches!(code, Some(1 | 2 | 3))
+            || looks_like_lico_usage_dump(&stdout, &stderr)
+            || stderr.to_ascii_lowercase().contains("cannot reach the host");
+        mark_delivery_failed(
+            root,
+            &remark.id,
+            session,
+            &detail,
+            &req_id,
+            retry_seq,
+            !confirmed_not_delivered,
+        );
         return Err(format!("lico session send failed ({detail})"));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let Some(answer) = parse_lico_answer(&stdout) else {
-        mark_offline(root, &remark.id, session);
-        return Err("lico returned empty answer (remark saved locally)".to_string());
+        mark_delivered_waiting(root, &remark.id, session, &req_id, retry_seq);
+        return Err("delivered to Lico, waiting for reply (empty response)".to_string());
     };
 
-    update_remark_lico_state(root, &remark.id, Some(session), "replied", Some(&answer))?;
+    update_remark_lico_delivery(
+        root,
+        &remark.id,
+        Some(session),
+        "replied",
+        Some(None),
+        Some(&req_id),
+        Some(retry_seq),
+        Some(None),
+        Some(&answer),
+    )?;
     Ok(answer)
 }
 
-/// Spawn a detached background thread to forward a saved remark to Lico and store the reply.
+/// Poll `lico input status <session> <request_id>` for remarks currently in `"delivered_waiting"`
+/// so late replies from long agent turns transition cleanly into `"replied"`.
+pub fn poll_lico_waiting_replies(root: &Path) -> Result<usize, String> {
+    if !root.join(REMARKS_V1_FILENAME).is_file() {
+        return Ok(0);
+    }
+    let Some(lico_bin) = find_lico_bin() else {
+        return Ok(0);
+    };
+    let store = load_remarks(root)?;
+    let waiting: Vec<(String, String, String, u32)> = store
+        .remarks
+        .iter()
+        .filter(|r| r.lico_status.as_deref() == Some("delivered_waiting") && r.reply.is_none())
+        .filter_map(|r| {
+            let sess = r
+                .lico_session
+                .as_deref()
+                .and_then(normalize_lico_session_name)?;
+            let req_id = r.lico_request_id.clone()?;
+            Some((r.id.clone(), sess, req_id, r.lico_retry_seq.unwrap_or(0)))
+        })
+        .collect();
+    if waiting.is_empty() {
+        return Ok(0);
+    }
+    let deadline = Instant::now() + LICO_VERIFY_TOTAL_TIMEOUT;
+    let mut updated = 0usize;
+    for (rid, sess, req_id, retry_seq) in waiting {
+        let Ok(out) = run_lico_readonly_until(&lico_bin, &["input", "status", &sess, &req_id], deadline) else {
+            break;
+        };
+        if !out.success {
+            continue;
+        }
+        if let Some(answer) = parse_lico_answer(&out.stdout) {
+            if update_remark_lico_delivery(
+                root,
+                &rid,
+                Some(&sess),
+                "replied",
+                Some(None),
+                Some(&req_id),
+                Some(retry_seq),
+                Some(None),
+                Some(&answer),
+            )
+            .is_ok()
+            {
+                updated += 1;
+            }
+        }
+    }
+    Ok(updated)
+}
+
+/// Spawn a detached background thread to forward a saved remark to Lico and store its state/reply.
 pub fn spawn_lico_remark_send(root: PathBuf, remark_id: String, session_name: String) {
     let (fb_root, fb_id, fb_sess) = (root.clone(), remark_id.clone(), session_name.clone());
     if std::thread::Builder::new()
         .name("vcue-lico-send".into())
         .spawn(move || {
-            let _ = send_remark_to_lico_and_store_reply(
+            if let Err(err) = send_remark_to_lico_and_store_reply(
                 &root,
                 &remark_id,
                 &session_name,
                 DEFAULT_LICO_TIMEOUT_SECS,
-            );
+            ) {
+                if let Ok(store) = load_remarks(&root) {
+                    let still_sending = store.remarks.iter().any(|r| {
+                        r.id == remark_id
+                            && matches!(r.lico_status.as_deref(), None | Some("sending"))
+                    });
+                    if still_sending {
+                        let req_id = workspace_lico_request_id(&root, &remark_id, 0);
+                        mark_delivery_failed(
+                            &root,
+                            &remark_id,
+                            &session_name,
+                            &err,
+                            &req_id,
+                            0,
+                            false,
+                        );
+                    }
+                }
+            }
         })
         .is_err()
     {
-        mark_offline(&fb_root, &fb_id, &fb_sess);
+        let req_id = workspace_lico_request_id(&fb_root, &fb_id, 0);
+        mark_delivery_failed(
+            &fb_root,
+            &fb_id,
+            &fb_sess,
+            "failed to spawn background Lico sender thread",
+            &req_id,
+            0,
+            false,
+        );
     }
 }

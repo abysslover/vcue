@@ -93,7 +93,7 @@ impl WorkbenchState {
         self.bgm_preview_playing = false;
         self.bgm_ui = Default::default();
         self.remarks.reset_for_workspace();
-        self.refresh_remarks_from_disk();
+        self.init_remarks_on_open();
     }
 
     /// Dispatch V-BGM3 actions. Returns `true` if handled.

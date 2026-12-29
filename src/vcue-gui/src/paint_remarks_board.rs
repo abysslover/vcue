@@ -74,18 +74,36 @@ fn lico_status_badge(
             ACCENT_BLUE,
             TEXT_PRIMARY,
         )),
+        Some("delivered_waiting") => Some((
+            i18n.tf("remarks.lico_delivered_waiting", &[("session", sess)]),
+            ACCENT_AMBER,
+            0xFF0A_0D12,
+        )),
         Some("replied") => Some((
             i18n.tf("remarks.lico_replied", &[("session", sess)]),
             0xFF17_4834,
             STATUS_PASS,
         )),
-        Some("offline_saved") => Some((
-            i18n.t("remarks.lico_offline").to_string(),
+        Some("delivery_failed") | Some("offline_saved") => Some((
+            i18n.t("remarks.lico_not_delivered").to_string(),
+            0xFF5A_2028,
+            TEXT_PRIMARY,
+        )),
+        None if entry.reply.is_none() => Some((
+            i18n.t("remarks.lico_not_sent").to_string(),
             0xFF33_4155,
             TEXT_MUTED,
         )),
         _ => None,
     }
+}
+
+fn can_retry_lico(entry: &RemarkEntry, state: &WorkbenchState) -> bool {
+    matches!(
+        entry.lico_status.as_deref(),
+        Some("delivery_failed" | "offline_saved") | None
+    ) && entry.reply.is_none()
+        && (state.remarks.lico_session.is_some() || entry.lico_session.is_some())
 }
 
 /// Paint the V14 Bulletin Board Drawer Overlay (5-column table, 10 rows/page, status filters,
@@ -542,6 +560,23 @@ fn paint_board_detail_pane(
         Action::WatchRemarkRange(orig_idx),
     );
     rx -= watch_w + 6.0;
+    if can_retry_lico(entry, state) {
+        let retry_lbl = i18n.t("remarks.lico_retry");
+        let retry_w = (controls.width(fs, retry_lbl) + 14.0).clamp(76.0, 124.0);
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [rx - retry_w, d_rect[1] + 5.0, rx, d_rect[1] + 27.0],
+            retry_lbl,
+            ACCENT_BLUE,
+            color_from_argb(TEXT_PRIMARY),
+            Action::RetryRemarkLico(orig_idx),
+        );
+        rx -= retry_w + 6.0;
+    }
     if is_prior {
         let carry_lbl = i18n.t("remarks.prior.still_here");
         let carry_w = (controls.width(fs, carry_lbl) + 14.0).clamp(74.0, 124.0);
@@ -669,6 +704,24 @@ fn paint_board_detail_pane(
         82,
         color_from_argb(TEXT_PRIMARY),
     );
+    if let Some(ref err_msg) = entry.lico_error {
+        let err_y = (text_top + used_h + 4.0).min(d_rect[3] - 24.0);
+        let err_line = i18n.tf("remarks.lico_not_delivered_reason", &[("reason", err_msg)]);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            content_x0,
+            err_y,
+            (d_rect[2] - 10.0) as i32,
+            &err_line,
+            false,
+            76,
+            color_from_argb(ACCENT_AMBER),
+        );
+    }
     if let Some(ref reply) = entry.reply {
         let reply_y = (text_top + used_h + 6.0).min(d_rect[3] - 32.0);
         let rb: Rect = [content_x0, reply_y, d_rect[2] - 10.0, d_rect[3] - 6.0];

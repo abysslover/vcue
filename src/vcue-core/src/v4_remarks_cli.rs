@@ -186,13 +186,20 @@ pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> 
                     format!("Lico session '{norm}' not found: {reason}"),
                 );
             }
-            LicoSessionCheck::Ambiguous { count, ids } => {
-                let id_list = ids.join(", ");
+            LicoSessionCheck::Ambiguous { count, sessions, .. } => {
+                let id_list = sessions
+                    .iter()
+                    .map(|(id, st)| match st.as_deref() {
+                        Some(s) => format!("{}({s})", &id[..id.len().min(7)]),
+                        None => id[..id.len().min(7)].to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return CommandOutcome::err(
                     "remarks",
                     1,
                     false,
-                    format!("Multiple Lico sessions named '{norm}' ({count}: {id_list}); use full session ID"),
+                    format!("Multiple Lico sessions named '{norm}' ({count}: {id_list}); enter one of these IDs"),
                 );
             }
             LicoSessionCheck::Found { .. } | LicoSessionCheck::Unverified(_) => {}

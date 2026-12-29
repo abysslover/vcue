@@ -302,7 +302,13 @@ fn mock_lico_bridge_persists_first_sends_context_and_stores_reply() {
     assert!(stdin_text.contains("00:03.0"), "missing chapter time: {stdin_text}");
 
     let args_text = fs::read_to_string(&captured_args).expect("read captured args");
-    assert!(args_text.contains("session\nsend\nmock-director\n-\n--request-id\nrem_0001\n--wait\n--timeout\n30"));
+    let expected_req_id = vcue_core::workspace_lico_request_id(&ws, "rem_0001", 0);
+    assert!(
+        args_text.contains(&format!(
+            "session\nsend\nmock-director\n-\n--request-id\n{expected_req_id}\n--wait\n--timeout\n30"
+        )),
+        "expected workspace-scoped request_id in args, got:\n{args_text}"
+    );
 }
 
 #[test]
@@ -332,7 +338,11 @@ fn missing_or_failing_lico_bin_keeps_remark_safely_as_offline_saved() {
         let store = load_remarks(&ws).expect("reload");
         assert_eq!(store.remarks.len(), 1);
         assert_eq!(store.remarks[0].text, "Hold camera steady on sunrise");
-        assert_eq!(store.remarks[0].lico_status.as_deref(), Some("offline_saved"));
+        assert_eq!(
+            store.remarks[0].lico_status.as_deref(),
+            Some("delivery_failed")
+        );
+        assert!(store.remarks[0].lico_error.is_some());
         assert_eq!(store.remarks[0].reply, None);
     }
 
@@ -359,12 +369,16 @@ fn missing_or_failing_lico_bin_keeps_remark_safely_as_offline_saved() {
         );
         assert!(out.ok, "remark save must still succeed offline: {}", out.human_text);
         assert_eq!(out.data["lico_replied"], false);
-        assert_eq!(out.data["remark"]["lico_status"], "offline_saved");
+        assert_eq!(out.data["remark"]["lico_status"], "delivery_failed");
+        assert!(out.data["remark"]["lico_error"].as_str().is_some());
 
         let store = load_remarks(&ws).expect("reload");
         assert_eq!(store.remarks.len(), 2);
         assert_eq!(store.remarks[1].text, "Brighten lantern glow");
-        assert_eq!(store.remarks[1].lico_status.as_deref(), Some("offline_saved"));
+        assert_eq!(
+            store.remarks[1].lico_status.as_deref(),
+            Some("delivery_failed")
+        );
     }
 }
 

@@ -530,15 +530,19 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
           : (isFixed ? t("remarks.fixed_watch_again", "Fixed - Watch again") : t("remarks.board.watch_spot", "Watch this spot"));
         let licoPill = "";
         if (r.lico_status === "sending") licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_sending", { session: sess }, "Sending...")) + "</span>";
+        else if (r.lico_status === "delivered_waiting") licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_delivered_waiting", { session: sess }, "Delivered, waiting for reply")) + "</span>";
         else if (r.lico_status === "replied") licoPill = '<span class="pill pill-ok">' + esc(tf("remarks.lico_replied", { session: sess }, "Replied")) + "</span>";
-        else if (r.lico_status === "offline_saved") licoPill = '<span class="pill">' + esc(t("remarks.lico_offline", "Saved locally (Lico offline)")) + "</span>";
+        else if (r.lico_status === "delivery_failed" || r.lico_status === "offline_saved") licoPill = '<span class="pill pill-err">' + esc(r.lico_error ? tf("remarks.lico_not_delivered_reason", { reason: r.lico_error }, "Not delivered (" + r.lico_error + ")") : t("remarks.lico_not_delivered", "Not delivered")) + "</span>";
+        else if (!r.lico_status && !r.reply) licoPill = '<span class="pill">' + esc(t("remarks.lico_not_sent", "Not sent")) + "</span>";
+        const retryBtn = ((!r.lico_status || r.lico_status === "delivery_failed" || r.lico_status === "offline_saved") && !r.reply && (defaultLicoSession || r.lico_session))
+          ? '<button class="btn btn-xs" data-act="watch-retry-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.lico_retry", "Retry send")) + "</button>" : "";
         const verPill = prior
           ? '<span class="rem-prior-badge">' + esc(r.version_state === "unknown" ? t("remarks.version.unknown_badge", "Unknown Version") : t("remarks.version.prior_badge", "Prior Version")) + "</span>"
           : "";
-        const priorBtns = prior
+        const priorBtns = retryBtn + (prior
           ? '<button class="btn btn-xs" data-act="watch-resolve-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.resolve", "Resolved")) + "</button>" +
             '<button class="btn btn-xs btn-primary" data-act="watch-carry-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.prior.still_here", "Still Here")) + "</button>"
-          : "";
+          : "");
         html +=
           '<tr class="rem-board-detail-row"><td colspan="5">' +
             '<div class="' + (prior ? "rem-prior-card" : "rem-board-detail") + '">' +

@@ -187,6 +187,10 @@ fn v16_version_scoped_remarks_cli_lifecycle_and_restore() {
         replied_at: None,
         lico_session: None,
         lico_status: None,
+        lico_error: None,
+        lico_request_id: None,
+        lico_retry_seq: None,
+        lico_delivery_uncertain: None,
         fixed_watch_again: None,
     });
     legacy_store.next_seq = 2;

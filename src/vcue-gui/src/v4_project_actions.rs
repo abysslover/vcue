@@ -144,6 +144,8 @@ impl WorkbenchState {
     /// headless audio backend setting.
     pub(crate) fn reload_workspace_dir(&mut self, new_dir: &Path) {
         self.cancel_active_bg_job();
+        self.async_ui.lico_verify_worker.cancel();
+        self.async_ui.chapter_mix_worker.cancel();
         self.bg_job = None;
         self.playing = false;
         self.audio_player.clear_source();
@@ -286,6 +288,8 @@ impl WorkbenchState {
 
     pub(crate) fn action_open_demo_mode(&mut self) {
         self.cancel_active_bg_job();
+        self.async_ui.lico_verify_worker.cancel();
+        self.async_ui.chapter_mix_worker.cancel();
         self.bg_job = None;
         self.playing = false;
         self.audio_player.clear_source();

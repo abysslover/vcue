@@ -406,7 +406,7 @@ impl WorkbenchState {
             Action::ToggleRemarkDetail(i) => Some(Action::ToggleRemarkDetail(remap_remark(i)?)),
             Action::ResolveRemark(i) => Some(Action::ResolveRemark(remap_remark(i)?)),
             Action::CarryForwardRemark(i) => Some(Action::CarryForwardRemark(remap_remark(i)?)),
-
+            Action::RetryRemarkLico(i) => Some(Action::RetryRemarkLico(remap_remark(i)?)),
             other => Some(other),
         }
     }

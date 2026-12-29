@@ -13,8 +13,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use vcue_core::{
     add_remark_with_about, carry_forward_remark, get_remarks_lico_session, list_remarks,
-    normalize_lico_session_name, populate_remark_context_version, reply_remark_with_about,
-    resolve_remark, set_remarks_lico_session, spawn_lico_remark_send, update_remark_lico_state,
+    load_remarks, normalize_lico_session_name, poll_lico_waiting_replies,
+    populate_remark_context_version, reply_remark_with_about, resolve_remark,
+    set_remarks_lico_session, spawn_lico_remark_send, update_remark_lico_state,
     verify_lico_session, LicoSessionCheck,
 };
 use vcue_model::{
@@ -34,6 +35,7 @@ pub fn try_route(
         ("POST", "/api/remarks/reply") => Some(handle_reply_remark(req, state)),
         ("POST", "/api/remarks/resolve") => Some(handle_resolve_remark(req, state)),
         ("POST", "/api/remarks/carry-forward") => Some(handle_carry_forward_remark(req, state)),
+        ("POST", "/api/remarks/retry") => Some(handle_retry_remark(req, state)),
         _ => None,
     }
 }
@@ -120,6 +122,9 @@ fn handle_list_remarks(
     state: &Arc<Mutex<WebStudioState>>,
 ) -> HttpResponse {
     let (ws, is_demo, project) = load_latest_project(state);
+    if !is_demo && parse_bool_query(req.query_param("poll_waiting")) {
+        let _ = poll_lico_waiting_replies(&ws);
+    }
     let since = req.query_param("since").map(str::trim).filter(|s| !s.is_empty());
     let open_only = parse_bool_query(req.query_param("open_only"));
     let version_filter = req
@@ -226,10 +231,19 @@ fn handle_set_lico_session(
                 "Lico session '{session}' not found: {reason}"
             ));
         }
-        LicoSessionCheck::Ambiguous { count, ids } => {
-            let id_list = ids.join(", ");
+        LicoSessionCheck::Ambiguous {
+            count, sessions, ..
+        } => {
+            let id_list = sessions
+                .iter()
+                .map(|(id, st)| match st.as_deref() {
+                    Some(s) => format!("{}({s})", &id[..id.len().min(7)]),
+                    None => id[..id.len().min(7)].to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             return HttpResponse::bad_request(format!(
-                "Multiple Lico sessions named '{session}' ({count}: {id_list}); use full session ID"
+                "Multiple Lico sessions named '{session}' ({count}: {id_list}); enter one of these IDs"
             ));
         }
         LicoSessionCheck::Found { .. } | LicoSessionCheck::Unverified(_) => {}
@@ -471,4 +485,60 @@ fn handle_carry_forward_remark(
         }
         Err(e) => HttpResponse::bad_request(e),
     }
+}
+
+fn handle_retry_remark(
+    req: &HttpRequest,
+    state: &Arc<Mutex<WebStudioState>>,
+) -> HttpResponse {
+    let body = match req.json_body() {
+        Ok(b) => b,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    let Some(id) = opt_str(&body, &["id", "remark_id", "seq"]) else {
+        return HttpResponse::bad_request("missing required field 'id'");
+    };
+    let (ws, is_demo) = {
+        let st = lock_state(state);
+        (st.workspace_dir.clone(), st.is_demo)
+    };
+    if is_demo {
+        return HttpResponse::bad_request("cannot retry remarks in demo mode");
+    }
+    let store = match load_remarks(&ws) {
+        Ok(s) => s,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    let Some(entry) = store.remarks.into_iter().find(|r| r.id.eq_ignore_ascii_case(&id)) else {
+        return HttpResponse::bad_request(format!("remark '{id}' not found"));
+    };
+    if entry.lico_status.as_deref() == Some("sending") {
+        return HttpResponse::ok_json(&json!({
+            "ok": true,
+            "lico_dispatched": false,
+            "remark": entry,
+        }));
+    }
+    let target_sess = get_remarks_lico_session(&ws)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            entry
+                .lico_session
+                .as_deref()
+                .and_then(normalize_lico_session_name)
+        });
+    let Some(session) = target_sess else {
+        return HttpResponse::bad_request("configure a Lico session before retrying");
+    };
+    let updated = match update_remark_lico_state(&ws, &entry.id, Some(&session), "sending", None) {
+        Ok(r) => r,
+        Err(e) => return HttpResponse::bad_request(e),
+    };
+    spawn_lico_remark_send(ws.clone(), updated.id.clone(), session);
+    HttpResponse::ok_json(&json!({
+        "ok": true,
+        "lico_dispatched": true,
+        "remark": updated,
+    }))
 }

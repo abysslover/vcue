@@ -38,6 +38,7 @@ pub mod v4_import;
 mod v4_import_blocking;
 pub mod v4_keyframe_ops;
 pub mod v4_lico_bridge;
+mod v4_lico_verify;
 pub mod v4_live_gpu;
 mod v4_live_gpu_film;
 mod v4_live_gpu_lock;
@@ -144,15 +145,16 @@ pub use v4_plan_import::{
 };
 pub use v4_lico_bridge::{
     concise_lico_failure_reason, find_lico_bin, format_lico_remark_message,
-    send_remark_to_lico_and_store_reply, spawn_lico_remark_send, verify_lico_session,
-    verify_lico_session_with_timeout, LicoSessionCheck,
+    poll_lico_waiting_replies, send_remark_to_lico_and_store_reply, spawn_lico_remark_send,
+    verify_lico_session, verify_lico_session_with_timeout, workspace_lico_request_id,
+    LicoSessionCheck,
 };
 pub use v4_remarks_ops::{
     add_remark, add_remark_with_about, carry_forward_remark, format_unix_secs_rfc3339,
     get_remarks_lico_session, list_remarks, load_remarks, mark_shot_remarks_fixed,
-    normalize_lico_session_name, populate_remark_context_version, reply_remark,
-    reply_remark_with_about, resolve_remark, set_remarks_lico_session, update_remark_lico_state,
-    utc_now_rfc3339,
+    normalize_lico_session_name, populate_remark_context_version, reconcile_stale_sending_remarks,
+    reply_remark, reply_remark_with_about, resolve_remark, set_remarks_lico_session,
+    update_remark_lico_delivery, update_remark_lico_state, utc_now_rfc3339,
 };
 pub use v4_take_import::{
     import_take_for_shot, import_take_for_shot_with_options, import_takes_from_dir,
