@@ -12,6 +12,30 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+fn reject_dash_value(flag: &str, val: &str) -> Result<String, String> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Err(format!("flag {flag} requires a non-empty value"));
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!(
+            "flag {flag} value '{trimmed}' must not start with '-'"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_nonempty_str_opt(args: &Value, key: &str, flag: &str) -> Result<Option<String>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    let s = match val {
+        Value::String(s) => s.as_str(),
+        _ => return Err(format!("flag {flag} requires a string value")),
+    };
+    reject_dash_value(flag, s).map(Some)
+}
+
 fn collect_job_files(args: &Value) -> Result<Vec<PathBuf>, String> {
     let Some(val) = args.get("jobs") else {
         return Err("missing required flag --jobs <jobs.json>".to_string());
@@ -19,20 +43,14 @@ fn collect_job_files(args: &Value) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     match val {
         Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err("flag --jobs requires a non-empty file path".to_string());
-            }
-            out.push(PathBuf::from(trimmed));
+            out.push(PathBuf::from(reject_dash_value("--jobs", s)?));
         }
         Value::Array(arr) => {
             for item in arr {
                 let s = item
                     .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| "each --jobs entry must be a non-empty path".to_string())?;
-                out.push(PathBuf::from(s));
+                out.push(PathBuf::from(reject_dash_value("--jobs", s)?));
             }
         }
         _ => return Err("flag --jobs requires a file path".to_string()),
@@ -118,13 +136,15 @@ pub(crate) fn cmd_render_batch_queue(
                 "discard active batch checkpoint refused: explicit --confirm-single-click flag is required",
             );
         }
-        let machine = args
-            .get("machine")
-            .or_else(|| args.get("node"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("gpu1");
+        let machine_opt = match parse_nonempty_str_opt(args, "machine", "--machine") {
+            Ok(Some(m)) => Some(m),
+            Ok(None) => match parse_nonempty_str_opt(args, "node", "--node") {
+                Ok(n) => n,
+                Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+            },
+            Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+        };
+        let machine = machine_opt.as_deref().unwrap_or("gpu1");
         if opts.dry_run {
             let had_active = inspect_batch_active_checkpoint(root, machine).unwrap_or(false);
             return CommandOutcome::ok(
@@ -142,19 +162,30 @@ pub(crate) fn cmd_render_batch_queue(
             );
         }
         return match discard_batch_active_checkpoint(root, machine, confirmed) {
-            Ok(discarded) => CommandOutcome::ok(
-                "render-batch-queue",
-                false,
-                json!({
-                    "status": "ok",
-                    "discard_active": true,
-                    "machine": machine,
-                    "discarded": discarded,
-                }),
-                format!(
-                    "render-batch-queue --discard-active: machine={machine} discarded={discarded}"
-                ),
-            ),
+            Ok((discarded, backup_opt)) => {
+                let human = if let Some(ref bp) = backup_opt {
+                    format!(
+                        "render-batch-queue --discard-active: machine={machine} discarded={discarded} corrupt_backup={}",
+                        bp.display()
+                    )
+                } else {
+                    format!(
+                        "render-batch-queue --discard-active: machine={machine} discarded={discarded}"
+                    )
+                };
+                CommandOutcome::ok(
+                    "render-batch-queue",
+                    false,
+                    json!({
+                        "status": "ok",
+                        "discard_active": true,
+                        "machine": machine,
+                        "discarded": discarded,
+                        "corrupt_backup": backup_opt.map(|p| p.display().to_string()),
+                    }),
+                    human,
+                )
+            }
             Err(e) => CommandOutcome::err("render-batch-queue", 1, false, e),
         };
     }
@@ -169,35 +200,28 @@ pub(crate) fn cmd_render_batch_queue(
     };
 
     let mut cfg = RenderBatchQueueConfig::default();
-    if let Some(node) = args
-        .get("node")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        cfg.target_node_id = node.to_string();
-        cfg.machine_name = node.to_string();
+    match parse_nonempty_str_opt(args, "node", "--node") {
+        Ok(Some(node)) => {
+            cfg.target_node_id = node.clone();
+            cfg.machine_name = node;
+        }
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
-    if let Some(machine) = args
-        .get("machine")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        cfg.machine_name = machine.to_string();
+    match parse_nonempty_str_opt(args, "machine", "--machine") {
+        Ok(Some(machine)) => cfg.machine_name = machine,
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
     match parse_u32_opt(args, "gpu", "--gpu") {
         Ok(Some(gpu)) => cfg.target_gpu_index = gpu,
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
-    if let Some(ep) = args
-        .get("endpoint")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        cfg = cfg.with_approved_endpoint(ep);
+    match parse_nonempty_str_opt(args, "endpoint", "--endpoint") {
+        Ok(Some(ep)) => cfg = cfg.with_approved_endpoint(ep),
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
     if let Some(val) = args.get("budget_secs") {
         let Some(budget) = val.as_f64().filter(|v| v.is_finite() && *v > 0.0) else {

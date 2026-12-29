@@ -39,6 +39,9 @@ fn parse_optional_path_arg(args: &Value, key: &str, flag: &str) -> Result<Option
     if s.is_empty() {
         return Err(format!("flag {flag} requires a non-empty file path"));
     }
+    if s.starts_with('-') {
+        return Err(format!("flag {flag} value '{s}' must not start with '-'"));
+    }
     Ok(Some(PathBuf::from(s)))
 }
 
@@ -53,6 +56,9 @@ fn parse_ref_paths_arg(args: &Value) -> Result<Vec<PathBuf>, String> {
             if trimmed.is_empty() {
                 return Err("flag --ref requires a non-empty file path".to_string());
             }
+            if trimmed.starts_with('-') {
+                return Err(format!("flag --ref value '{trimmed}' must not start with '-'"));
+            }
             out.push(PathBuf::from(trimmed));
         }
         Value::Array(arr) => {
@@ -64,6 +70,9 @@ fn parse_ref_paths_arg(args: &Value) -> Result<Vec<PathBuf>, String> {
                 };
                 if s.is_empty() {
                     return Err("each --ref flag requires a non-empty file path".to_string());
+                }
+                if s.starts_with('-') {
+                    return Err(format!("flag --ref value '{s}' must not start with '-'"));
                 }
                 out.push(PathBuf::from(s));
             }
@@ -107,6 +116,9 @@ fn parse_optional_string_arg(args: &Value, key: &str, flag: &str) -> Result<Opti
     };
     if s.is_empty() {
         return Err(format!("flag {flag} requires a non-empty value"));
+    }
+    if s.starts_with('-') {
+        return Err(format!("flag {flag} value '{s}' must not start with '-'"));
     }
     Ok(Some(s))
 }
@@ -200,12 +212,10 @@ pub(crate) fn cmd_live_gpu_shot(
         };
     }
 
-    let Some(shot_id) = args
-        .get("shot")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(shot_id) = (match parse_optional_string_arg(args, "shot", "--shot") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
+    }) else {
         return CommandOutcome::err(
             "live-gpu-shot",
             2,

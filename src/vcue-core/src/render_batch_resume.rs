@@ -54,11 +54,14 @@ pub fn inspect_batch_active_checkpoint(workspace_dir: &Path, machine: &str) -> R
 
 /// Explicitly discards `work/render_batch_active_<machine>.json` ONLY when
 /// `explicit_user_confirmed == true`. Never removes any already-created output files.
+/// If the checkpoint file is empty or corrupt JSON (so its `prompt_id` cannot be read), it is
+/// moved to a unique backup file under `work/` instead of being deleted, and returns
+/// `Ok((true, Some(backup_path)))`.
 pub fn discard_batch_active_checkpoint(
     workspace_dir: &Path,
     machine: &str,
     explicit_user_confirmed: bool,
-) -> Result<bool, String> {
+) -> Result<(bool, Option<PathBuf>), String> {
     if !explicit_user_confirmed {
         return Err(
             "discard active batch checkpoint refused: explicit --confirm-single-click flag is required"
@@ -67,11 +70,41 @@ pub fn discard_batch_active_checkpoint(
     }
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
     let path = active_checkpoint_path(workspace_dir, machine);
-    let existed = path.is_file();
-    if existed {
-        clear_checkpoint(&path);
+    if !path.is_file() {
+        return Ok((false, None));
     }
-    Ok(existed)
+    if load_json::<BatchActiveCheckpoint>(&path).is_err() {
+        let clean = slugify_id(machine);
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work_dir = workspace_dir.join("work");
+        let mut seq = 0u32;
+        let backup = loop {
+            let name = if seq == 0 {
+                format!("render_batch_active_{clean}.corrupt_{pid}_{nanos}.json")
+            } else {
+                format!("render_batch_active_{clean}.corrupt_{pid}_{nanos}_{seq}.json")
+            };
+            let cand = work_dir.join(name);
+            if !cand.exists() {
+                break cand;
+            }
+            seq = seq.saturating_add(1);
+        };
+        fs::rename(&path, &backup).map_err(|e| {
+            format!(
+                "preserve corrupt batch checkpoint {} -> {}: {e}",
+                path.display(),
+                backup.display()
+            )
+        })?;
+        return Ok((true, Some(backup)));
+    }
+    clear_checkpoint(&path);
+    Ok((true, None))
 }
 
 pub(crate) fn read_checkpoint(path: &Path) -> Result<Option<BatchActiveCheckpoint>, String> {
@@ -80,7 +113,7 @@ pub(crate) fn read_checkpoint(path: &Path) -> Result<Option<BatchActiveCheckpoin
     }
     load_json::<BatchActiveCheckpoint>(path)
         .map(Some)
-        .map_err(|e| format!("read {}: {e}", path.display()))
+        .map_err(|e| format!("corrupt or empty batch checkpoint {}: {e} ({BATCH_DISCARD_HINT})", path.display()))
 }
 
 pub(crate) fn write_checkpoint(path: &Path, rec: &BatchActiveCheckpoint) -> Result<(), String> {

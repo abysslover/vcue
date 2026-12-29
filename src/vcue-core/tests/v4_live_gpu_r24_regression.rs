@@ -477,3 +477,61 @@ fn r24_p2_2_m6_collision_preserves_both_and_p2_4_tmpdir_hint() {
     let err = gpu_machine_lock_path("gpu1").unwrap_err().to_string();
     assert!(err.contains("TMPDIR") && err.contains("restart"), "missing TMPDIR guidance: {err}");
 }
+
+#[test]
+fn r24_corrupt_checkpoint_moved_to_backup_on_discard_and_leading_dash_flag_values_refused() {
+    let png = minimal_png([4, 5, 6]);
+    let srv = R24Server::start(Duration::from_millis(30), png.clone());
+    let (ws, pol, tmp) = setup_ws("corrupt_and_dash", &srv.url());
+    let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
+
+    fs::create_dir_all(ws.join("pose")).unwrap();
+    let src = ws.join("pose/src.png");
+    fs::write(&src, &png).unwrap();
+    let jpath = ws.join("j.json");
+    fs::write(&jpath, json!([{"out": "o/1.png", "make": "still", "args": {"prompt": "one", "images": [src.display().to_string()], "seed": 1}}]).to_string()).unwrap();
+
+    let (ws_s, j_s, ep_s) = (ws.display().to_string(), jpath.display().to_string(), srv.url());
+
+    // 1. Corrupt / empty work/render_batch_active_gpu1.json -> refused with discard hint;
+    //    --discard-active moves it to a backup file under work/ (never deletes!) and unblocks queue.
+    let ckpt = ws.join("work/render_batch_active_gpu1.json");
+    fs::create_dir_all(ws.join("work")).unwrap();
+    fs::write(&ckpt, "{broken json").unwrap();
+
+    let blk = invoke_cli(&["render-batch-queue", "--root", &ws_s, "--jobs", &j_s, "--endpoint", &ep_s]);
+    assert!(!blk.ok);
+    assert!(blk.human_text.contains("--discard-active --confirm-single-click"));
+
+    let disc = invoke_cli(&["render-batch-queue", "--root", &ws_s, "--discard-active", "--confirm-single-click"]);
+    assert!(disc.ok, "corrupt checkpoint discard failed: {}", disc.human_text);
+    assert!(!ckpt.is_file(), "original corrupt checkpoint path must be moved away");
+    let backup_str = disc.data["corrupt_backup"].as_str().expect("must return corrupt_backup path");
+    assert_eq!(fs::read_to_string(backup_str).unwrap(), "{broken json");
+
+    // 2. Leading-dash values on identifier/path flags (`--node -dry-run`, etc.) refused with exit 2 (0 POSTs)
+    //    while prompt text starting with `-` is still accepted!
+    let dash_cases: &[&[&str]] = &[
+        &["render-batch-queue", "--root", &ws_s, "--jobs", &j_s, "--node", "-dry-run", "--endpoint", &ep_s],
+        &["live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--node", "-dry-run", "--confirm-single-click", "--endpoint", &ep_s],
+        &["live-gpu-still", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID, "--image", "pose/src.png", "--change", "x", "--node", "-dry-run", "--confirm-single-click", "--endpoint", &ep_s],
+    ];
+    for argv in dash_cases {
+        let out = invoke_cli(argv);
+        assert_eq!(out.exit_code, 2, "must refuse leading-dash value in {:?}: {}", argv, out.human_text);
+    }
+    assert_eq!(srv.posts(), 0, "0 POSTs on refused leading-dash flag values");
+
+    // Prompt text starting with `-` is exempt and passes dry-run
+    let dash_prompt = invoke_cli(&[
+        "live-gpu-still", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID,
+        "--image", "pose/src.png", "--prompt", "- quiet dusk over the valley",
+        "--confirm-single-click", "--dry-run", "--endpoint", &ep_s,
+    ]);
+    assert!(dash_prompt.ok, "prompt text starting with '-' must be allowed: {}", dash_prompt.human_text);
+
+    // Queue runs cleanly now that corrupt checkpoint was archived
+    let ok = invoke_cli(&["render-batch-queue", "--root", &ws_s, "--jobs", &j_s, "--pause-ms", "0", "--endpoint", &ep_s]);
+    assert!(ok.ok, "queue after corrupt discard must succeed: {}", ok.human_text);
+    assert!(ws.join("o/1.png").is_file());
+}

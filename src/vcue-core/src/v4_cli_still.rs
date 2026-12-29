@@ -47,7 +47,12 @@ fn collect_string_list(args: &Value, key: &str, flag: &str) -> Result<Vec<String
     Ok(out)
 }
 
-fn parse_nonempty_str_opt(args: &Value, key: &str, flag: &str) -> Result<Option<String>, String> {
+fn parse_nonempty_str_opt(
+    args: &Value,
+    key: &str,
+    flag: &str,
+    allow_leading_dash: bool,
+) -> Result<Option<String>, String> {
     let Some(val) = args.get(key) else {
         return Ok(None);
     };
@@ -58,6 +63,9 @@ fn parse_nonempty_str_opt(args: &Value, key: &str, flag: &str) -> Result<Option<
     };
     if s.is_empty() {
         return Err(format!("flag {flag} requires a non-empty value"));
+    }
+    if !allow_leading_dash && s.starts_with('-') {
+        return Err(format!("flag {flag} value '{s}' must not start with '-'"));
     }
     Ok(Some(s))
 }
@@ -158,7 +166,7 @@ pub(crate) fn cmd_live_gpu_still(
                 }
             }
         }
-        let out_jobs = match parse_nonempty_str_opt(args, "write_jobs", "--write-jobs") {
+        let out_jobs = match parse_nonempty_str_opt(args, "write_jobs", "--write-jobs", false) {
             Ok(Some(v)) => v,
             Ok(None) => {
                 return CommandOutcome::err(
@@ -180,7 +188,7 @@ pub(crate) fn cmd_live_gpu_still(
             Ok(p) => p,
             Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
         };
-        let style = match parse_nonempty_str_opt(args, "style", "--style") {
+        let style = match parse_nonempty_str_opt(args, "style", "--style", false) {
             Ok(Some(raw)) => match parse_correction_prompt_style(&raw) {
                 Ok(s) => s,
                 Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
@@ -342,7 +350,19 @@ pub(crate) fn cmd_live_gpu_still(
     }
 
     let images: Vec<PathBuf> = match collect_string_list(args, "image", "--image") {
-        Ok(v) => v.into_iter().map(PathBuf::from).collect(),
+        Ok(v) => {
+            for item in &v {
+                if item.starts_with('-') {
+                    return CommandOutcome::err(
+                        "live-gpu-still",
+                        2,
+                        opts.dry_run,
+                        format!("flag --image value '{item}' must not start with '-'"),
+                    );
+                }
+            }
+            v.into_iter().map(PathBuf::from).collect()
+        }
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
     let seed = match parse_u64_opt(args, "seed", "--seed") {
@@ -367,7 +387,7 @@ pub(crate) fn cmd_live_gpu_still(
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
 
-    let explicit_style = match parse_nonempty_str_opt(args, "style", "--style") {
+    let explicit_style = match parse_nonempty_str_opt(args, "style", "--style", false) {
         Ok(Some(raw)) => match parse_correction_prompt_style(&raw) {
             Ok(s) => Some(s),
             Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
@@ -376,15 +396,15 @@ pub(crate) fn cmd_live_gpu_still(
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
 
-    let pf_opt = match parse_nonempty_str_opt(args, "prompt_file", "--prompt-file") {
+    let pf_opt = match parse_nonempty_str_opt(args, "prompt_file", "--prompt-file", false) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    let change_opt = match parse_nonempty_str_opt(args, "change", "--change") {
+    let change_opt = match parse_nonempty_str_opt(args, "change", "--change", true) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    let prompt_opt = match parse_nonempty_str_opt(args, "prompt", "--prompt") {
+    let prompt_opt = match parse_nonempty_str_opt(args, "prompt", "--prompt", true) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
@@ -420,11 +440,11 @@ pub(crate) fn cmd_live_gpu_still(
     let mut req = SingleLiveStillRequest::new(images, seed).with_explicit_user_click();
     req.width = width;
     req.height = height;
-    req.shot_id = match parse_nonempty_str_opt(args, "shot", "--shot") {
+    req.shot_id = match parse_nonempty_str_opt(args, "shot", "--shot", false) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    req.out_path = match parse_nonempty_str_opt(args, "out", "--out") {
+    req.out_path = match parse_nonempty_str_opt(args, "out", "--out", false) {
         Ok(v) => v.map(PathBuf::from),
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
@@ -439,7 +459,7 @@ pub(crate) fn cmd_live_gpu_still(
         req.prompt_style = CorrectionPromptStyle::Verbatim;
     }
 
-    match parse_nonempty_str_opt(args, "node", "--node") {
+    match parse_nonempty_str_opt(args, "node", "--node", false) {
         Ok(Some(node)) => req.target_node_id = node,
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
@@ -462,7 +482,7 @@ pub(crate) fn cmd_live_gpu_still(
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     }
-    match parse_nonempty_str_opt(args, "endpoint", "--endpoint") {
+    match parse_nonempty_str_opt(args, "endpoint", "--endpoint", false) {
         Ok(Some(ep)) => req = req.with_approved_endpoint(ep),
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
