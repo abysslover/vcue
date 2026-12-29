@@ -1,5 +1,5 @@
 //! R59 (v0.0.45) End-to-end binary CLI tests for best-effort stderr warning emission:
-//! 1. When `stderr` is `/dev/full` (ENOSPC) or a broken pipe (closed reader -> SIGPIPE/EPIPE),
+//! 1. When `stderr` is `/dev/full` (ENOSPC) or a broken pipe (closed reader -> EPIPE),
 //!    both `vcue live-gpu-shot` and `vcue render-batch-queue` still complete rendering with
 //!    exit code 0, valid JSON stdout, and the expected output MP4 files.
 //! 2. When `stderr` is writable, the exact 20-step voice silence warning is emitted once before

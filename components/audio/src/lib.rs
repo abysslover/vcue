@@ -15,6 +15,7 @@ pub mod ducking;
 pub mod lip_gate;
 pub mod metrics;
 pub mod playback;
+mod playback_sink;
 mod playback_stream;
 pub mod prefilter;
 pub mod sync;

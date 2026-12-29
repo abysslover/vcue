@@ -270,7 +270,7 @@ impl ChapterAudioPlayer {
             stream_start_frame: 0,
             loop_range: None,
             source: None,
-            shared: Arc::new(SharedControl::new(clamped_fps)),
+            shared: Arc::new(SharedControl::new(clamped_fps, backend)),
             worker: None,
             custom_command: None,
         }
@@ -374,6 +374,7 @@ impl ChapterAudioPlayer {
         self.loop_range = loop_range;
         self.stream_start_frame = clamped_start;
         self.shared.reset_for_play();
+        self.shared.set_active_backend(self.backend);
         self.shared.set_error(None);
         self.shared
             .current_frame
@@ -424,6 +425,7 @@ impl ChapterAudioPlayer {
                     backend,
                     custom_cmd,
                     source,
+                    clamped_start,
                     start_sample,
                     loop_samples,
                     fps,
@@ -561,7 +563,7 @@ impl ChapterAudioPlayer {
             }
         };
         AudioPlaybackState {
-            backend: self.backend,
+            backend: self.shared.active_backend(),
             is_playing,
             muted: self.shared.muted.load(Ordering::SeqCst),
             sample_rate: PLAYBACK_SAMPLE_RATE,
@@ -583,7 +585,7 @@ impl ChapterAudioPlayer {
 
     /// Human-readable Korean label describing the active audio sink backend.
     pub fn backend_label_ko(&self) -> &'static str {
-        self.backend.label_ko()
+        self.shared.active_backend().label_ko()
     }
 
     fn stop_worker(&mut self) {

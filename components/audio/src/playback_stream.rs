@@ -1,38 +1,30 @@
-//! Bounded-memory PCM16LE streaming chunk decoder, child process reaper, and feeder thread
+//! Audio master clock, shared control state, and streaming feeder thread
 //! for [`crate::playback::ChapterAudioPlayer`].
 
 use crate::playback::{AudioSinkBackend, PLAYBACK_CHANNELS, PLAYBACK_SAMPLE_RATE, STREAM_CHUNK_FRAMES};
-use crate::wav::{read_wav_frames_f32, WavHeader};
-use crate::{AudioError, AudioResult};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+pub(crate) use crate::playback_sink::PlaybackSource;
+use crate::playback_sink::{ChildProcessGuard, ChunkDecoder};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) const NO_PENDING_SEEK: u64 = u64::MAX;
 
-#[derive(Clone)]
-pub(crate) enum PlaybackSource {
-    WavFile {
-        path: PathBuf,
-        header: WavHeader,
-        total_out_frames: u64,
-    },
-    Stereo48kPcm16 {
-        samples: Arc<Vec<i16>>,
-        total_out_frames: u64,
-    },
+fn encode_backend(backend: AudioSinkBackend) -> u8 {
+    match backend {
+        AudioSinkBackend::NullHeadless => 0,
+        AudioSinkBackend::PwCat => 1,
+        AudioSinkBackend::Pacat => 2,
+        AudioSinkBackend::Aplay => 3,
+    }
 }
 
-impl PlaybackSource {
-    pub(crate) fn total_out_frames(&self) -> u64 {
-        match self {
-            PlaybackSource::WavFile { total_out_frames, .. }
-            | PlaybackSource::Stereo48kPcm16 { total_out_frames, .. } => *total_out_frames,
-        }
+fn decode_backend(raw: u8) -> AudioSinkBackend {
+    match raw {
+        1 => AudioSinkBackend::PwCat,
+        2 => AudioSinkBackend::Pacat,
+        3 => AudioSinkBackend::Aplay,
+        _ => AudioSinkBackend::NullHeadless,
     }
 }
 
@@ -206,6 +198,32 @@ impl AudioMasterClock {
         }
     }
 
+    /// Re-anchor the pipe master clock when falling back from `pw-cat` to `pacat` so buffered
+    /// chunks that were never played by `pw-cat` are discarded from the clock without clobbering
+    /// any concurrent user seek that already bumped `generation`.
+    pub(crate) fn reset_for_pipe_fallback(
+        &mut self,
+        expected_generation: u64,
+        fallback_frame: u32,
+        fallback_sample: u64,
+    ) -> (u64, u32, u64, Instant) {
+        let now = Instant::now();
+        if self.generation == expected_generation {
+            self.stream_start_frame = fallback_frame;
+            self.anchor_sample = fallback_sample;
+        }
+        self.clock_anchor_instant = now;
+        self.pipe_written_samples = 0;
+        self.pipe_last_chunk_samples = 0;
+        self.pipe_last_chunk_instant = now;
+        (
+            self.generation,
+            self.stream_start_frame,
+            self.anchor_sample,
+            now,
+        )
+    }
+
     pub(crate) fn elapsed_samples_at(&self, now: Instant) -> u64 {
         if self.pipe_sink_mode {
             let since_chunk = now.saturating_duration_since(self.pipe_last_chunk_instant);
@@ -243,6 +261,7 @@ pub(crate) struct SharedControl {
     pub(crate) seek_target_sample: AtomicU64,
     pub(crate) current_frame: AtomicU32,
     pub(crate) is_playing: AtomicBool,
+    active_backend: AtomicU8,
     pub(crate) samples_emitted: Arc<AtomicU64>,
     pub(crate) loop_revolutions: Arc<AtomicU64>,
     pub(crate) clock: Mutex<AudioMasterClock>,
@@ -252,13 +271,14 @@ pub(crate) struct SharedControl {
 }
 
 impl SharedControl {
-    pub(crate) fn new(fps: u32) -> Self {
+    pub(crate) fn new(fps: u32, backend: AudioSinkBackend) -> Self {
         Self {
             stop_flag: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             seek_target_sample: AtomicU64::new(NO_PENDING_SEEK),
             current_frame: AtomicU32::new(0),
             is_playing: AtomicBool::new(false),
+            active_backend: AtomicU8::new(encode_backend(backend)),
             samples_emitted: Arc::new(AtomicU64::new(0)),
             loop_revolutions: Arc::new(AtomicU64::new(0)),
             clock: Mutex::new(AudioMasterClock::new(fps)),
@@ -266,6 +286,15 @@ impl SharedControl {
             wake_seq: Mutex::new(0),
             wake_cv: Condvar::new(),
         }
+    }
+
+    pub(crate) fn active_backend(&self) -> AudioSinkBackend {
+        decode_backend(self.active_backend.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn set_active_backend(&self, backend: AudioSinkBackend) {
+        self.active_backend
+            .store(encode_backend(backend), Ordering::SeqCst);
     }
 
     pub(crate) fn set_error(&self, err: Option<String>) {
@@ -336,95 +365,6 @@ impl SharedControl {
     }
 }
 
-/// RAII guard guaranteeing spawned audio child processes are closed, killed, and reaped.
-struct ChildProcessGuard {
-    program: String,
-    stdin: Option<ChildStdin>,
-    stderr: Option<ChildStderr>,
-    child: Option<Child>,
-}
-
-impl ChildProcessGuard {
-    fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("failed to spawn audio backend '{program}': {e}"))?;
-        let stdin = child.stdin.take();
-        let stderr = child.stderr.take();
-        Ok(Self {
-            program: program.to_string(),
-            stdin,
-            stderr,
-            child: Some(child),
-        })
-    }
-
-    fn write_all(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
-        if let Some(ref mut stdin) = self.stdin {
-            stdin.write_all(bytes)
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "audio backend stdin closed",
-            ))
-        }
-    }
-
-    fn drain_error_detail(&mut self, write_err: &std::io::Error) -> String {
-        let _ = self.stdin.take();
-        let mut exit_note = String::new();
-        if let Some(ref mut child) = self.child {
-            for _ in 0..5 {
-                if let Ok(Some(st)) = child.try_wait() {
-                    exit_note = format!(" (exit {st})");
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        let mut stderr_line = String::new();
-        if let Some(mut err_pipe) = self.stderr.take() {
-            let mut buf = [0u8; 256];
-            if let Ok(n) = err_pipe.read(&mut buf) {
-                stderr_line = String::from_utf8_lossy(&buf[..n])
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-            }
-        }
-        if stderr_line.is_empty() {
-            format!("audio backend '{}' failed{exit_note}: {write_err}", self.program)
-        } else {
-            format!("audio backend '{}' failed{exit_note}: {stderr_line}", self.program)
-        }
-    }
-
-    fn shutdown(&mut self) {
-        let _ = self.stdin.take();
-        if let Some(mut child) = self.child.take() {
-            match child.try_wait() {
-                Ok(Some(_)) => {}
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
-    }
-}
-
-impl Drop for ChildProcessGuard {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
 pub(crate) fn frame_to_sample(frame: u32, fps: u32) -> u64 {
     let f = fps.max(1) as f64;
     (((frame as f64) * (PLAYBACK_SAMPLE_RATE as f64)) / f)
@@ -442,134 +382,67 @@ pub(crate) fn sample_to_frame(sample: u64, fps: u32, total_frames_video: u32) ->
     raw.min(total_frames_video.saturating_sub(1))
 }
 
-struct ChunkDecoder {
-    source: PlaybackSource,
-    file: Option<File>,
-    path_label: String,
-    raw_buf: Vec<u8>,
-    f32_buf: Vec<f32>,
-}
+#[allow(clippy::too_many_arguments)]
+fn switch_to_pacat_fallback(
+    proc_guard: &mut ChildProcessGuard,
+    pw_detail: String,
+    prior_pwcat_error: &mut Option<String>,
+    bytes_written_to_sink: &mut u64,
+    cursor: &mut u64,
+    fallback_start_sample: &mut u64,
+    fallback_start_frame: &mut u32,
+    local_generation: &mut u64,
+    anchor_instant: &mut Instant,
+    emitted_since_anchor: &mut u64,
+    total_out: u64,
+    fps: u32,
+    total_frames_video: u32,
+    shared: &SharedControl,
+) -> Result<(), String> {
+    proc_guard.shutdown();
+    let Some((fb_p, fb_a)) =
+        AudioSinkBackend::Pacat.command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
+    else {
+        return Err(pw_detail);
+    };
+    let fb = ChildProcessGuard::spawn(fb_p, &fb_a)
+        .map_err(|fb_err| format!("{pw_detail}; fallback {fb_err}"))?;
 
-impl ChunkDecoder {
-    fn open(source: PlaybackSource) -> AudioResult<Self> {
-        let (file, path_label) = match &source {
-            PlaybackSource::WavFile { path, .. } => {
-                let f = File::open(path).map_err(|source_err| AudioError::Io {
-                    path: path.display().to_string(),
-                    source: source_err,
-                })?;
-                (Some(f), path.display().to_string())
-            }
-            PlaybackSource::Stereo48kPcm16 { .. } => (None, "<memory-pcm16>".to_string()),
-        };
-        Ok(Self {
-            source,
-            file,
-            path_label,
-            raw_buf: Vec::with_capacity(STREAM_CHUNK_FRAMES * 4),
-            f32_buf: Vec::with_capacity(STREAM_CHUNK_FRAMES * 2),
-        })
+    *proc_guard = fb;
+    shared.set_active_backend(AudioSinkBackend::Pacat);
+    *prior_pwcat_error = Some(pw_detail);
+    *bytes_written_to_sink = 0;
+
+    let late_seek = shared
+        .seek_target_sample
+        .swap(NO_PENDING_SEEK, Ordering::SeqCst);
+    if late_seek != NO_PENDING_SEEK {
+        *fallback_start_sample = late_seek.min(total_out);
+        *fallback_start_frame = sample_to_frame(*fallback_start_sample, fps, total_frames_video);
     }
 
-    fn read_chunk(
-        &mut self,
-        out_start: u64,
-        max_frames: usize,
-        muted: bool,
-        out_bytes: &mut Vec<u8>,
-    ) -> AudioResult<usize> {
-        out_bytes.clear();
-        let total_out = self.source.total_out_frames();
-        if out_start >= total_out || max_frames == 0 {
-            return Ok(0);
-        }
-        let frames = (total_out - out_start).min(max_frames as u64) as usize;
-        let byte_count = frames * 4;
-        if muted {
-            out_bytes.resize(byte_count, 0);
-            return Ok(frames);
-        }
-
-        match &self.source {
-            PlaybackSource::Stereo48kPcm16 { samples, .. } => {
-                out_bytes.reserve(byte_count);
-                let start_idx = (out_start as usize) * 2;
-                let end_idx = (start_idx + frames * 2).min(samples.len());
-                for &s in &samples[start_idx..end_idx] {
-                    out_bytes.extend_from_slice(&s.to_le_bytes());
-                }
-                Ok((end_idx - start_idx) / 2)
-            }
-            PlaybackSource::WavFile { header, .. } => {
-                let file = self.file.as_mut().ok_or_else(|| {
-                    AudioError::Playback("WAV file handle unexpectedly closed".to_string())
-                })?;
-                if header.sample_rate == PLAYBACK_SAMPLE_RATE
-                    && header.channels == 2
-                    && header.format_tag == 1
-                    && header.bits_per_sample == 16
-                {
-                    out_bytes.resize(byte_count, 0);
-                    let pos = header.data_offset + out_start * 4;
-                    file.seek(SeekFrom::Start(pos))
-                        .map_err(|source| AudioError::Io {
-                            path: self.path_label.clone(),
-                            source,
-                        })?;
-                    file.read_exact(out_bytes).map_err(|source| AudioError::Io {
-                        path: self.path_label.clone(),
-                        source,
-                    })?;
-                    return Ok(frames);
-                }
-
-                let ratio = (header.sample_rate as f64) / (PLAYBACK_SAMPLE_RATE as f64);
-                let src_start = ((out_start as f64) * ratio).floor().max(0.0) as u64;
-                let src_end_est = (((out_start + frames as u64) as f64) * ratio).ceil() as u64 + 2;
-                let src_count = src_end_est
-                    .min(header.total_frames)
-                    .saturating_sub(src_start)
-                    .max(1) as usize;
-                let read_src = read_wav_frames_f32(
-                    file,
-                    &self.path_label,
-                    header,
-                    src_start,
-                    src_count,
-                    &mut self.raw_buf,
-                    &mut self.f32_buf,
-                )?;
-                if read_src == 0 {
-                    return Ok(0);
-                }
-                let src_ch = header.channels as usize;
-                out_bytes.reserve(byte_count);
-                for f in 0..frames {
-                    let src_pos = ((out_start + f as u64) as f64) * ratio - (src_start as f64);
-                    let i0 = (src_pos.floor().max(0.0) as usize).min(read_src - 1);
-                    let i1 = (i0 + 1).min(read_src - 1);
-                    let frac = (src_pos - (i0 as f64)).clamp(0.0, 1.0) as f32;
-                    let (l0, r0) = extract_stereo(&self.f32_buf, i0, src_ch);
-                    let (l1, r1) = extract_stereo(&self.f32_buf, i1, src_ch);
-                    let l = ((l0 + (l1 - l0) * frac).clamp(-1.0, 1.0) * 32767.0).round() as i16;
-                    let r = ((r0 + (r1 - r0) * frac).clamp(-1.0, 1.0) * 32767.0).round() as i16;
-                    out_bytes.extend_from_slice(&l.to_le_bytes());
-                    out_bytes.extend_from_slice(&r.to_le_bytes());
-                }
-                Ok(frames)
-            }
-        }
-    }
-}
-
-fn extract_stereo(buf: &[f32], frame_idx: usize, channels: usize) -> (f32, f32) {
-    let base = frame_idx * channels;
-    if channels == 1 {
-        let s = buf[base];
-        (s, s)
+    if let Ok(mut clk) = shared.clock.lock() {
+        let (gen, sf, ss, now) = clk.reset_for_pipe_fallback(
+            *local_generation,
+            *fallback_start_frame,
+            *fallback_start_sample,
+        );
+        *local_generation = gen;
+        *fallback_start_frame = sf;
+        *fallback_start_sample = ss.min(total_out);
+        *anchor_instant = now;
     } else {
-        (buf[base], buf[base + 1])
+        *anchor_instant = Instant::now();
     }
+
+    *cursor = *fallback_start_sample;
+    *emitted_since_anchor = 0;
+    shared.samples_emitted.store(0, Ordering::SeqCst);
+    shared.loop_revolutions.store(0, Ordering::SeqCst);
+    shared
+        .current_frame
+        .store(*fallback_start_frame, Ordering::SeqCst);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -577,6 +450,7 @@ pub(crate) fn run_feeder_thread(
     backend: AudioSinkBackend,
     custom_cmd: Option<(String, Vec<String>)>,
     source: PlaybackSource,
+    start_frame: u32,
     start_sample: u64,
     loop_samples: Option<(u64, u64)>,
     fps: u32,
@@ -596,6 +470,7 @@ pub(crate) fn run_feeder_thread(
     };
 
     let mut tried_pacat_fallback = custom_cmd.is_some() || backend != AudioSinkBackend::PwCat;
+    let mut prior_pwcat_error: Option<String> = None;
     let mut sink_proc: Option<ChildProcessGuard> = if let Some((prog, args)) = custom_cmd {
         match ChildProcessGuard::spawn(&prog, &args) {
             Ok(g) => Some(g),
@@ -617,7 +492,11 @@ pub(crate) fn run_feeder_thread(
                         .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
                     {
                         match ChildProcessGuard::spawn(fb_p, &fb_a) {
-                            Ok(g) => Some(g),
+                            Ok(g) => {
+                                shared.set_active_backend(AudioSinkBackend::Pacat);
+                                prior_pwcat_error = Some(err);
+                                Some(g)
+                            }
                             Err(e2) => {
                                 shared.set_error(Some(format!("{err}; fallback {e2}")));
                                 shared.is_playing.store(false, Ordering::SeqCst);
@@ -641,11 +520,13 @@ pub(crate) fn run_feeder_thread(
     };
 
     let mut cursor = start_sample.min(total_out);
+    let mut fallback_start_sample = cursor;
+    let mut fallback_start_frame = start_frame;
     let mut chunk_bytes: Vec<u8> = Vec::with_capacity(STREAM_CHUNK_FRAMES * 4);
     let mut local_generation = initial_generation;
     let mut anchor_instant = initial_anchor_instant;
     let mut emitted_since_anchor: u64 = 0;
-    let mut chunks_written: u64 = 0;
+    let mut bytes_written_to_sink: u64 = 0;
 
     while !shared.stop_flag.load(Ordering::SeqCst) {
         let pending_seek = shared
@@ -653,12 +534,15 @@ pub(crate) fn run_feeder_thread(
             .swap(NO_PENDING_SEEK, Ordering::SeqCst);
         if pending_seek != NO_PENDING_SEEK {
             cursor = pending_seek.min(total_out);
+            fallback_start_sample = cursor;
             emitted_since_anchor = 0;
             if let Ok(clk) = shared.clock.lock() {
                 local_generation = clk.generation;
                 anchor_instant = clk.clock_anchor_instant;
+                fallback_start_frame = clk.stream_start_frame;
             } else {
                 anchor_instant = Instant::now();
+                fallback_start_frame = sample_to_frame(cursor, fps, total_frames_video);
             }
         }
 
@@ -676,9 +560,56 @@ pub(crate) fn run_feeder_thread(
             if let Some((ls, _)) = loop_samples {
                 cursor = ls;
                 continue;
-            } else {
-                break;
             }
+            if let Some(ref mut proc_guard) = sink_proc {
+                if !shared.stop_flag.load(Ordering::SeqCst) && bytes_written_to_sink > 0 {
+                    let pipe_cap = proc_guard.pipe_capacity_bytes();
+                    let within_startup_pipe = bytes_written_to_sink <= pipe_cap;
+                    // Bounded, stop-interruptible EOF drain (~341ms max 64 KiB pipe + margin)
+                    // so fast/real sinks flush buffered tail PCM and short clips still catch
+                    // startup connection failures.
+                    let max_wait = Duration::from_millis(450);
+                    if let Some(detail) = proc_guard.wait_eof_startup_check(&shared, max_wait) {
+                        if within_startup_pipe && !tried_pacat_fallback {
+                            tried_pacat_fallback = true;
+                            match switch_to_pacat_fallback(
+                                proc_guard,
+                                detail,
+                                &mut prior_pwcat_error,
+                                &mut bytes_written_to_sink,
+                                &mut cursor,
+                                &mut fallback_start_sample,
+                                &mut fallback_start_frame,
+                                &mut local_generation,
+                                &mut anchor_instant,
+                                &mut emitted_since_anchor,
+                                total_out,
+                                fps,
+                                total_frames_video,
+                                &shared,
+                            ) {
+                                Ok(()) => continue,
+                                Err(combined) => {
+                                    shared.set_error(Some(combined));
+                                    break;
+                                }
+                            }
+                        } else {
+                            let full_err = if within_startup_pipe {
+                                match prior_pwcat_error.take() {
+                                    Some(pw_err) => format!("{pw_err}; fallback {detail}"),
+                                    None => detail,
+                                }
+                            } else {
+                                detail
+                            };
+                            shared.set_error(Some(full_err));
+                            break;
+                        }
+                    }
+                }
+            }
+            break;
         }
 
         let want_frames = (end_bound - cursor).min(STREAM_CHUNK_FRAMES as u64) as usize;
@@ -702,35 +633,48 @@ pub(crate) fn run_feeder_thread(
         if let Some(ref mut proc_guard) = sink_proc {
             if let Err(e) = proc_guard.write_all(&chunk_bytes) {
                 if !shared.stop_flag.load(Ordering::SeqCst) {
-                    let detail = proc_guard.drain_error_detail(&e);
-                    if chunks_written == 0 && !tried_pacat_fallback {
+                    let pipe_cap = proc_guard.pipe_capacity_bytes();
+                    let detail = proc_guard.drain_error_detail(Some(&e));
+                    if !tried_pacat_fallback && bytes_written_to_sink <= pipe_cap {
                         tried_pacat_fallback = true;
-                        proc_guard.shutdown();
-                        if let Some((fb_p, fb_a)) = AudioSinkBackend::Pacat
-                            .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
-                        {
-                            if let Ok(mut fb) = ChildProcessGuard::spawn(fb_p, &fb_a) {
-                                if fb.write_all(&chunk_bytes).is_ok() {
-                                    *proc_guard = fb;
-                                    chunks_written = 1;
-                                    let now = Instant::now();
-                                    shared.samples_emitted.fetch_add(chunk_frames_u64, Ordering::SeqCst);
-                                    if let Ok(mut clk) = shared.clock.lock() {
-                                        clk.record_pipe_chunk(local_generation, chunk_frames_u64, now);
-                                    }
-                                    cursor = cursor.saturating_add(chunk_frames_u64);
-                                    continue;
-                                } else {
-                                    fb.shutdown();
-                                }
+                        match switch_to_pacat_fallback(
+                            proc_guard,
+                            detail,
+                            &mut prior_pwcat_error,
+                            &mut bytes_written_to_sink,
+                            &mut cursor,
+                            &mut fallback_start_sample,
+                            &mut fallback_start_frame,
+                            &mut local_generation,
+                            &mut anchor_instant,
+                            &mut emitted_since_anchor,
+                            total_out,
+                            fps,
+                            total_frames_video,
+                            &shared,
+                        ) {
+                            Ok(()) => continue,
+                            Err(combined) => {
+                                shared.set_error(Some(combined));
+                                break;
                             }
                         }
                     }
-                    shared.set_error(Some(detail));
+                    let full_err = if let Some(pw_err) = prior_pwcat_error.take() {
+                        if bytes_written_to_sink <= pipe_cap {
+                            format!("{pw_err}; fallback {detail}")
+                        } else {
+                            detail
+                        }
+                    } else {
+                        detail
+                    };
+                    shared.set_error(Some(full_err));
                 }
                 break;
             }
-            chunks_written = chunks_written.saturating_add(1);
+            bytes_written_to_sink =
+                bytes_written_to_sink.saturating_add(chunk_bytes.len() as u64);
             let write_done_instant = Instant::now();
             shared
                 .samples_emitted

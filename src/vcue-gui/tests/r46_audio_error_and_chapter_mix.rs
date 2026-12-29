@@ -194,3 +194,98 @@ fn chapter_audio_reloads_mix_after_shot_play_and_survives_external_video_save() 
     drop(s);
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn gui_toggle_play_falls_back_to_pacat_without_blocking_ui_thread() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ws = temp_dir("gui_pacat_fb");
+    create_gen09_sample_project(&ws).expect("create sample");
+    let fakebin = ws.join("fakebin");
+    fs::create_dir_all(&fakebin).expect("mkdir fakebin");
+    let release = ws.join("release_pwcat");
+    let pw_log = ws.join("pwcat_called.log");
+    let pa_log = ws.join("pacat_called.log");
+
+    write_exec(
+        &fakebin.join("pw-cat"),
+        &format!(
+            "#!/bin/sh\necho \"$$\" >> '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\necho 'error: pw_context_connect() failed: Host is down' >&2\nexit 1\n",
+            pw_log.display(),
+            release.display()
+        ),
+    );
+    write_exec(
+        &fakebin.join("pacat"),
+        &format!(
+            "#!/bin/sh\necho \"$$\" >> '{}'\nwhile true; do\n  n=$(dd bs=16384 count=1 2>/dev/null | wc -c)\n  [ \"$n\" -eq 0 ] && break\n  sleep 0.05\ndone\n",
+            pa_log.display()
+        ),
+    );
+    let _env = AudioEnvGuard::set(&fakebin);
+
+    let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("en"));
+    s.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    s.apply_action(Action::SelectShot(0));
+
+    struct ReleaseOnDrop(PathBuf);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::write(&self.0, b"drop-release");
+        }
+    }
+    let _release_guard = ReleaseOnDrop(release.clone());
+
+    let t0 = Instant::now();
+    s.apply_action(Action::TogglePlay);
+    // `$release` does not exist yet, so returning here proves TogglePlay never waits for pw-cat.
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "TogglePlay must not block UI thread while pw-cat connects: {:?}",
+        t0.elapsed()
+    );
+
+    // Wait until pw-cat spawned and feeder buffered bytes into its stdin pipe, then release pw-cat.
+    let w0 = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < w0
+        && fs::read_to_string(&pw_log)
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(60));
+    fs::write(&release, b"go").expect("release pw-cat");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        s.poll_background_tasks();
+        if s.audio_player.state().backend == vcue_audio::AudioSinkBackend::Pacat
+            && s.audio_player.state().is_playing
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        s.audio_player.state().backend,
+        vcue_audio::AudioSinkBackend::Pacat,
+        "GUI player must fall back to pacat; status={}",
+        s.status_line
+    );
+    assert!(s.audio_player.state().is_playing);
+    assert!(
+        !s.status_line.contains("Audio error:"),
+        "successful fallback must not display an Audio error: {}",
+        s.status_line
+    );
+    let pa_runs = fs::read_to_string(&pa_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(pa_runs, 1, "pacat should be spawned once");
+
+    s.apply_action(Action::TogglePlay);
+    drop(s);
+    let _ = fs::remove_dir_all(&ws);
+}
