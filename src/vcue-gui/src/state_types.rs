@@ -174,6 +174,7 @@ pub struct BgmUiState {
     pub candidate_scroll: usize,
     pub is_chapter_mix: bool,
     pub preview_label: String,
+    pub audio_content_gen: u64,
     pub chapter_mix_cache_gen: Option<u64>,
     pub chapter_mix_track_key: Option<(bool, i32, bool, i32)>,
     pub chapter_mix_path: Option<PathBuf>,

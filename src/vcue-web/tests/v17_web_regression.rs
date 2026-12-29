@@ -180,6 +180,7 @@ fn v17_web_watch_speaker_display_and_js_fixes() {
         "video.review.clear_range",
         "video.review.copy_ref",
         "video.review.jump_btn",
+        "S.pendingFocusRemark",
     ] {
         assert!(js.contains(needle), "missing V17 fix '{needle}' in /app.js");
     }

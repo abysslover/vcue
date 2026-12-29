@@ -576,6 +576,11 @@ impl ChapterAudioPlayer {
         }
     }
 
+    /// Consume and return the latest audio backend error, if any.
+    pub fn take_last_error(&self) -> Option<String> {
+        self.shared.take_error()
+    }
+
     /// Human-readable Korean label describing the active audio sink backend.
     pub fn backend_label_ko(&self) -> &'static str {
         self.backend.label_ko()

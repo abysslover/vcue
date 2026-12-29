@@ -68,6 +68,7 @@ impl WorkbenchState {
         }
         self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
         self.history.playhead_frame = self.playhead_frame;
+        self.async_ui.history_save_worker.cancel_pending_and_wait();
         let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
         if let Ok(mut bytes) = serde_json::to_vec_pretty(&self.history) {
             bytes.push(b'\n');

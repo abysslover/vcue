@@ -221,6 +221,7 @@
   "footer.summary": "{running}개 생성 중, {review}개 확인 필요",
   "footer.shortcuts": "1-7 탭 | Space 재생 | </> 1프레임 | M 표시 | Z 되돌리기 | D 진단 | Esc 취소",
   "status.ready": "준비 완료",
+  "status.paused": "일시정지됨",
   "status.saved": "저장됨",
   "status.autosaved": "자동 저장됨",
   "status.unsaved": "저장 안 됨",

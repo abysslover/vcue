@@ -563,6 +563,7 @@ pub const JS_CORE: &str = r#####"(function () {
     } else if (S.activeTab === "watch") {
       main.innerHTML = window.VCUE.renderWatchTab();
       if (window.VCUE.afterRenderWatchTab) window.VCUE.afterRenderWatchTab();
+      if (S.pendingFocusRemark) { const r = document.getElementById("watch-remark-input"); if (r) { S.pendingFocusRemark = false; r.focus(); } }
     } else if (S.activeTab === "plan") {
       if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderPlanTab();
@@ -762,10 +763,10 @@ pub const JS_CORE: &str = r#####"(function () {
         ev.preventDefault();
         const curRem = document.getElementById("watch-remark-input");
         if (curRem) { curRem.focus(); return; }
+        S.pendingFocusRemark = true;
         S.activeTab = "watch";
         if (window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData();
         render();
-        setTimeout(() => { const r = document.getElementById("watch-remark-input"); if (r) r.focus(); }, 0);
         return;
       }
       if ((ev.ctrlKey || ev.metaKey) && !isEditableTarget(ev.target)) {

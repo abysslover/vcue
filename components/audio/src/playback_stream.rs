@@ -7,7 +7,7 @@ use crate::{AudioError, AudioResult};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -278,6 +278,10 @@ impl SharedControl {
         self.last_error.lock().ok().and_then(|g| g.clone())
     }
 
+    pub(crate) fn take_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|mut g| g.take())
+    }
+
     pub(crate) fn signal_stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
         if let Ok(mut seq) = self.wake_seq.lock() {
@@ -334,7 +338,9 @@ impl SharedControl {
 
 /// RAII guard guaranteeing spawned audio child processes are closed, killed, and reaped.
 struct ChildProcessGuard {
+    program: String,
     stdin: Option<ChildStdin>,
+    stderr: Option<ChildStderr>,
     child: Option<Child>,
 }
 
@@ -344,12 +350,15 @@ impl ChildProcessGuard {
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("failed to spawn audio backend '{program}': {e}"))?;
         let stdin = child.stdin.take();
+        let stderr = child.stderr.take();
         Ok(Self {
+            program: program.to_string(),
             stdin,
+            stderr,
             child: Some(child),
         })
     }
@@ -362,6 +371,37 @@ impl ChildProcessGuard {
                 std::io::ErrorKind::BrokenPipe,
                 "audio backend stdin closed",
             ))
+        }
+    }
+
+    fn drain_error_detail(&mut self, write_err: &std::io::Error) -> String {
+        let _ = self.stdin.take();
+        let mut exit_note = String::new();
+        if let Some(ref mut child) = self.child {
+            for _ in 0..5 {
+                if let Ok(Some(st)) = child.try_wait() {
+                    exit_note = format!(" (exit {st})");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let mut stderr_line = String::new();
+        if let Some(mut err_pipe) = self.stderr.take() {
+            let mut buf = [0u8; 256];
+            if let Ok(n) = err_pipe.read(&mut buf) {
+                stderr_line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            }
+        }
+        if stderr_line.is_empty() {
+            format!("audio backend '{}' failed{exit_note}: {write_err}", self.program)
+        } else {
+            format!("audio backend '{}' failed{exit_note}: {stderr_line}", self.program)
         }
     }
 
@@ -555,6 +595,7 @@ pub(crate) fn run_feeder_thread(
         }
     };
 
+    let mut tried_pacat_fallback = custom_cmd.is_some() || backend != AudioSinkBackend::PwCat;
     let mut sink_proc: Option<ChildProcessGuard> = if let Some((prog, args)) = custom_cmd {
         match ChildProcessGuard::spawn(&prog, &args) {
             Ok(g) => Some(g),
@@ -570,9 +611,29 @@ pub(crate) fn run_feeder_thread(
         match ChildProcessGuard::spawn(prog, &args) {
             Ok(g) => Some(g),
             Err(err) => {
-                shared.set_error(Some(err));
-                shared.is_playing.store(false, Ordering::SeqCst);
-                return;
+                if !tried_pacat_fallback {
+                    tried_pacat_fallback = true;
+                    if let Some((fb_p, fb_a)) = AudioSinkBackend::Pacat
+                        .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
+                    {
+                        match ChildProcessGuard::spawn(fb_p, &fb_a) {
+                            Ok(g) => Some(g),
+                            Err(e2) => {
+                                shared.set_error(Some(format!("{err}; fallback {e2}")));
+                                shared.is_playing.store(false, Ordering::SeqCst);
+                                return;
+                            }
+                        }
+                    } else {
+                        shared.set_error(Some(err));
+                        shared.is_playing.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                } else {
+                    shared.set_error(Some(err));
+                    shared.is_playing.store(false, Ordering::SeqCst);
+                    return;
+                }
             }
         }
     } else {
@@ -584,6 +645,7 @@ pub(crate) fn run_feeder_thread(
     let mut local_generation = initial_generation;
     let mut anchor_instant = initial_anchor_instant;
     let mut emitted_since_anchor: u64 = 0;
+    let mut chunks_written: u64 = 0;
 
     while !shared.stop_flag.load(Ordering::SeqCst) {
         let pending_seek = shared
@@ -640,10 +702,35 @@ pub(crate) fn run_feeder_thread(
         if let Some(ref mut proc_guard) = sink_proc {
             if let Err(e) = proc_guard.write_all(&chunk_bytes) {
                 if !shared.stop_flag.load(Ordering::SeqCst) {
-                    shared.set_error(Some(format!("audio sink pipe error: {e}")));
+                    let detail = proc_guard.drain_error_detail(&e);
+                    if chunks_written == 0 && !tried_pacat_fallback {
+                        tried_pacat_fallback = true;
+                        proc_guard.shutdown();
+                        if let Some((fb_p, fb_a)) = AudioSinkBackend::Pacat
+                            .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
+                        {
+                            if let Ok(mut fb) = ChildProcessGuard::spawn(fb_p, &fb_a) {
+                                if fb.write_all(&chunk_bytes).is_ok() {
+                                    *proc_guard = fb;
+                                    chunks_written = 1;
+                                    let now = Instant::now();
+                                    shared.samples_emitted.fetch_add(chunk_frames_u64, Ordering::SeqCst);
+                                    if let Ok(mut clk) = shared.clock.lock() {
+                                        clk.record_pipe_chunk(local_generation, chunk_frames_u64, now);
+                                    }
+                                    cursor = cursor.saturating_add(chunk_frames_u64);
+                                    continue;
+                                } else {
+                                    fb.shutdown();
+                                }
+                            }
+                        }
+                    }
+                    shared.set_error(Some(detail));
                 }
                 break;
             }
+            chunks_written = chunks_written.saturating_add(1);
             let write_done_instant = Instant::now();
             shared
                 .samples_emitted

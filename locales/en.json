@@ -221,6 +221,7 @@
   "footer.summary": "{running} running, {review} to review",
   "footer.shortcuts": "1-7 Tabs | Space Play | </> 1f | M Mark | Z Undo | D Diag | Esc Cancel",
   "status.ready": "Ready",
+  "status.paused": "Paused",
   "status.saved": "Saved",
   "status.autosaved": "Auto-saved",
   "status.unsaved": "Unsaved",

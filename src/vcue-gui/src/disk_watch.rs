@@ -694,6 +694,7 @@ impl WorkbenchState {
         if audio_changed {
             self.review.audio_wav_cache_gen.clear();
             self.v0.waveform_cache_gen = None;
+            self.bgm_ui.audio_content_gen = self.bgm_ui.audio_content_gen.wrapping_add(1);
             self.bgm_ui.chapter_mix_cache_gen = None;
         }
         self.v0.fallback_blocking_shot_id = None;
@@ -714,15 +715,11 @@ impl WorkbenchState {
         self.candidate_files = scan_candidate_videos(&self.workspace_dir);
         // Never run full-workspace SHA-256 on the UI thread during hot-reload: fast impact now + async worker.
         self.refresh_change_impact_async();
-        let keep_live_audio = saved_playing
-            && !audio_changed
-            && !self.bgm_preview_playing
-            && saved_shot_id.as_deref() == self.current_shot().map(|s| s.id.as_str())
-            && self.audio_player.has_loaded_audio()
-            && self.audio_player.state().is_playing;
-        if keep_live_audio {
-            self.async_ui.preserve_live_audio_once = true;
-        }
+        let keep_shot = saved_playing && !self.bgm_preview_playing
+            && saved_shot_id.as_deref() == self.current_shot().map(|s| s.id.as_str());
+        let keep_live_audio = !audio_changed && (keep_shot || self.bgm_preview_playing)
+            && self.audio_player.has_loaded_audio() && self.audio_player.state().is_playing;
+        if keep_live_audio { self.async_ui.preserve_live_audio_once = true; }
         self.sync_shot_context_inner(Some(preserved_frame), false);
         // P2-3: preserve the take the user was actively previewing across external disk saves,
         // ONLY when explicitly previewing a take different from the shot's selected take (never

@@ -433,6 +433,7 @@ struct HistorySaveShared {
     pending: Option<(PathBuf, ProjectHistoryV4)>,
     writing: bool,
     shutdown: bool,
+    last_error: Option<String>,
 }
 
 /// Coalescing background `vcue_history.json` writer so `SelectShot` and seam-loop completion
@@ -449,6 +450,7 @@ impl HistorySaveWorker {
                 pending: None,
                 writing: false,
                 shutdown: false,
+                last_error: None,
             }),
             Condvar::new(),
         ));
@@ -477,9 +479,12 @@ impl HistorySaveWorker {
                     }
                 };
                 if let Some((path, hist)) = task {
-                    let _ = hist.save_atomic(&path);
+                    let res = hist.save_atomic(&path);
                     let (lock, cv) = &*st2;
                     if let Ok(mut g) = lock.lock() {
+                        if let Err(e) = res {
+                            g.last_error = Some(format!("history save failed: {e}"));
+                        }
                         g.writing = false;
                         cv.notify_all();
                     }
@@ -495,6 +500,11 @@ impl HistorySaveWorker {
             g.pending = Some((path, history));
             cv.notify_all();
         }
+    }
+
+    pub fn take_last_error(&self) -> Option<String> {
+        let (lock, _) = &*self.state;
+        lock.lock().ok().and_then(|mut g| g.last_error.take())
     }
 
     pub fn flush_blocking(&self) {
@@ -542,7 +552,7 @@ impl Drop for HistorySaveWorker {
 
 pub(crate) struct ChapterMixRequest {
     pub req_id: u64,
-    pub project_gen: u64,
+    pub audio_gen: u64,
     pub track_key: (bool, i32, bool, i32),
     pub target_frame: u32,
     pub total_sec: f64,
@@ -560,7 +570,7 @@ enum ChapterMixCmd {
 
 pub(crate) struct ChapterMixDone {
     pub req_id: u64,
-    pub project_gen: u64,
+    pub audio_gen: u64,
     pub track_key: (bool, i32, bool, i32),
     pub target_frame: u32,
     pub mix_path: Option<PathBuf>,
@@ -615,7 +625,7 @@ impl ChapterMixWorker {
                     .is_ok();
                     let _ = tx_done.send(ChapterMixDone {
                         req_id: req.req_id,
-                        project_gen: req.project_gen,
+                        audio_gen: req.audio_gen,
                         track_key: req.track_key,
                         target_frame: req.target_frame,
                         mix_path: ok.then_some(req.mix_path),
@@ -672,8 +682,7 @@ impl Drop for ChapterMixWorker {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(ChapterMixCmd::Shutdown);
         }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        // Detach without blocking Drop on a multi-second audio mix so closing the window is instant.
+        let _ = self.handle.take();
     }
 }

@@ -1,0 +1,196 @@
+//! R46 P2 regression tests:
+//! - Audio backend death (`pw-cat` exiting with stderr) surfaces in GUI `status_line` via `take_last_error()`.
+//! - Chapter audio mix survives audio-unrelated external disk saves while mixing and while playing,
+//!   clears `"(Loading...)"` once playback begins, and reloads `chapter_bgm_preview_mix.wav` after
+//!   Video tab plays a shot mix.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+use vcue_core::{create_gen09_sample_project, load_v4_workspace, save_v4_workspace_pair};
+use vcue_gui::{WorkbenchState, WorkbenchTab};
+use vcue_gui_primitives::controls::Action;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!(
+        "vcue_r46_audio_p2_{tag}_{}_{}",
+        std::process::id(),
+        n
+    ));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).expect("mkdir");
+    d
+}
+
+struct AudioEnvGuard {
+    old_path: Option<String>,
+    old_audio: Option<String>,
+    old_display: Option<String>,
+}
+
+impl AudioEnvGuard {
+    fn set(fakebin: &Path) -> Self {
+        let old_path = std::env::var("PATH").ok();
+        let old_audio = std::env::var("VCUE_AUDIO").ok();
+        let old_display = std::env::var("DISPLAY").ok();
+        let new_path = match &old_path {
+            Some(p) => format!("{}:{p}", fakebin.display()),
+            None => fakebin.display().to_string(),
+        };
+        std::env::set_var("PATH", new_path);
+        std::env::set_var("VCUE_AUDIO", "pw-cat");
+        std::env::set_var("DISPLAY", ":99");
+        Self {
+            old_path,
+            old_audio,
+            old_display,
+        }
+    }
+}
+
+impl Drop for AudioEnvGuard {
+    fn drop(&mut self) {
+        match &self.old_path {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        match &self.old_audio {
+            Some(v) => std::env::set_var("VCUE_AUDIO", v),
+            None => std::env::remove_var("VCUE_AUDIO"),
+        }
+        match &self.old_display {
+            Some(v) => std::env::set_var("DISPLAY", v),
+            None => std::env::remove_var("DISPLAY"),
+        }
+    }
+}
+
+fn write_exec(path: &Path, body: &str) {
+    fs::write(path, body).expect("write script");
+    let mut perms = fs::metadata(path).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).expect("chmod");
+}
+
+#[test]
+fn audio_backend_failure_surfaces_stderr_in_gui_status_line() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ws = temp_dir("die");
+    create_gen09_sample_project(&ws).expect("create sample");
+    let fakebin = ws.join("fakebin");
+    fs::create_dir_all(&fakebin).expect("mkdir fakebin");
+    write_exec(
+        &fakebin.join("pw-cat"),
+        "#!/bin/sh\necho 'pw-cat simulated sink failure' >&2\nexit 1\n",
+    );
+    write_exec(
+        &fakebin.join("pacat"),
+        "#!/bin/sh\necho 'pacat simulated sink failure' >&2\nexit 1\n",
+    );
+    let _env = AudioEnvGuard::set(&fakebin);
+
+    let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("en"));
+    s.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    s.apply_action(Action::SelectShot(0));
+    s.apply_action(Action::TogglePlay);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_error = false;
+    while Instant::now() < deadline {
+        s.poll_background_tasks();
+        if s.status_line.contains("Audio error:") && s.status_line.contains("simulated sink failure") {
+            saw_error = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        saw_error,
+        "GUI must surface dead audio backend error in status_line; got: {}",
+        s.status_line
+    );
+    assert!(
+        s.status_line.contains("pw-cat") || s.status_line.contains("pacat"),
+        "status_line should include failing backend info; got: {}",
+        s.status_line
+    );
+
+    drop(s);
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn chapter_audio_reloads_mix_after_shot_play_and_survives_external_video_save() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ws = temp_dir("chapter_reload");
+    create_gen09_sample_project(&ws).expect("create sample");
+    let fakebin = ws.join("fakebin");
+    fs::create_dir_all(&fakebin).expect("mkdir fakebin");
+    write_exec(
+        &fakebin.join("pw-cat"),
+        "#!/bin/sh\nwhile dd bs=16384 count=1 of=/dev/null 2>/dev/null; do sleep 0.05; done\n",
+    );
+    let _env = AudioEnvGuard::set(&fakebin);
+
+    let mut s = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("en"));
+    s.apply_action(Action::SelectTab(WorkbenchTab::Sound as usize));
+    s.apply_action(Action::PlayChapterAudioAt(0.1));
+    assert!(s.bgm_preview_playing);
+    let loaded1 = s
+        .audio_player
+        .loaded_wav_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        loaded1.contains("chapter_bgm_preview_mix.wav"),
+        "expected chapter mix loaded, got: {loaded1}"
+    );
+
+    // Switch to Video tab on Shot 0 (which has real voice+BGM) and play it -> loads shot mix.
+    s.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    s.apply_action(Action::SelectShot(0));
+    s.apply_action(Action::TogglePlay);
+    let loaded_shot = s
+        .audio_player
+        .loaded_wav_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        !loaded_shot.is_empty() && !loaded_shot.contains("chapter_bgm_preview_mix.wav"),
+        "shot playback should load shot mix WAV, got: '{loaded_shot}'"
+    );
+
+    // Return to Sound tab and click chapter strip -> MUST reload chapter_bgm_preview_mix.wav!
+    s.apply_action(Action::SelectTab(WorkbenchTab::Sound as usize));
+    s.apply_action(Action::PlayChapterAudioAt(0.1));
+    let loaded2 = s
+        .audio_player
+        .loaded_wav_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        loaded2.contains("chapter_bgm_preview_mix.wav"),
+        "chapter strip click after shot play must reload chapter_bgm_preview_mix.wav, got: {loaded2}"
+    );
+
+    // Audio-unrelated external save (shot title edit) while chapter audio is playing MUST keep it alive!
+    let (mut ext_p, ext_h) = load_v4_workspace(&ws).expect("load ext");
+    ext_p.shots[0].title = "Updated title during chapter audio".to_string();
+    save_v4_workspace_pair(&ws, &ext_p, &ext_h).expect("save ext");
+    assert!(s.poll_external_disk_changes());
+    assert!(
+        s.bgm_preview_playing && s.audio_player.state().is_playing,
+        "chapter audio must stay playing across audio-unrelated external save"
+    );
+
+    drop(s);
+    let _ = fs::remove_dir_all(&ws);
+}

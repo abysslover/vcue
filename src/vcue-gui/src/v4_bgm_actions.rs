@@ -129,6 +129,9 @@ impl WorkbenchState {
         if !self.bgm_preview_playing {
             return false;
         }
+        if self.bgm_ui.is_chapter_mix && self.async_ui.chapter_mix_worker.is_busy() {
+            return false;
+        }
         let st = self.audio_player.state();
         if self.audio_player.has_loaded_audio() && st.is_playing {
             if let Some(ms) = self.audio_player.audio_clock_ms() {
@@ -185,6 +188,7 @@ impl WorkbenchState {
         match res {
             Ok(()) => {
                 self.note_non_text_mutation();
+                self.bgm_ui.audio_content_gen = self.bgm_ui.audio_content_gen.wrapping_add(1);
                 self.bgm_ui.chapter_mix_cache_gen = None;
                 self.dirty = true;
                 let _ = self.persist_workspace();
@@ -419,7 +423,7 @@ impl WorkbenchState {
             return None;
         }
         let track_key = self.v0_track_mix_key();
-        if self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen)
+        if self.bgm_ui.chapter_mix_cache_gen == Some(self.bgm_ui.audio_content_gen)
             && self.bgm_ui.chapter_mix_track_key == Some(track_key)
         {
             if let Some(ref p) = self.bgm_ui.chapter_mix_path {
@@ -429,6 +433,44 @@ impl WorkbenchState {
             }
         }
         None
+    }
+
+    pub(crate) fn handle_chapter_mix_done(&mut self, done: crate::async_media::ChapterMixDone) -> bool {
+        let Some(mix_path) = done.mix_path else {
+            return false;
+        };
+        if done.audio_gen == self.bgm_ui.audio_content_gen
+            && done.track_key == self.v0_track_mix_key()
+        {
+            self.bgm_ui.chapter_mix_cache_gen = Some(done.audio_gen);
+            self.bgm_ui.chapter_mix_track_key = Some(done.track_key);
+            self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
+            if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
+                self.async_ui.audio_player_dirty = true;
+                self.v0.chapter_audio_loaded = false;
+                if self.audio_player.load_wav(&mix_path).is_ok() {
+                    self.audio_player.set_muted(self.audio_muted);
+                    let _ = self.audio_player.play_from_frame(done.target_frame);
+                    let pos = format_mm_ss(self.bgm_preview_pos_sec);
+                    self.status_line = self.i18n.tf(
+                        "audio.bgm_playing_chapter",
+                        &[("piece", &self.bgm_ui.preview_label), ("pos", &pos)],
+                    );
+                }
+                return true;
+            }
+            return false;
+        }
+        if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
+            let ratio = if self.bgm_preview_dur_sec > 0.0 {
+                (self.bgm_preview_pos_sec / self.bgm_preview_dur_sec).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            self.action_play_chapter_audio_at(ratio);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn rebuild_live_audio_after_track_change(&mut self) {
@@ -498,13 +540,12 @@ impl WorkbenchState {
         self.clear_seam_loop();
 
         let track_key = self.v0_track_mix_key();
-        let already_loaded_mix = self.bgm_ui.is_chapter_mix
-            && self.bgm_ui.chapter_mix_cache_gen == Some(self.project_mutation_gen)
-            && self.bgm_ui.chapter_mix_track_key == Some(track_key)
-            && self.audio_player.has_loaded_audio();
-
         let mut mixing_async = false;
         if let Some(mix_path) = self.cached_chapter_audio_preview_mix_wav() {
+            let already_loaded_mix = self.bgm_ui.is_chapter_mix
+                && self.bgm_ui.chapter_mix_cache_gen == Some(self.bgm_ui.audio_content_gen)
+                && self.bgm_ui.chapter_mix_track_key == Some(track_key)
+                && self.audio_player.loaded_wav_path().is_some_and(|p| p == mix_path);
             self.async_ui.audio_player_dirty = true;
             self.v0.chapter_audio_loaded = false;
             if !already_loaded_mix {
@@ -527,7 +568,7 @@ impl WorkbenchState {
                 self.audio_player.pause();
                 self.async_ui.chapter_mix_worker.request(ChapterMixRequest {
                     req_id: 0,
-                    project_gen: self.project_mutation_gen,
+                    audio_gen: self.bgm_ui.audio_content_gen,
                     track_key,
                     target_frame,
                     total_sec: mix_total_sec,
@@ -553,7 +594,7 @@ impl WorkbenchState {
                 )
                 .is_ok()
                 {
-                    self.bgm_ui.chapter_mix_cache_gen = Some(self.project_mutation_gen);
+                    self.bgm_ui.chapter_mix_cache_gen = Some(self.bgm_ui.audio_content_gen);
                     self.bgm_ui.chapter_mix_track_key = Some(track_key);
                     self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
                     if self.audio_player.load_wav(&mix_path).is_ok() {
