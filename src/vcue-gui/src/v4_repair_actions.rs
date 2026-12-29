@@ -661,6 +661,18 @@ impl WorkbenchState {
         let Some(shot) = self.current_shot().cloned() else {
             return;
         };
+        if let (Some(sel_id), Some(view_id)) = (
+            shot.selected_take_id.as_deref(),
+            self.compare_take_id.as_deref(),
+        ) {
+            if view_id != sel_id {
+                self.status_line = self.i18n.tf(
+                    "video.approve_blocked_preview_mismatch",
+                    &[("viewing", view_id), ("selected", sel_id)],
+                );
+                return;
+            }
+        }
         if self.is_demo {
             let Some(sel_id) = shot.selected_take_id.clone() else {
                 self.status_line = "승인할 선택 테이크가 없습니다".to_string();

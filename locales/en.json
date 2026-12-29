@@ -328,6 +328,7 @@
   "video.versions.status_preview_loading": "Playing version: {id} - {loading} (#{frame} | selection unchanged)",
   "video.versions.status_selected": "Selected version: {id} (#{frame}, undoable)",
   "video.versions.undo_select_fmt": "Select version: {shot} ({id})",
+  "video.approve_blocked_preview_mismatch": "Cannot approve while previewing '{viewing}' (selected is '{selected}'). Click 'Select this version' or switch to the selected version first.",
   "video.loop_before_ok": "Before Seam +-1s [Verified]",
   "video.loop_before_ing": "Before Seam Checking... (1 rev needed)",
   "video.loop_before_idle": "Before Seam +-1s [Unchecked]",

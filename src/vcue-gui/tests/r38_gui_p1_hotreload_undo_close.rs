@@ -164,21 +164,58 @@ fn p1_1_hot_reload_follows_external_selected_take_unless_explicitly_previewing()
         Some("tk_queue_latest"),
         "hot_reload must switch preview to the newly selected external take instead of reviving stale compare_take_id"
     );
+    // Approving now matches what is on screen (`tk_queue_latest`).
+    state.apply_action(Action::ApproveSelectedTake);
+    assert_eq!(
+        state.current_shot().and_then(|s| s.approved_take_id.as_deref()),
+        Some("tk_queue_latest")
+    );
 
-    // 2. Now user EXPLICITLY previews a non-selected version (`alt1`), then another external save occurs.
+    // 2. Now user EXPLICITLY previews a non-selected version (`alt1`), then external queue updates
+    //    `selected_take_id` on the SAME shot (`tk_queue_latest2`). Screen must stay on `alt1`,
+    //    and clicking Approve MUST be blocked (never approve unseen `tk_queue_latest2`) with reason!
     state.apply_action(Action::PreviewShotTake(alt1.clone()));
     state.playing = false;
     assert_eq!(
         state.active_preview_take().map(|t| t.id.as_str()),
         Some(alt1.as_str())
     );
-    let shot0_id = state.project.chapter.shot_ids[0].clone();
-    external_queue_add_take_and_select(&ws, &shot0_id, "tk_other_shot", false);
+    external_queue_add_take_and_select(&ws, &shot1_id, "tk_queue_latest2", false);
     assert!(state.poll_external_disk_changes());
     assert_eq!(
         state.active_preview_take().map(|t| t.id.as_str()),
         Some(alt1.as_str()),
         "explicit preview of a non-selected version must still be preserved across external saves"
+    );
+    assert_eq!(
+        state.current_shot().and_then(|s| s.selected_take_id.as_deref()),
+        Some("tk_queue_latest2")
+    );
+    state.apply_action(Action::ApproveSelectedTake);
+    assert_eq!(
+        state.current_shot().and_then(|s| s.approved_take_id.as_deref()),
+        Some("tk_queue_latest"),
+        "ApproveSelectedTake must refuse approving unseen selected take while previewing a different version"
+    );
+    assert!(
+        state.status_line.contains(&alt1) && state.status_line.contains("tk_queue_latest2"),
+        "status_line must explain viewing vs selected mismatch, got: {}",
+        state.status_line
+    );
+    let disk_after_refusal = ProjectV4::load(ws.join(PROJECT_V4_FILENAME)).expect("load disk");
+    assert_eq!(
+        disk_after_refusal
+            .shot(&shot1_id)
+            .and_then(|s| s.approved_take_id.as_deref()),
+        Some("tk_queue_latest")
+    );
+
+    // Selecting the viewed version (`alt1`) aligns viewing == selected, so Approve succeeds on `alt1`.
+    state.apply_action(Action::SelectTake(alt1.clone()));
+    state.apply_action(Action::ApproveSelectedTake);
+    assert_eq!(
+        state.current_shot().and_then(|s| s.approved_take_id.as_deref()),
+        Some(alt1.as_str())
     );
 
     std::env::remove_var(CONFIG_DIR_ENV);
