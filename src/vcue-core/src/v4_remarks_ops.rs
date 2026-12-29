@@ -1,14 +1,117 @@
 //! V8/V10/V16 Remarks core operations (`vcue_remarks.json`).
 //!
-//! Always reloads the latest `vcue_remarks.json` from disk immediately before mutating and
-//! saves atomically so concurrent GUI submissions and CLI agent replies never clobber each other.
+//! All mutations serialize under a dedicated cross-process + in-process lock
+//! (`work/.vcue_remarks.lock`), reloading the latest `vcue_remarks.json` inside the critical
+//! section and saving atomically so concurrent GUI bursts, Web Studio requests, background
+//! Lico delivery threads, and CLI `--reply` calls never lose remarks.
 
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::v4_lico_bridge::workspace_lico_request_id;
+use crate::v4_live_gpu_lock::{canonical_ws_key, open_lock_file, OsFileLock};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vcue_model::{
     current_chapter_music_paths, current_shot_voice_paths, ProjectV4, RemarkAbout, RemarkContext,
     RemarkEntry, RemarkStatus, RemarksStore, PROJECT_V4_FILENAME, REMARKS_V1_FILENAME,
 };
+
+const REMARKS_LOCK_REL: &str = "work/.vcue_remarks.lock";
+const REMARKS_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+static UI_REMARKS_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+fn remarks_mutex_map() -> &'static Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> {
+    static MAP: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+struct UiWaiterBump;
+impl Drop for UiWaiterBump {
+    fn drop(&mut self) {
+        UI_REMARKS_WAITERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct RemarksLockGuard {
+    _in_proc_guard: MutexGuard<'static, ()>,
+    _os_lock: OsFileLock,
+}
+
+impl RemarksLockGuard {
+    fn acquire(root: &Path, ui_priority: bool) -> Result<Self, String> {
+        let deadline = Instant::now() + REMARKS_LOCK_TIMEOUT;
+        let _ui_bump = if ui_priority {
+            UI_REMARKS_WAITERS.fetch_add(1, Ordering::AcqRel);
+            Some(UiWaiterBump)
+        } else {
+            let yield_until = Instant::now() + Duration::from_millis(80);
+            while UI_REMARKS_WAITERS.load(Ordering::Acquire) > 0 && Instant::now() < yield_until {
+                thread::sleep(Duration::from_millis(4));
+            }
+            None
+        };
+
+        let key = canonical_ws_key(root);
+        let mtx: Arc<Mutex<()>> = {
+            let mut map = remarks_mutex_map()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        // Safety: Arc is kept alive permanently in the global OnceLock BTreeMap.
+        let leaked_ref: &'static Mutex<()> = unsafe { &*(Arc::as_ptr(&mtx)) };
+        let mut backoff = Duration::from_millis(3);
+        let in_proc_guard = loop {
+            match leaked_ref.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(format!(
+                            "timed out waiting for remarks lock {}",
+                            root.join(REMARKS_LOCK_REL).display()
+                        ));
+                    }
+                    let rem = deadline.saturating_duration_since(now);
+                    thread::sleep(backoff.min(rem));
+                    backoff = (backoff * 2).min(Duration::from_millis(25));
+                }
+            }
+        };
+        let lock_path = root.join(REMARKS_LOCK_REL);
+        let file = open_lock_file(&lock_path)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let os_lock = OsFileLock::acquire_with_timeout(file, remaining)
+            .map_err(|e| format!("acquire remarks lock {}: {e}", lock_path.display()))?;
+        Ok(Self {
+            _in_proc_guard: in_proc_guard,
+            _os_lock: os_lock,
+        })
+    }
+}
+
+fn with_remarks_store_mut<T, F>(
+    workspace_dir: &Path,
+    ui_priority: bool,
+    f: F,
+) -> Result<T, String>
+where
+    F: FnOnce(&mut RemarksStore) -> Result<(bool, T), String>,
+{
+    let _lock = RemarksLockGuard::acquire(workspace_dir, ui_priority)?;
+    let mut store = load_remarks(workspace_dir)?;
+    let (changed, value) = f(&mut store)?;
+    if changed {
+        let path = workspace_dir.join(REMARKS_V1_FILENAME);
+        store
+            .save_atomic(&path)
+            .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
+    }
+    Ok(value)
+}
 
 /// Pure-std UTC RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) using Howard Hinnant's civil-from-days.
 pub fn utc_now_rfc3339() -> String {
@@ -92,10 +195,38 @@ pub fn add_remark(
 pub fn add_remark_with_about(
     workspace_dir: &Path,
     text: &str,
-    mut context: RemarkContext,
+    context: RemarkContext,
     about: Option<RemarkAbout>,
     parent_remark_id: Option<String>,
 ) -> Result<RemarkEntry, String> {
+    add_remark_with_options(
+        workspace_dir,
+        text,
+        context,
+        about,
+        parent_remark_id,
+        None,
+        false,
+        false,
+    )
+    .map(|(entry, _)| entry)
+}
+
+/// Append a new remark using an optional already-loaded `ProjectV4` (avoiding re-reading
+/// `vcue_project.json` on the UI thread) and optionally stamping initial Lico `"sending"`
+/// metadata in the exact same locked atomic write so background send threads do not race
+/// against rapid remark bursts.
+#[allow(clippy::too_many_arguments)]
+pub fn add_remark_with_options(
+    workspace_dir: &Path,
+    text: &str,
+    mut context: RemarkContext,
+    about: Option<RemarkAbout>,
+    parent_remark_id: Option<String>,
+    loaded_project: Option<&ProjectV4>,
+    stamp_initial_lico_sending: bool,
+    ui_priority: bool,
+) -> Result<(RemarkEntry, RemarksStore), String> {
     let clean_text = text.trim().replace('\u{00B7}', " ");
     if clean_text.is_empty() {
         return Err("remark text must not be empty".to_string());
@@ -112,43 +243,65 @@ pub fn add_remark_with_about(
             RemarkAbout::Video
         }
     });
-    let proj_path = workspace_dir.join(PROJECT_V4_FILENAME);
-    if proj_path.is_file() {
-        if let Ok(project) = ProjectV4::load(&proj_path) {
-            populate_remark_context_version(&project, &mut context, eff_about);
+    if let Some(project) = loaded_project {
+        populate_remark_context_version(project, &mut context, eff_about);
+    } else {
+        let proj_path = workspace_dir.join(PROJECT_V4_FILENAME);
+        if proj_path.is_file() {
+            if let Ok(project) = ProjectV4::load(&proj_path) {
+                populate_remark_context_version(&project, &mut context, eff_about);
+            }
         }
     }
 
-    let mut store = load_remarks(workspace_dir)?;
-    let max_seq = store.remarks.iter().map(|r| r.seq).max().unwrap_or(0);
-    let seq = store.next_seq.max(max_seq.saturating_add(1)).max(1);
-    let entry = RemarkEntry {
-        id: format!("rem_{seq:04}"),
-        seq,
-        created_at: utc_now_rfc3339(),
-        text: clean_text,
-        context,
-        status: RemarkStatus::Open,
-        about: Some(eff_about),
-        parent_remark_id,
-        reply: None,
-        replied_at: None,
-        lico_session: None,
-        lico_status: None,
-        lico_error: None,
-        lico_request_id: None,
-        lico_retry_seq: None,
-        lico_delivery_uncertain: None,
-        fixed_watch_again: None,
-    };
-    store.next_seq = seq.saturating_add(1);
-    store.remarks.push(entry.clone());
-
-    let path = workspace_dir.join(REMARKS_V1_FILENAME);
-    store
-        .save_atomic(&path)
-        .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    Ok(entry)
+    with_remarks_store_mut(workspace_dir, ui_priority, |store| {
+        let max_seq = store.remarks.iter().map(|r| r.seq).max().unwrap_or(0);
+        let seq = store.next_seq.max(max_seq.saturating_add(1)).max(1);
+        let id = format!("rem_{seq:04}");
+        let active_sess = if stamp_initial_lico_sending {
+            store
+                .lico_session
+                .as_deref()
+                .and_then(normalize_lico_session_name)
+        } else {
+            None
+        };
+        let (lico_session, lico_status, lico_request_id, lico_retry_seq, lico_delivery_uncertain) =
+            if let Some(sess) = active_sess {
+                let req_id = workspace_lico_request_id(workspace_dir, &id, 0);
+                (
+                    Some(sess),
+                    Some("sending".to_string()),
+                    Some(req_id),
+                    Some(0),
+                    Some(true),
+                )
+            } else {
+                (None, None, None, None, None)
+            };
+        let entry = RemarkEntry {
+            id,
+            seq,
+            created_at: utc_now_rfc3339(),
+            text: clean_text,
+            context,
+            status: RemarkStatus::Open,
+            about: Some(eff_about),
+            parent_remark_id,
+            reply: None,
+            replied_at: None,
+            lico_session,
+            lico_status,
+            lico_error: None,
+            lico_request_id,
+            lico_retry_seq,
+            lico_delivery_uncertain,
+            fixed_watch_again: None,
+        };
+        store.next_seq = seq.saturating_add(1);
+        store.remarks.push(entry.clone());
+        Ok((true, (entry, store.clone())))
+    })
 }
 
 enum SinceFilter<'a> {
@@ -228,46 +381,47 @@ pub fn reply_remark_with_about(
         return Err("reply text must not be empty".to_string());
     }
 
-    let mut store = load_remarks(workspace_dir)?;
-    let target_seq = target.parse::<u64>().ok().or_else(|| {
-        target
-            .strip_prefix("rem_")
-            .or_else(|| target.strip_prefix("REM_"))
-            .and_then(|s| s.parse::<u64>().ok())
-    });
+    with_remarks_store_mut(workspace_dir, false, |store| {
+        let target_seq = target.parse::<u64>().ok().or_else(|| {
+            target
+                .strip_prefix("rem_")
+                .or_else(|| target.strip_prefix("REM_"))
+                .and_then(|s| s.parse::<u64>().ok())
+        });
 
-    let entry = store
-        .remarks
-        .iter_mut()
-        .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
-        .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
+        let entry = store
+            .remarks
+            .iter_mut()
+            .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
+            .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
 
-    entry.reply = Some(clean_reply);
-    entry.status = status;
-    entry.replied_at = Some(utc_now_rfc3339());
-    if entry.lico_session.is_some()
-        || matches!(
-            entry.lico_status.as_deref(),
-            Some("sending" | "delivered_waiting" | "delivery_failed" | "offline_saved")
-        )
-    {
-        entry.lico_status = Some("replied".to_string());
-        entry.lico_error = None;
-        entry.lico_delivery_uncertain = None;
-    }
-    if let Some(a) = about {
-        entry.about = Some(a);
-    }
-    if status == RemarkStatus::Done {
-        entry.fixed_watch_again = Some(true);
-    }
-    let updated = entry.clone();
-
-    let path = workspace_dir.join(REMARKS_V1_FILENAME);
-    store
-        .save_atomic(&path)
-        .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    Ok(updated)
+        entry.reply = Some(clean_reply);
+        entry.status = status;
+        entry.replied_at = Some(utc_now_rfc3339());
+        if entry.lico_session.is_some()
+            || matches!(
+                entry.lico_status.as_deref(),
+                Some(
+                    "sending"
+                        | "delivered_waiting"
+                        | "delivered_interrupted"
+                        | "delivery_failed"
+                        | "offline_saved"
+                )
+            )
+        {
+            entry.lico_status = Some("replied".to_string());
+            entry.lico_error = None;
+            entry.lico_delivery_uncertain = None;
+        }
+        if let Some(a) = about {
+            entry.about = Some(a);
+        }
+        if status == RemarkStatus::Done {
+            entry.fixed_watch_again = Some(true);
+        }
+        Ok((true, entry.clone()))
+    })
 }
 
 /// Mark a remark as resolved (`status = Done`, clearing `fixed_watch_again`) without requiring
@@ -277,28 +431,25 @@ pub fn resolve_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<RemarkEnt
     if target.is_empty() {
         return Err("remark id or seq must not be empty".to_string());
     }
-    let mut store = load_remarks(workspace_dir)?;
-    let target_seq = target.parse::<u64>().ok().or_else(|| {
-        target
-            .strip_prefix("rem_")
-            .or_else(|| target.strip_prefix("REM_"))
-            .and_then(|s| s.parse::<u64>().ok())
-    });
-    let entry = store
-        .remarks
-        .iter_mut()
-        .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
-        .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
-    entry.status = RemarkStatus::Done;
-    entry.fixed_watch_again = None;
-    if entry.replied_at.is_none() {
-        entry.replied_at = Some(utc_now_rfc3339());
-    }
-    let updated = entry.clone();
-    store
-        .save_atomic(workspace_dir.join(REMARKS_V1_FILENAME))
-        .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    Ok(updated)
+    with_remarks_store_mut(workspace_dir, true, |store| {
+        let target_seq = target.parse::<u64>().ok().or_else(|| {
+            target
+                .strip_prefix("rem_")
+                .or_else(|| target.strip_prefix("REM_"))
+                .and_then(|s| s.parse::<u64>().ok())
+        });
+        let entry = store
+            .remarks
+            .iter_mut()
+            .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
+            .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
+        entry.status = RemarkStatus::Done;
+        entry.fixed_watch_again = None;
+        if entry.replied_at.is_none() {
+            entry.replied_at = Some(utc_now_rfc3339());
+        }
+        Ok((true, entry.clone()))
+    })
 }
 
 /// Carry forward a prior-version remark onto the shot's CURRENT media version with one click
@@ -360,14 +511,82 @@ pub fn set_remarks_lico_session(
     root: &Path,
     session: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let mut store = load_remarks(root)?;
     let normalized = session.and_then(normalize_lico_session_name);
-    store.lico_session = normalized.clone();
-    let path = root.join(REMARKS_V1_FILENAME);
-    store
-        .save_atomic(&path)
-        .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    Ok(normalized)
+    with_remarks_store_mut(root, true, |store| {
+        store.lico_session = normalized.clone();
+        Ok((true, normalized))
+    })
+}
+
+/// Atomically prepare an existing remark for a manual Lico retry under `work/.vcue_remarks.lock`.
+/// Returns `Ok(None)` if the remark is already `"sending"`, `"delivered_waiting"`,
+/// `"delivered_interrupted"`, or already has a `reply` (preventing duplicate delivery).
+/// Reuses the same `lico_request_id` when delivery is uncertain, or allocates `_r{seq}` after a
+/// confirmed pre-delivery rejection.
+pub fn prepare_remark_for_lico_retry(
+    root: &Path,
+    remark_id: &str,
+    session_override: Option<&str>,
+) -> Result<Option<(RemarkEntry, String)>, String> {
+    let target = remark_id.trim();
+    if target.is_empty() {
+        return Err("remark id or seq must not be empty".to_string());
+    }
+    with_remarks_store_mut(root, true, |store| {
+        let target_seq = target.parse::<u64>().ok().or_else(|| {
+            target
+                .strip_prefix("rem_")
+                .or_else(|| target.strip_prefix("REM_"))
+                .and_then(|s| s.parse::<u64>().ok())
+        });
+        let configured_sess = session_override
+            .and_then(normalize_lico_session_name)
+            .or_else(|| {
+                store
+                    .lico_session
+                    .as_deref()
+                    .and_then(normalize_lico_session_name)
+            });
+        let entry = store
+            .remarks
+            .iter_mut()
+            .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
+            .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
+
+        if entry.reply.is_some()
+            || matches!(
+                entry.lico_status.as_deref(),
+                Some("sending" | "delivered_waiting" | "delivered_interrupted" | "replied")
+            )
+        {
+            return Ok((false, None));
+        }
+        let Some(sess) = configured_sess.or_else(|| {
+            entry
+                .lico_session
+                .as_deref()
+                .and_then(normalize_lico_session_name)
+        }) else {
+            return Err("configure a Lico session before retrying".to_string());
+        };
+        let (req_id, retry_seq) = if let Some(ref existing) = entry.lico_request_id {
+            if entry.lico_delivery_uncertain == Some(true) {
+                (existing.clone(), entry.lico_retry_seq.unwrap_or(0))
+            } else {
+                let next_seq = entry.lico_retry_seq.unwrap_or(0).saturating_add(1);
+                (workspace_lico_request_id(root, &entry.id, next_seq), next_seq)
+            }
+        } else {
+            (workspace_lico_request_id(root, &entry.id, 0), 0)
+        };
+        entry.lico_session = Some(sess.clone());
+        entry.lico_status = Some("sending".to_string());
+        entry.lico_error = None;
+        entry.lico_request_id = Some(req_id);
+        entry.lico_retry_seq = Some(retry_seq);
+        entry.lico_delivery_uncertain = Some(true);
+        Ok((true, Some((entry.clone(), sess))))
+    })
 }
 
 /// Atomically update a remark's Lico delivery state (`lico_session`, `lico_status`, optional `reply`).
@@ -415,63 +634,58 @@ pub fn update_remark_lico_delivery(
         return Err("lico_status must not be empty".to_string());
     }
 
-    let mut store = load_remarks(root)?;
-    let target_seq = target.parse::<u64>().ok().or_else(|| {
-        target
-            .strip_prefix("rem_")
-            .or_else(|| target.strip_prefix("REM_"))
-            .and_then(|s| s.parse::<u64>().ok())
-    });
+    with_remarks_store_mut(root, false, |store| {
+        let target_seq = target.parse::<u64>().ok().or_else(|| {
+            target
+                .strip_prefix("rem_")
+                .or_else(|| target.strip_prefix("REM_"))
+                .and_then(|s| s.parse::<u64>().ok())
+        });
 
-    let entry = store
-        .remarks
-        .iter_mut()
-        .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
-        .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
+        let entry = store
+            .remarks
+            .iter_mut()
+            .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
+            .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
 
-    if let Some(sess) = lico_session.and_then(normalize_lico_session_name) {
-        entry.lico_session = Some(sess);
-    }
-    entry.lico_status = Some(clean_status.clone());
-    if let Some(err_opt) = lico_error {
-        entry.lico_error = err_opt
-            .map(|e| e.trim().replace('\u{00B7}', " "))
-            .filter(|e| !e.is_empty());
-    } else if matches!(
-        clean_status.as_str(),
-        "sending" | "delivered_waiting" | "replied"
-    ) {
-        entry.lico_error = None;
-    }
-    if let Some(req_id) = lico_request_id.map(str::trim).filter(|s| !s.is_empty()) {
-        entry.lico_request_id = Some(req_id.to_string());
-    }
-    if let Some(seq) = lico_retry_seq {
-        entry.lico_retry_seq = Some(seq);
-    }
-    if let Some(unc) = lico_delivery_uncertain {
-        entry.lico_delivery_uncertain = unc;
-    }
-    if let Some(raw_reply) = reply {
-        let clean_reply = raw_reply.trim().replace('\u{00B7}', " ");
-        if !clean_reply.is_empty() {
-            entry.reply = Some(clean_reply);
-            entry.replied_at = Some(utc_now_rfc3339());
-            entry.lico_error = None;
-            entry.lico_delivery_uncertain = None;
+        if let Some(sess) = lico_session.and_then(normalize_lico_session_name) {
+            entry.lico_session = Some(sess);
         }
-    }
-
-    let updated = entry.clone();
-    let path = root.join(REMARKS_V1_FILENAME);
-    store
-        .save_atomic(&path)
-        .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    Ok(updated)
+        entry.lico_status = Some(clean_status.clone());
+        if let Some(err_opt) = lico_error {
+            entry.lico_error = err_opt
+                .map(|e| e.trim().replace('\u{00B7}', " "))
+                .filter(|e| !e.is_empty());
+        } else if matches!(
+            clean_status.as_str(),
+            "sending" | "delivered_waiting" | "replied"
+        ) {
+            entry.lico_error = None;
+        }
+        if let Some(req_id) = lico_request_id.map(str::trim).filter(|s| !s.is_empty()) {
+            entry.lico_request_id = Some(req_id.to_string());
+        }
+        if let Some(seq) = lico_retry_seq {
+            entry.lico_retry_seq = Some(seq);
+        }
+        if let Some(unc) = lico_delivery_uncertain {
+            entry.lico_delivery_uncertain = unc;
+        }
+        if let Some(raw_reply) = reply {
+            let clean_reply = raw_reply.trim().replace('\u{00B7}', " ");
+            if !clean_reply.is_empty() {
+                entry.reply = Some(clean_reply);
+                entry.replied_at = Some(utc_now_rfc3339());
+                entry.lico_error = None;
+                entry.lico_delivery_uncertain = None;
+            }
+        }
+        Ok((true, entry.clone()))
+    })
 }
 
 /// Clean up any remarks left stuck in `lico_status == "sending"` from a previous process exit
-/// within the 180s send window. Marks them `"delivery_failed"` with `lico_delivery_uncertain = true`
+/// within the 600s send window. Marks them `"delivery_failed"` with `lico_delivery_uncertain = true`
 /// so a manual user retry reuses the same `--request-id` without duplicating delivery.
 /// Never auto-resends remarks and never creates `vcue_remarks.json` if absent.
 pub fn reconcile_stale_sending_remarks(root: &Path) -> Result<usize, String> {
@@ -479,23 +693,19 @@ pub fn reconcile_stale_sending_remarks(root: &Path) -> Result<usize, String> {
     if !path.is_file() {
         return Ok(0);
     }
-    let mut store = load_remarks(root)?;
-    let mut cleaned = 0usize;
-    for remark in &mut store.remarks {
-        if remark.lico_status.as_deref() == Some("sending") {
-            remark.lico_status = Some("delivery_failed".to_string());
-            remark.lico_error =
-                Some("interrupted before reply (app closed while sending)".to_string());
-            remark.lico_delivery_uncertain = Some(true);
-            cleaned += 1;
+    with_remarks_store_mut(root, true, |store| {
+        let mut cleaned = 0usize;
+        for remark in &mut store.remarks {
+            if remark.lico_status.as_deref() == Some("sending") {
+                remark.lico_status = Some("delivery_failed".to_string());
+                remark.lico_error =
+                    Some("interrupted before reply (app closed while sending)".to_string());
+                remark.lico_delivery_uncertain = Some(true);
+                cleaned += 1;
+            }
         }
-    }
-    if cleaned > 0 {
-        store
-            .save_atomic(&path)
-            .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    }
-    Ok(cleaned)
+        Ok((cleaned > 0, cleaned))
+    })
 }
 
 /// Set `fixed_watch_again = Some(true)` on open/replied remarks matching `shot_id`.
@@ -510,31 +720,26 @@ pub fn mark_shot_remarks_fixed(root: &Path, shot_id: &str) -> Result<usize, Stri
         return Ok(0);
     }
 
-    let mut store = load_remarks(root)?;
-    let mut updated_count = 0usize;
-    for remark in &mut store.remarks {
-        let shot_matches = remark
-            .context
-            .shot_id
-            .as_deref()
-            .map(|s| s.eq_ignore_ascii_case(target_shot))
-            .unwrap_or(false);
-        let eligible = remark.status != RemarkStatus::WontFix
-            && (remark.status == RemarkStatus::Open
-                || remark.reply.is_some()
-                || remark.lico_status.as_deref() == Some("replied"));
-        if shot_matches && eligible && remark.fixed_watch_again != Some(true) {
-            remark.fixed_watch_again = Some(true);
-            updated_count += 1;
+    with_remarks_store_mut(root, false, |store| {
+        let mut updated_count = 0usize;
+        for remark in &mut store.remarks {
+            let shot_matches = remark
+                .context
+                .shot_id
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(target_shot))
+                .unwrap_or(false);
+            let eligible = remark.status != RemarkStatus::WontFix
+                && (remark.status == RemarkStatus::Open
+                    || remark.reply.is_some()
+                    || remark.lico_status.as_deref() == Some("replied"));
+            if shot_matches && eligible && remark.fixed_watch_again != Some(true) {
+                remark.fixed_watch_again = Some(true);
+                updated_count += 1;
+            }
         }
-    }
-
-    if updated_count > 0 {
-        store
-            .save_atomic(&path)
-            .map_err(|e| format!("failed to save {REMARKS_V1_FILENAME}: {e}"))?;
-    }
-    Ok(updated_count)
+        Ok((updated_count > 0, updated_count))
+    })
 }
 
 #[cfg(test)]

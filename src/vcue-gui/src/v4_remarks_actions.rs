@@ -11,10 +11,10 @@ use crate::v4_bgm_actions::format_mm_ss;
 use crate::workspace::resolve_workspace_path;
 use std::path::Path;
 use vcue_core::{
-    add_remark_with_about, carry_forward_remark, format_review_ref, get_remarks_lico_session,
-    load_remarks, normalize_lico_session_name, poll_lico_waiting_replies,
-    populate_remark_context_version, reconcile_stale_sending_remarks, resolve_remark,
-    set_remarks_lico_session, spawn_lico_remark_send, update_remark_lico_state, ReviewLoopMode,
+    add_remark_with_options, carry_forward_remark, format_review_ref, get_remarks_lico_session,
+    load_remarks, normalize_lico_session_name, populate_remark_context_version,
+    prepare_remark_for_lico_retry, reconcile_stale_sending_remarks, resolve_remark,
+    set_remarks_lico_session, spawn_lico_remark_send, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext};
@@ -409,21 +409,6 @@ impl WorkbenchState {
                 true
             }
             Action::RefreshRemarks => {
-                if !self.is_demo
-                    && self.project_loaded
-                    && self
-                        .remarks
-                        .items
-                        .iter()
-                        .any(|r| r.lico_status.as_deref() == Some("delivered_waiting"))
-                {
-                    let ws_poll = self.workspace_dir.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("vcue-lico-poll".into())
-                        .spawn(move || {
-                            let _ = poll_lico_waiting_replies(&ws_poll);
-                        });
-                }
                 self.refresh_remarks_from_disk();
                 let c = self.remarks.items.len().to_string();
                 self.status_line = self.i18n.tf("remarks.refreshed", &[("count", &c)]);
@@ -522,31 +507,22 @@ impl WorkbenchState {
         let Some(entry) = self.remarks.items.get(orig_idx).cloned() else {
             return;
         };
-        if entry.lico_status.as_deref() == Some("sending") {
-            return;
+        let sess_override = self.remarks.lico_session.as_deref();
+        match prepare_remark_for_lico_retry(&self.workspace_dir, &entry.id, sess_override) {
+            Ok(Some((updated, sess))) => {
+                self.refresh_remarks_from_disk();
+                spawn_lico_remark_send(self.workspace_dir.clone(), updated.id, sess.clone());
+                self.status_line = self
+                    .i18n
+                    .tf("remarks.lico_sending", &[("session", &sess)]);
+            }
+            Ok(None) => {
+                self.refresh_remarks_from_disk();
+            }
+            Err(_) => {
+                self.status_line = self.i18n.t("remarks.lico_retry_no_session").to_string();
+            }
         }
-        let sess = self
-            .remarks
-            .lico_session
-            .clone()
-            .or_else(|| entry.lico_session.clone())
-            .and_then(|s| normalize_lico_session_name(&s));
-        let Some(sess) = sess else {
-            self.status_line = self.i18n.t("remarks.lico_retry_no_session").to_string();
-            return;
-        };
-        let _ = update_remark_lico_state(
-            &self.workspace_dir,
-            &entry.id,
-            Some(&sess),
-            "sending",
-            None,
-        );
-        self.refresh_remarks_from_disk();
-        spawn_lico_remark_send(self.workspace_dir.clone(), entry.id, sess.clone());
-        self.status_line = self
-            .i18n
-            .tf("remarks.lico_sending", &[("session", &sess)]);
     }
 
     fn action_submit_remark(&mut self) {
@@ -566,28 +542,42 @@ impl WorkbenchState {
 
         let ctx = self.build_current_remark_context();
         let ctx_tag = self.format_current_remark_context_tag();
-        match add_remark_with_about(
+        match add_remark_with_options(
             &self.workspace_dir,
             &text,
             ctx,
             Some(self.remarks.selected_about),
             None,
+            Some(&self.project),
+            true,
+            true,
         ) {
-            Ok(entry) => {
+            Ok((entry, store)) => {
                 self.remarks.input_text.clear();
                 self.ime_preedit = None;
                 if self.focused_text_input == Some(TextInputTarget::RemarkInput) {
                     self.focused_text_input = None;
                 }
                 self.remarks.lico_session_notice = None;
-                self.refresh_remarks_from_disk();
+                self.remarks.items = store.remarks;
+                let sess = store
+                    .lico_session
+                    .as_deref()
+                    .and_then(normalize_lico_session_name);
+                self.remarks.lico_session = sess.clone();
+                if self.focused_text_input != Some(TextInputTarget::LicoSessionInput) {
+                    self.remarks.lico_session_input = sess.clone().unwrap_or_default();
+                }
+                let max_sc = self.remarks.items.len().saturating_sub(1);
+                self.remarks.scroll = self.remarks.scroll.min(max_sc);
+                self.record_remarks_disk_stamp();
 
-                let target_session = self
-                    .remarks
+                if let Some(sess) = entry
                     .lico_session
                     .clone()
-                    .filter(|s| !s.trim().is_empty());
-                if let Some(sess) = target_session {
+                    .or(sess)
+                    .filter(|s| !s.trim().is_empty())
+                {
                     spawn_lico_remark_send(
                         self.workspace_dir.clone(),
                         entry.id.clone(),

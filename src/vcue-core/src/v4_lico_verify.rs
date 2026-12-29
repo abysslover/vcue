@@ -53,14 +53,40 @@ fn lico_socket_env_missing() -> bool {
     !has_sock && !has_xdg
 }
 
+fn is_ignorable_lico_stderr_line(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    low.starts_with("usage: lico") || low.starts_with("request id ")
+}
+
+fn extract_json_error_field(src: &str) -> Option<String> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parse_obj = |s: &str| -> Option<String> {
+        let v: Value = serde_json::from_str(s).ok()?;
+        let err = v.get("error").and_then(Value::as_str)?.trim();
+        if err.is_empty() {
+            return None;
+        }
+        Some(err.replace('\u{00B7}', " ").chars().take(120).collect())
+    };
+    if let Some(e) = parse_obj(trimmed) {
+        return Some(e);
+    }
+    for line in trimmed.lines().rev() {
+        if let Some(e) = parse_obj(line.trim()) {
+            return Some(e);
+        }
+    }
+    None
+}
+
 fn first_meaningful_line(primary: &str, fallback: &str) -> Option<String> {
     for src in [primary, fallback] {
         for raw in src.lines() {
             let line = raw.trim().replace('\u{00B7}', " ");
-            if line.is_empty() {
-                continue;
-            }
-            if line.starts_with("usage: lico") || line.starts_with("Usage: lico") {
+            if line.is_empty() || is_ignorable_lico_stderr_line(&line) {
                 continue;
             }
             let truncated: String = line.chars().take(120).collect();
@@ -77,7 +103,8 @@ pub(crate) fn looks_like_lico_usage_dump(stdout: &str, stderr: &str) -> bool {
 
 /// Collapse raw `lico` CLI exit code + stdout/stderr into a concise single-line user-facing
 /// reason, explicitly distinguishing missing `LICO_SOCKET`/`XDG_RUNTIME_DIR` env vars on
-/// exit 1 usage dumps and offline host on exit 3.
+/// exit 1 usage dumps, offline host on exit 3, JSON `{"ok":0,"error":"..."}` replies, and
+/// skipping Lico's unconditional `request id <rid>` stderr echo line.
 pub fn concise_lico_failure_reason(
     exit_code: Option<i32>,
     stdout: &str,
@@ -101,6 +128,10 @@ pub fn concise_lico_failure_reason(
     }
     if exit_code == Some(4) || stdout.contains("\"timeout\"") || stderr.contains("\"timeout\"") {
         return "timed out waiting for reply".to_string();
+    }
+    if let Some(err) = extract_json_error_field(stdout).or_else(|| extract_json_error_field(stderr))
+    {
+        return err;
     }
     if let Some(line) = first_meaningful_line(stderr, stdout) {
         return line;

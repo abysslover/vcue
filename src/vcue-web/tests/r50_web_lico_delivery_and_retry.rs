@@ -1,7 +1,8 @@
-//! R50 (`v0.0.30`, User Bug #2 P1) Web API regression test:
+//! R50 (`v0.0.31`, User Bug #2 P1 + 0.0.30 review fixes) Web API regression test:
 //! Verifies Web server reconciles stale `"sending"` remarks on open without auto-sending,
-//! exposes `lico_error` and `"delivered_waiting"`, polls late replies via `?poll_waiting=1`,
-//! and retries failed remarks on explicit `POST /api/remarks/retry`.
+//! surfaces realistic `lico 0.11.0` `delivered_interrupted` (post-delivery exit 2 with `status`)
+//! without allowing duplicate resend, retries pre-delivery failures on `POST /api/remarks/retry`,
+//! and transitions late replies via `POST /api/remarks/reply` into `"replied"`.
 
 #[allow(dead_code)]
 mod common;
@@ -52,7 +53,7 @@ fn write_exec(path: &Path, body: &str) {
 }
 
 #[test]
-fn r50_web_reconciles_sending_surfaces_error_and_retries_manually() {
+fn r50_web_reconciles_sending_handles_delivered_interrupted_and_retries_manually() {
     let _g = serial_guard();
     let ws = scratch_dir("r50_web_retry");
     create_gen09_sample_project(&ws).expect("sample");
@@ -74,8 +75,13 @@ fn r50_web_reconciles_sending_surfaces_error_and_retries_manually() {
             "#!/bin/sh\n\
              if [ \"$1\" = \"session\" ] && [ \"$2\" = \"send\" ]; then\n\
                echo sent >> '{}'\n\
-               cat >/dev/null\n\
-               printf '{{\"answer\":\"Web retry succeeded\"}}\\n'\n\
+               body=$(cat)\n\
+               echo 'request id web_mock' >&2\n\
+               if printf '%s' \"$body\" | grep -q 'TURN_STOP_CASE'; then\n\
+                 printf '{{\"ok\":0,\"session\":\"s1\",\"request_id\":\"web_mock\",\"status\":\"stopped\",\"answer\":\"\",\"notes\":[\"[turn stopped]\"],\"seq\":7}}\\n'\n\
+                 exit 2\n\
+               fi\n\
+               printf '{{\"ok\":1,\"session\":\"s1\",\"request_id\":\"web_mock\",\"status\":\"completed\",\"answer\":\"Web retry succeeded\",\"notes\":[],\"seq\":8}}\\n'\n\
                exit 0\n\
              fi\n\
              exit 0\n",
@@ -120,6 +126,56 @@ fn r50_web_reconciles_sending_surfaces_error_and_retries_manually() {
         thread::sleep(Duration::from_millis(25));
     }
     assert!(replied, "POST /api/remarks/retry must deliver and persist reply");
+
+    // 2b. P3: Calling POST /api/remarks/retry on an already-replied remark MUST be refused (no duplicate send)!
+    let sends_before = fs::read_to_string(&send_log).unwrap_or_default().lines().count();
+    let (st_rep_retry, rep_retry_resp) = post_json(port, "/api/remarks/retry", &json!({ "id": r0.id }));
+    assert_eq!(st_rep_retry, 200);
+    assert_eq!(
+        rep_retry_resp["lico_dispatched"], false,
+        "already-replied remark must NOT be retried"
+    );
+    thread::sleep(Duration::from_millis(80));
+    let sends_after = fs::read_to_string(&send_log).unwrap_or_default().lines().count();
+    assert_eq!(sends_after, sends_before, "replied remark retry must not spawn lico");
+
+    // 3. Post-delivery turn stop (exit 2 + status:"stopped") -> delivered_interrupted, retry refused (no duplicate)!
+    let (st_add, add_resp) = post_json(
+        port,
+        "/api/remarks/add",
+        &json!({ "text": "TURN_STOP_CASE", "tab": "watch" }),
+    );
+    assert_eq!(st_add, 200, "add failed: {add_resp}");
+    let r1_id = add_resp["remark"]["id"].as_str().expect("r1 id").to_string();
+    let deadline2 = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, cur) = get_json(port, "/api/remarks");
+        let r1 = cur["remarks"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["id"] == r1_id));
+        if r1.and_then(|x| x["lico_status"].as_str()) == Some("delivered_interrupted") {
+            let err = r1.and_then(|x| x["lico_error"].as_str()).unwrap_or("");
+            assert!(!err.contains("request id"), "must not leak request id: {err}");
+            break;
+        }
+        assert!(Instant::now() < deadline2, "timed out waiting for delivered_interrupted");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let (st_dup, dup_resp) = post_json(port, "/api/remarks/retry", &json!({ "id": r1_id }));
+    assert_eq!(st_dup, 200);
+    assert_eq!(
+        dup_resp["lico_dispatched"], false,
+        "delivered_interrupted must NOT dispatch a duplicate resend"
+    );
+
+    // 4. Late reply via POST /api/remarks/reply transitions delivered_interrupted -> replied!
+    let (st_rep, rep_resp) = post_json(
+        port,
+        "/api/remarks/reply",
+        &json!({ "id": r1_id, "reply": "Late reply after turn stop", "status": "done" }),
+    );
+    assert_eq!(st_rep, 200);
+    assert_eq!(rep_resp["remark"]["lico_status"], "replied");
 
     drop(srv);
     let _ = fs::remove_dir_all(&ws);

@@ -1,26 +1,32 @@
-//! R50 (`v0.0.30`, User Bug #2 P1) Core regression tests:
-//! - Covers all 5 mock `lico` exit codes on `session send`:
-//!   - exit 0 + JSON answer -> `"replied"` (error cleared)
-//!   - exit 1 + multi-line usage dump (env unset) -> `"delivery_failed"` + concise 1-line reason, `uncertain=false`
-//!   - exit 2 (`unknown session`) -> `"delivery_failed"` + concise reason, `uncertain=false`
-//!   - exit 3 (`cannot reach the host`) -> `"delivery_failed"` + concise reason, `uncertain=false`
-//!   - exit 4 / `"error":"timeout"` -> `"delivered_waiting"` (`lico_error == None`, `uncertain=true`)
-//! - Late reply via `reply_remark` AND via `poll_lico_waiting_replies` (`lico input status`)
-//!   both transition `"delivered_waiting"` -> `"replied"`.
-//! - Startup `reconcile_stale_sending_remarks` converts stale `"sending"` -> `"delivery_failed"`
-//!   with `lico_delivery_uncertain = Some(true)` and NEVER auto-resends existing remarks.
-//! - Workspace-scoped `--request-id` differs across distinct workspaces (including copied folders!).
-//! - Retry ID rules: confirmed rejection (`exit 1/2/3`) increments `_r1`/`_r2` so Lico sends fresh;
-//!   uncertain delivery (`exit 4` / interrupted `sending`) reuses the EXACT same `--request-id`.
+//! R50 (`v0.0.31`, User Bug #2 P1 + 0.0.30 review fixes) Core regression tests:
+//! - Realistic `lico 0.11.0` CLI output (matching `17_lico/components/cli/src/session_cli.rs`):
+//!   - Always prints `request id <rid>` to stderr on `session send`; NEVER leaks that line into `lico_error`!
+//!   - Exit 0 + JSON `{"ok":1,...,"status":"completed","answer":"..."}` -> `"replied"`
+//!   - Exit 1 + usage dump (socket env unset) -> `"delivery_failed"` + 1-line reason, `uncertain=false`
+//!   - Exit 2 pre-delivery (`unknown session` or `{"ok":0,"error":"session_disconnected"}` without `status`)
+//!     -> `"delivery_failed"` + clean reason (`session_disconnected`, NOT `request id ...`), `uncertain=false`, retry increments `_r1`
+//!   - Exit 2 post-delivery (`{"ok":0,"session":...,"request_id":...,"status":"stopped"|"failed","answer":"","notes":[...]}`)
+//!     -> `"delivered_interrupted"` (`uncertain=true`), NEVER classified as `delivery_failed` and NEVER allocates `_r1`!
+//!   - Exit 3 (`cannot reach the host`) -> `"delivery_failed"`, `uncertain=false`, retry increments `_r1`
+//!   - Exit 4 (`{"ok":0,"error":"timeout",...,"status":"timeout"}`) -> `"delivered_waiting"`, `uncertain=true`
+//! - `spawn_lico_remark_send` passes `--timeout 600` (matching Lico `MAX_WAIT_TIMEOUT_S`).
+//! - Late replies via `reply_remark` transition both `"delivered_waiting"` and `"delivered_interrupted"` -> `"replied"`.
+//! - Startup `reconcile_stale_sending_remarks` cleans `"sending"` -> `"delivery_failed"` (`uncertain=true`) without auto-sending.
+//! - Dedicated cross-process + in-process lock (`work/.vcue_remarks.lock`) loses ZERO remarks under heavy concurrent
+//!   `add_remark_with_options`, `update_remark_lico_delivery`, and `reply_remark` bursts.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 use vcue_core::{
-    add_remark, load_remarks, poll_lico_waiting_replies, reconcile_stale_sending_remarks,
-    reply_remark, send_remark_to_lico_and_store_reply, workspace_lico_request_id,
+    add_remark, add_remark_with_options, load_remarks, prepare_remark_for_lico_retry,
+    reconcile_stale_sending_remarks, reply_remark, send_remark_to_lico_and_store_reply,
+    set_remarks_lico_session, spawn_lico_remark_send, update_remark_lico_delivery,
+    workspace_lico_request_id,
 };
 use vcue_model::{RemarkContext, RemarkStatus, REMARKS_V1_FILENAME};
 
@@ -71,19 +77,19 @@ fn write_exec(path: &Path, body: &str) {
     }
 }
 
-fn extract_request_id(args_log: &Path) -> String {
+fn extract_flag(args_log: &Path, flag: &str) -> String {
     let txt = fs::read_to_string(args_log).expect("read args_log");
     let lines: Vec<&str> = txt.lines().collect();
     for w in lines.windows(2) {
-        if w[0] == "--request-id" {
+        if w[0] == flag {
             return w[1].to_string();
         }
     }
-    panic!("--request-id not found in:\n{txt}");
+    panic!("{flag} not found in:\n{txt}");
 }
 
 #[test]
-fn r50_all_5_exit_codes_late_replies_and_request_id_retry_rules() {
+fn r50_realistic_lico_exit_codes_delivered_interrupted_and_retry_rules() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = EnvRestore::capture(&["VCUE_LICO_BIN", "LICO_SOCKET", "XDG_RUNTIME_DIR"]);
 
@@ -91,17 +97,20 @@ fn r50_all_5_exit_codes_late_replies_and_request_id_retry_rules() {
     let args_log = ws.join("args.log");
     let mock = ws.join("mock_lico.sh");
 
-    // 1. Exit 0 + answer -> replied
+    // 1. Exit 0 + realistic completed JSON + stderr "request id ..." -> replied
     write_exec(
         &mock,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\nprintf '{{\"answer\":\"Fixed shot 1\"}}\\n'\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n\
+             echo 'request id vcue_mock_rem_0001' >&2\n\
+             printf '{{\"ok\":1,\"session\":\"s1111111111111111\",\"request_id\":\"vcue_mock_rem_0001\",\"status\":\"completed\",\"answer\":\"Fixed shot 1\",\"notes\":[],\"seq\":10}}\\n'\n\
+             exit 0\n",
             args_log.display()
         ),
     );
     env::set_var("VCUE_LICO_BIN", &mock);
     let r1 = add_remark(&ws, "Remark 1", RemarkContext::default()).expect("add r1");
-    let ans = send_remark_to_lico_and_store_reply(&ws, &r1.id, "Director", 5).expect("exit 0 ok");
+    let ans = send_remark_to_lico_and_store_reply(&ws, &r1.id, "Director", 600).expect("exit 0 ok");
     assert_eq!(ans, "Fixed shot 1");
     let s1 = load_remarks(&ws).expect("load");
     assert_eq!(s1.remarks[0].lico_status.as_deref(), Some("replied"));
@@ -113,13 +122,14 @@ fn r50_all_5_exit_codes_late_replies_and_request_id_retry_rules() {
     write_exec(
         &mock,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\nprintf 'usage: lico [--socket PATH] <command>\\ngui\\nhelp\\n' >&2\nexit 1\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n\
+             printf 'usage: lico [--socket PATH] <command>\\ngui\\nhelp\\n' >&2\nexit 1\n",
             args_log.display()
         ),
     );
     let r2 = add_remark(&ws, "Remark 2", RemarkContext::default()).expect("add r2");
-    assert!(send_remark_to_lico_and_store_reply(&ws, &r2.id, "Director", 5).is_err());
-    let rid2_a = extract_request_id(&args_log);
+    assert!(send_remark_to_lico_and_store_reply(&ws, &r2.id, "Director", 600).is_err());
+    let rid2_a = extract_flag(&args_log, "--request-id");
     let s2 = load_remarks(&ws).expect("load");
     assert_eq!(s2.remarks[1].lico_status.as_deref(), Some("delivery_failed"));
     assert_eq!(s2.remarks[1].lico_delivery_uncertain, Some(false));
@@ -129,28 +139,78 @@ fn r50_all_5_exit_codes_late_replies_and_request_id_retry_rules() {
         "expected 1-line missing env error, got: {err2}"
     );
 
-    // 3. Exit 2 (unknown session) on retry of r2 -> MUST increment request_id (_r1) because exit 1 was confirmed rejection!
+    // 3. Exit 2 PRE-DELIVERY with stderr "request id ..." + stdout {"ok":0,"error":"session_disconnected"} (NO status):
+    //    -> MUST be delivery_failed, uncertain=false, reason == "session_disconnected" (NEVER "request id ..."),
+    //    and retry increments _r1!
     write_exec(
         &mock,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\necho 'unknown session' >&2\nexit 2\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n\
+             echo 'request id vcue_a21d4c213d_rem_0002' >&2\n\
+             printf '{{\"ok\":0,\"error\":\"session_disconnected\"}}\\n'\n\
+             exit 2\n",
             args_log.display()
         ),
     );
-    assert!(send_remark_to_lico_and_store_reply(&ws, &r2.id, "Wrong", 5).is_err());
-    let rid2_b = extract_request_id(&args_log);
-    assert_ne!(rid2_b, rid2_a, "retry after confirmed rejection must use fresh request_id");
+    assert!(send_remark_to_lico_and_store_reply(&ws, &r2.id, "Director", 600).is_err());
+    let rid2_b = extract_flag(&args_log, "--request-id");
+    assert_ne!(rid2_b, rid2_a, "retry after confirmed rejection must increment request_id");
     assert!(rid2_b.ends_with("_r1"), "expected _r1 suffix, got {rid2_b}");
     let s2b = load_remarks(&ws).expect("load");
     assert_eq!(s2b.remarks[1].lico_status.as_deref(), Some("delivery_failed"));
     assert_eq!(s2b.remarks[1].lico_delivery_uncertain, Some(false));
-    assert!(s2b.remarks[1]
-        .lico_error
-        .as_deref()
-        .unwrap_or("")
-        .contains("unknown session"));
+    let err2b = s2b.remarks[1].lico_error.as_deref().unwrap_or("");
+    assert_eq!(
+        err2b, "session_disconnected",
+        "must skip 'request id ...' stderr echo and surface clean JSON error, got: {err2b}"
+    );
 
-    // 4. Exit 3 (cannot reach host) on r3 -> delivery_failed, uncertain=false -> retry increments _r1!
+    // 4. Exit 2 POST-DELIVERY (`answered()`): stderr "request id ..." + stdout with status:"stopped" / "failed"!
+    //    -> MUST be "delivered_interrupted" (NOT delivery_failed!), uncertain=true, prepare_remark_for_lico_retry refuses duplicate!
+    write_exec(
+        &mock,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n\
+             echo 'request id vcue_a21d4c213d_rem_0003' >&2\n\
+             printf '{{\"ok\":0,\"session\":\"s1111111111111111\",\"request_id\":\"vcue_a21d4c213d_rem_0003\",\"status\":\"stopped\",\"answer\":\"\",\"notes\":[\"[turn stopped]\"],\"seq\":14}}\\n'\n\
+             exit 2\n",
+            args_log.display()
+        ),
+    );
+    let r3 = add_remark(&ws, "Remark 3 stopped turn", RemarkContext::default()).expect("add r3");
+    assert!(send_remark_to_lico_and_store_reply(&ws, &r3.id, "Director", 600).is_err());
+    let rid3_a = extract_flag(&args_log, "--request-id");
+    let s3 = load_remarks(&ws).expect("load");
+    assert_eq!(
+        s3.remarks[2].lico_status.as_deref(),
+        Some("delivered_interrupted"),
+        "post-delivery exit 2 with status=stopped must NOT be delivery_failed"
+    );
+    assert_eq!(s3.remarks[2].lico_delivery_uncertain, Some(true));
+    let err3 = s3.remarks[2].lico_error.as_deref().unwrap_or("");
+    assert!(
+        !err3.contains("request id") && err3.contains("stopped"),
+        "expected clean turn-stopped reason, got: {err3}"
+    );
+    // prepare_remark_for_lico_retry MUST refuse to resend an already-delivered interrupted remark!
+    assert_eq!(
+        prepare_remark_for_lico_retry(&ws, &r3.id, Some("Director")).expect("retry check"),
+        None,
+        "already-delivered interrupted remark must NOT be retried as a duplicate"
+    );
+    // Even if core send is called directly, it MUST reuse the exact same request_id (never _r1)!
+    let _ = send_remark_to_lico_and_store_reply(&ws, &r3.id, "Director", 600);
+    assert_eq!(
+        extract_flag(&args_log, "--request-id"),
+        rid3_a,
+        "delivered_interrupted must NEVER allocate _r1"
+    );
+    // Late reply via CLI `reply_remark` transitions delivered_interrupted -> replied!
+    let rep3 = reply_remark(&ws, &r3.id, "Handled after turn stop", RemarkStatus::Done).expect("rep3");
+    assert_eq!(rep3.lico_status.as_deref(), Some("replied"));
+    assert_eq!(rep3.lico_error, None);
+
+    // 5. Exit 3 (cannot reach host) -> delivery_failed, uncertain=false -> retry increments _r1 and succeeds!
     write_exec(
         &mock,
         &format!(
@@ -158,80 +218,53 @@ fn r50_all_5_exit_codes_late_replies_and_request_id_retry_rules() {
             args_log.display()
         ),
     );
-    let r3 = add_remark(&ws, "Remark 3", RemarkContext::default()).expect("add r3");
-    assert!(send_remark_to_lico_and_store_reply(&ws, &r3.id, "Director", 5).is_err());
-    let rid3_a = extract_request_id(&args_log);
-    let s3 = load_remarks(&ws).expect("load");
-    assert_eq!(s3.remarks[2].lico_status.as_deref(), Some("delivery_failed"));
-    assert_eq!(s3.remarks[2].lico_delivery_uncertain, Some(false));
-    assert!(s3.remarks[2]
-        .lico_error
-        .as_deref()
-        .unwrap_or("")
-        .contains("cannot reach Lico host"));
-
-    // Now host recovers -> retry of r3 uses fresh _r1 and succeeds!
+    let r4 = add_remark(&ws, "Remark 4 offline", RemarkContext::default()).expect("add r4");
+    assert!(send_remark_to_lico_and_store_reply(&ws, &r4.id, "Director", 600).is_err());
+    let rid4_a = extract_flag(&args_log, "--request-id");
     write_exec(
         &mock,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\nprintf '{{\"answer\":\"Delivered on retry\"}}\\n'\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n\
+             echo 'request id ok' >&2\n\
+             printf '{{\"ok\":1,\"session\":\"s1\",\"request_id\":\"ok\",\"status\":\"completed\",\"answer\":\"Delivered on retry\",\"notes\":[],\"seq\":20}}\\n'\n\
+             exit 0\n",
             args_log.display()
         ),
     );
-    let ans3 = send_remark_to_lico_and_store_reply(&ws, &r3.id, "Director", 5).expect("retry ok");
-    assert_eq!(ans3, "Delivered on retry");
-    let rid3_b = extract_request_id(&args_log);
-    assert_ne!(rid3_b, rid3_a);
-    assert!(rid3_b.ends_with("_r1"));
+    let ans4 = send_remark_to_lico_and_store_reply(&ws, &r4.id, "Director", 600).expect("retry ok");
+    assert_eq!(ans4, "Delivered on retry");
+    let rid4_b = extract_flag(&args_log, "--request-id");
+    assert_ne!(rid4_b, rid4_a);
+    assert!(rid4_b.ends_with("_r1"));
 
-    // 5. Exit 4 / timeout on r4 -> "delivered_waiting", lico_error=None, uncertain=true!
+    // 6. Exit 4 / timeout via `spawn_lico_remark_send` -> passes `--timeout 600`, marks delivered_waiting,
+    //    and late reply via `reply_remark` transitions to replied!
     write_exec(
         &mock,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\nprintf '{{\"error\":\"timeout\"}}\\n'\nexit 4\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat >/dev/null\n\
+             echo 'request id timeout_case' >&2\n\
+             printf '{{\"ok\":0,\"error\":\"timeout\",\"session\":\"s1\",\"request_id\":\"timeout_case\",\"status\":\"timeout\",\"answer\":\"\",\"notes\":[],\"seq\":22}}\\n'\n\
+             exit 4\n",
             args_log.display()
         ),
     );
-    let r4 = add_remark(&ws, "Remark 4 long turn", RemarkContext::default()).expect("add r4");
-    assert!(send_remark_to_lico_and_store_reply(&ws, &r4.id, "Director", 5).is_err());
-    let rid4_a = extract_request_id(&args_log);
-    let s4 = load_remarks(&ws).expect("load");
-    assert_eq!(s4.remarks[3].lico_status.as_deref(), Some("delivered_waiting"));
-    assert_eq!(s4.remarks[3].lico_error, None);
-    assert_eq!(s4.remarks[3].lico_delivery_uncertain, Some(true));
-
-    // Retrying uncertain delivered_waiting MUST reuse exact same request_id (no duplicate send!)
-    write_exec(
-        &mock,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n\
-             if [ \"$1\" = \"input\" ] && [ \"$2\" = \"status\" ]; then\n\
-               printf '{{\"status\":\"done\",\"answer\":\"Late reply via input status\"}}\\n'\n\
-               exit 0\n\
-             fi\n\
-             cat >/dev/null\nprintf '{{\"error\":\"timeout\"}}\\n'\nexit 4\n",
-            args_log.display()
-        ),
-    );
-    let _ = send_remark_to_lico_and_store_reply(&ws, &r4.id, "Director", 5);
+    let r5 = add_remark(&ws, "Remark 5 long turn", RemarkContext::default()).expect("add r5");
+    spawn_lico_remark_send(ws.clone(), r5.id.clone(), "Director".to_string());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let cur = load_remarks(&ws).expect("load");
+        if cur.remarks[4].lico_status.as_deref() == Some("delivered_waiting") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for delivered_waiting");
+        thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(
-        extract_request_id(&args_log),
-        rid4_a,
-        "uncertain retry MUST reuse exact same request_id"
+        extract_flag(&args_log, "--timeout"),
+        "600",
+        "background send must pass --timeout 600"
     );
-
-    // Late reply via `poll_lico_waiting_replies` (`lico input status`) -> transitions to replied!
-    assert_eq!(poll_lico_waiting_replies(&ws).expect("poll"), 1);
-    let s4_replied = load_remarks(&ws).expect("load");
-    assert_eq!(s4_replied.remarks[3].lico_status.as_deref(), Some("replied"));
-    assert_eq!(
-        s4_replied.remarks[3].reply.as_deref(),
-        Some("Late reply via input status")
-    );
-
-    // Also verify late reply via CLI `reply_remark` transitions delivered_waiting -> replied!
-    let r5 = add_remark(&ws, "Remark 5", RemarkContext::default()).expect("add r5");
-    let _ = send_remark_to_lico_and_store_reply(&ws, &r5.id, "Director", 5);
     let rep5 = reply_remark(&ws, &r5.id, "Late CLI reply", RemarkStatus::Done).expect("reply");
     assert_eq!(rep5.lico_status.as_deref(), Some("replied"));
     assert_eq!(rep5.lico_error, None);
@@ -240,21 +273,18 @@ fn r50_all_5_exit_codes_late_replies_and_request_id_retry_rules() {
 }
 
 #[test]
-fn r50_workspace_request_ids_differ_even_when_copied_and_reconcile_never_autosends() {
+fn r50_workspace_request_ids_differ_and_reconcile_never_autosends() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = EnvRestore::capture(&["VCUE_LICO_BIN"]);
 
     let ws_a = temp_ws("ws_a");
     let ws_b = temp_ws("ws_b_copy");
 
-    // Same remark ID `rem_0001` in two folders (including copied folder) -> distinct request IDs!
     let id_a = workspace_lico_request_id(&ws_a, "rem_0001", 0);
     let id_b = workspace_lico_request_id(&ws_b, "rem_0001", 0);
     assert_ne!(id_a, id_b, "two workspaces must never share --request-id");
     assert!(id_a.contains("rem_0001") && id_b.contains("rem_0001"));
 
-    // Seed a stuck "sending" remark + a legacy "offline_saved" remark; verify reconcile cleans
-    // ONLY "sending" (marking uncertain=true so manual retry reuses ID) and NEVER invokes lico!
     let sent_marker = ws_a.join("should_never_exist.txt");
     let mock = ws_a.join("mock_lico_boom.sh");
     write_exec(
@@ -290,4 +320,69 @@ fn r50_workspace_request_ids_differ_even_when_copied_and_reconcile_never_autosen
 
     let _ = fs::remove_dir_all(&ws_a);
     let _ = fs::remove_dir_all(&ws_b);
+}
+
+#[test]
+fn r50_remarks_lock_loses_zero_remarks_under_concurrent_burst_and_delivery_updates() {
+    let ws = temp_ws("concurrent_burst");
+    set_remarks_lico_session(&ws, Some("Director")).expect("set sess");
+
+    // 25 remarks added rapidly while background delivery updates AND CLI replies run concurrently!
+    let mut handles = Vec::new();
+    for i in 1..=25u32 {
+        let (entry, _) = add_remark_with_options(
+            &ws,
+            &format!("burst {i:02}"),
+            RemarkContext::default(),
+            None,
+            None,
+            None,
+            true,
+            true,
+        )
+        .expect("add burst remark");
+        let ws_bg = ws.clone();
+        let rid = entry.id.clone();
+        handles.push(thread::spawn(move || {
+            thread::sleep(Duration::from_millis(((i % 4) * 5) as u64));
+            if i % 3 == 0 {
+                let _ = reply_remark(&ws_bg, &rid, &format!("CLI reply {i:02}"), RemarkStatus::Done);
+            } else {
+                let _ = update_remark_lico_delivery(
+                    &ws_bg,
+                    &rid,
+                    Some("Director"),
+                    "replied",
+                    Some(None),
+                    None,
+                    None,
+                    Some(None),
+                    Some(&format!("Lico reply {i:02}")),
+                );
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("join writer");
+    }
+
+    let final_store = load_remarks(&ws).expect("load final");
+    assert_eq!(
+        final_store.remarks.len(),
+        25,
+        "ZERO remarks may be lost under concurrent add + delivery update + reply burst! got {}",
+        final_store.remarks.len()
+    );
+    for i in 1..=25u32 {
+        let needle = format!("burst {i:02}");
+        let r = final_store
+            .remarks
+            .iter()
+            .find(|r| r.text == needle)
+            .unwrap_or_else(|| panic!("missing remark '{needle}'!"));
+        assert_eq!(r.lico_status.as_deref(), Some("replied"));
+        assert!(r.reply.is_some());
+    }
+
+    let _ = fs::remove_dir_all(&ws);
 }

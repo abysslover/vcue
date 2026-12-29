@@ -310,7 +310,7 @@ pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> 
                         .and_then(value_as_string)
                         .or_else(|| get_remarks_lico_session(root).ok().flatten());
                     if let Some(session_name) = target_session {
-                        match send_remark_to_lico_and_store_reply(root, &entry.id, &session_name, 180)
+                        match send_remark_to_lico_and_store_reply(root, &entry.id, &session_name, 600)
                         {
                             Ok(_) => lico_replied = true,
                             Err(e) => lico_error = Some(e),

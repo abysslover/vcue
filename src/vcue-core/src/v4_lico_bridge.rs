@@ -4,9 +4,7 @@
 //! CLI (`VCUE_LICO_BIN` > `$HOME/bin/lico` > `PATH`) and persists the reply atomically.
 //! Remarks are always saved locally first; any failure marks `lico_status = "offline_saved"`.
 
-use crate::v4_lico_verify::{
-    looks_like_lico_usage_dump, run_lico_readonly_until, LICO_VERIFY_TOTAL_TIMEOUT,
-};
+use crate::v4_lico_verify::looks_like_lico_usage_dump;
 pub use crate::v4_lico_verify::{
     concise_lico_failure_reason, verify_lico_session, verify_lico_session_with_timeout,
     LicoSessionCheck,
@@ -19,10 +17,9 @@ use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
-use vcue_model::{sha256_bytes, RemarkEntry, REMARKS_V1_FILENAME};
+use vcue_model::{sha256_bytes, RemarkEntry};
 
-const DEFAULT_LICO_TIMEOUT_SECS: u64 = 180;
+const DEFAULT_LICO_TIMEOUT_SECS: u64 = 600;
 
 /// Build a workspace-scoped idempotent `--request-id` for Lico so distinct workspaces (including
 /// copied folders) that both have `rem_0001` never collide in Lico's deduplication table.
@@ -42,7 +39,10 @@ pub fn workspace_lico_request_id(root: &Path, remark_id: &str, retry_seq: u32) -
 fn select_request_id_for_send(root: &Path, remark: &RemarkEntry) -> (String, u32) {
     if let Some(ref existing) = remark.lico_request_id {
         let uncertain = remark.lico_delivery_uncertain == Some(true)
-            || remark.lico_status.as_deref() == Some("delivered_waiting");
+            || matches!(
+                remark.lico_status.as_deref(),
+                Some("sending" | "delivered_waiting" | "delivered_interrupted")
+            );
         if uncertain {
             return (existing.clone(), remark.lico_retry_seq.unwrap_or(0));
         }
@@ -53,6 +53,53 @@ fn select_request_id_for_send(root: &Path, remark: &RemarkEntry) -> (String, u32
         );
     }
     (workspace_lico_request_id(root, &remark.id, 0), 0)
+}
+
+fn parse_stdout_json_object(stdout: &str) -> Option<Value> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if val.is_object() {
+            return Some(val);
+        }
+    }
+    for line in trimmed.lines().rev() {
+        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+            if val.is_object() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Detect post-delivery turn failures/stops emitted by `lico session send --wait` (`answered()`),
+/// which exits with code 2 while printing `{"ok":0,"session":...,"request_id":...,"status":"failed"|"stopped",...}`.
+/// Pre-delivery rejections never include a `"status"` field.
+fn parse_delivered_turn_interrupted(stdout: &str) -> Option<(String, String)> {
+    let val = parse_stdout_json_object(stdout)?;
+    let status = val.get("status").and_then(Value::as_str)?.trim();
+    if status.is_empty() || matches!(status, "completed" | "waiting" | "timeout") {
+        return None;
+    }
+    let note_detail = val
+        .get("notes")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().replace('\u{00B7}', " "))
+                .find(|s| s.starts_with("[error]") || s.starts_with("[turn failed]"))
+        })
+        .map(|s| s.chars().take(100).collect::<String>());
+    let detail = note_detail.unwrap_or_else(|| match status {
+        "stopped" => "turn stopped".to_string(),
+        "failed" => "turn failed".to_string(),
+        other => format!("turn {other}"),
+    });
+    Some((status.to_string(), detail))
 }
 
 fn is_lico_timeout_response(exit_code: Option<i32>, stdout: &str, stderr: &str) -> bool {
@@ -239,6 +286,27 @@ fn mark_delivered_waiting(
     );
 }
 
+fn mark_delivered_interrupted(
+    root: &Path,
+    remark_id: &str,
+    session: &str,
+    reason: &str,
+    req_id: &str,
+    retry_seq: u32,
+) {
+    let _ = update_remark_lico_delivery(
+        root,
+        remark_id,
+        Some(session),
+        "delivered_interrupted",
+        Some(Some(reason)),
+        Some(req_id),
+        Some(retry_seq),
+        Some(Some(true)),
+        None,
+    );
+}
+
 /// Forward an already-saved remark to a live Lico session and persist its delivery state/reply
 /// atomically, distinguishing `"delivered_waiting"` (exit 4 / timeout) from `"delivery_failed"`
 /// with a concise one-line reason and workspace-scoped `--request-id`.
@@ -275,17 +343,24 @@ pub fn send_remark_to_lico_and_store_reply(
         return Err(format!("{reason} (remark saved locally)"));
     };
 
-    update_remark_lico_delivery(
-        root,
-        &remark.id,
-        Some(session),
-        "sending",
-        Some(None),
-        Some(&req_id),
-        Some(retry_seq),
-        Some(Some(true)),
-        None,
-    )?;
+    let already_sending_same = remark.lico_status.as_deref() == Some("sending")
+        && remark.lico_session.as_deref() == Some(session)
+        && remark.lico_request_id.as_deref() == Some(req_id.as_str())
+        && remark.lico_retry_seq == Some(retry_seq)
+        && remark.lico_delivery_uncertain == Some(true);
+    if !already_sending_same {
+        update_remark_lico_delivery(
+            root,
+            &remark.id,
+            Some(session),
+            "sending",
+            Some(None),
+            Some(&req_id),
+            Some(retry_seq),
+            Some(Some(true)),
+            None,
+        )?;
+    }
 
     let message = format_lico_remark_message(root, &remark);
     let timeout_str = timeout_secs.max(1).to_string();
@@ -329,6 +404,19 @@ pub fn send_remark_to_lico_and_store_reply(
             mark_delivered_waiting(root, &remark.id, session, &req_id, retry_seq);
             return Err("delivered to Lico, waiting for reply (timeout)".to_string());
         }
+        if let Some((turn_status, turn_detail)) = parse_delivered_turn_interrupted(&stdout) {
+            mark_delivered_interrupted(
+                root,
+                &remark.id,
+                session,
+                &turn_detail,
+                &req_id,
+                retry_seq,
+            );
+            return Err(format!(
+                "delivered to Lico, reply interrupted ({turn_status}: {turn_detail})"
+            ));
+        }
         let detail = concise_lico_failure_reason(code, &stdout, &stderr);
         let confirmed_not_delivered = matches!(code, Some(1 | 2 | 3))
             || looks_like_lico_usage_dump(&stdout, &stderr)
@@ -362,62 +450,6 @@ pub fn send_remark_to_lico_and_store_reply(
         Some(&answer),
     )?;
     Ok(answer)
-}
-
-/// Poll `lico input status <session> <request_id>` for remarks currently in `"delivered_waiting"`
-/// so late replies from long agent turns transition cleanly into `"replied"`.
-pub fn poll_lico_waiting_replies(root: &Path) -> Result<usize, String> {
-    if !root.join(REMARKS_V1_FILENAME).is_file() {
-        return Ok(0);
-    }
-    let Some(lico_bin) = find_lico_bin() else {
-        return Ok(0);
-    };
-    let store = load_remarks(root)?;
-    let waiting: Vec<(String, String, String, u32)> = store
-        .remarks
-        .iter()
-        .filter(|r| r.lico_status.as_deref() == Some("delivered_waiting") && r.reply.is_none())
-        .filter_map(|r| {
-            let sess = r
-                .lico_session
-                .as_deref()
-                .and_then(normalize_lico_session_name)?;
-            let req_id = r.lico_request_id.clone()?;
-            Some((r.id.clone(), sess, req_id, r.lico_retry_seq.unwrap_or(0)))
-        })
-        .collect();
-    if waiting.is_empty() {
-        return Ok(0);
-    }
-    let deadline = Instant::now() + LICO_VERIFY_TOTAL_TIMEOUT;
-    let mut updated = 0usize;
-    for (rid, sess, req_id, retry_seq) in waiting {
-        let Ok(out) = run_lico_readonly_until(&lico_bin, &["input", "status", &sess, &req_id], deadline) else {
-            break;
-        };
-        if !out.success {
-            continue;
-        }
-        if let Some(answer) = parse_lico_answer(&out.stdout) {
-            if update_remark_lico_delivery(
-                root,
-                &rid,
-                Some(&sess),
-                "replied",
-                Some(None),
-                Some(&req_id),
-                Some(retry_seq),
-                Some(None),
-                Some(&answer),
-            )
-            .is_ok()
-            {
-                updated += 1;
-            }
-        }
-    }
-    Ok(updated)
 }
 
 /// Spawn a detached background thread to forward a saved remark to Lico and store its state/reply.

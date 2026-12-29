@@ -513,12 +513,17 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
       const expanded = W.expandedRemarkId === r.id;
       const loc = formatContextPill(r.context || {});
       const num = r.seq != null ? ("#" + r.seq) : r.id;
+      const rowStFail = st === "waiting" && (r.lico_status === "delivery_failed" || r.lico_status === "offline_saved");
+      const rowStInt = st === "waiting" && r.lico_status === "delivered_interrupted";
+      const rowStUnsent = st === "waiting" && !r.lico_status && !r.reply;
+      const rowStLbl = rowStFail ? t("remarks.lico_not_delivered", "Not delivered") : (rowStInt ? t("remarks.lico_interrupted_short", "Interrupted") : (rowStUnsent ? t("remarks.lico_not_sent", "Not sent") : remarkStatusLabel(st)));
+      const rowStCls = rowStFail ? "pill pill-err" : (rowStUnsent ? "rem-status-pill rem-st-answered" : ("rem-status-pill rem-st-" + st));
       let html =
         '<tr class="rem-board-row' + (expanded ? " expanded" : "") + '" data-act="watch-board-toggle" data-remark-id="' + esc(r.id) + '">' +
           '<td class="rem-col-no">' + esc(num) + "</td>" +
           '<td class="rem-col-where" title="' + esc(loc) + '">' + esc(loc) + "</td>" +
           '<td class="rem-col-summary" title="' + esc(r.text || "") + '">' + esc(firstLine(r.text)) + "</td>" +
-          '<td class="rem-col-status"><span class="rem-status-pill rem-st-' + st + '">' + esc(remarkStatusLabel(st)) + "</span></td>" +
+          '<td class="rem-col-status"><span class="' + rowStCls + '">' + esc(rowStLbl) + "</span></td>" +
           '<td class="rem-col-when">' + esc(fmtShortTime(r.created_at)) + "</td>" +
         "</tr>";
       if (expanded) {
@@ -531,11 +536,14 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
         let licoPill = "";
         if (r.lico_status === "sending") licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_sending", { session: sess }, "Sending...")) + "</span>";
         else if (r.lico_status === "delivered_waiting") licoPill = '<span class="pill pill-warn">' + esc(tf("remarks.lico_delivered_waiting", { session: sess }, "Delivered, waiting for reply")) + "</span>";
+        else if (r.lico_status === "delivered_interrupted") licoPill = '<span class="pill pill-warn">' + esc(r.lico_error ? tf("remarks.lico_delivered_interrupted_reason", { reason: r.lico_error }, "Delivered, reply interrupted (" + r.lico_error + ")") : tf("remarks.lico_delivered_interrupted", { session: sess }, "Delivered, reply interrupted")) + "</span>";
         else if (r.lico_status === "replied") licoPill = '<span class="pill pill-ok">' + esc(tf("remarks.lico_replied", { session: sess }, "Replied")) + "</span>";
         else if (r.lico_status === "delivery_failed" || r.lico_status === "offline_saved") licoPill = '<span class="pill pill-err">' + esc(r.lico_error ? tf("remarks.lico_not_delivered_reason", { reason: r.lico_error }, "Not delivered (" + r.lico_error + ")") : t("remarks.lico_not_delivered", "Not delivered")) + "</span>";
         else if (!r.lico_status && !r.reply) licoPill = '<span class="pill">' + esc(t("remarks.lico_not_sent", "Not sent")) + "</span>";
-        const retryBtn = ((!r.lico_status || r.lico_status === "delivery_failed" || r.lico_status === "offline_saved") && !r.reply && (defaultLicoSession || r.lico_session))
-          ? '<button class="btn btn-xs" data-act="watch-retry-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.lico_retry", "Retry send")) + "</button>" : "";
+        const retryBtn = r.lico_status === "sending"
+          ? '<button class="btn btn-xs" disabled>' + esc(t("remarks.lico_retry", "Retry send")) + "</button>"
+          : ((!r.lico_status || r.lico_status === "delivery_failed" || r.lico_status === "offline_saved") && !r.reply && (defaultLicoSession || r.lico_session))
+            ? '<button class="btn btn-xs" data-act="watch-retry-remark" data-remark-id="' + esc(r.id) + '">' + esc(t("remarks.lico_retry", "Retry send")) + "</button>" : "";
         const verPill = prior
           ? '<span class="rem-prior-badge">' + esc(r.version_state === "unknown" ? t("remarks.version.unknown_badge", "Unknown Version") : t("remarks.version.prior_badge", "Prior Version")) + "</span>"
           : "";
@@ -776,22 +784,10 @@ pub const JS_WATCH_PANELS: &str = r#####"(function () {
   }
 
   V.WatchPanels = {
-    fmtSec,
-    isGodSpeaker,
-    formatContextPill,
-    renderWaveCardHtml,
-    drawWaveform,
-    bindWaveCanvas,
-    renderScriptListHtml,
-    renderShotCharsStripHtml,
-    renderRemarksListHtml,
-    hasSeparateStems,
-    applyTrackAudioSettings,
-    bindStemSources,
-    pauseStemAudio,
-    setStemPlaybackRate,
-    ensureStemsLoaded,
-    syncStemAudio
+    fmtSec, isGodSpeaker, formatContextPill, renderWaveCardHtml, drawWaveform, bindWaveCanvas,
+    renderScriptListHtml, renderShotCharsStripHtml, renderRemarksListHtml, hasSeparateStems,
+    applyTrackAudioSettings, bindStemSources, pauseStemAudio, setStemPlaybackRate,
+    ensureStemsLoaded, syncStemAudio
   };
 })();
 "#####;

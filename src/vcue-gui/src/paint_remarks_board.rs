@@ -53,6 +53,26 @@ fn first_line_preview(text: &str) -> String {
     out
 }
 
+fn board_row_status_display(entry: &RemarkEntry, i18n: &vcue_gui_primitives::i18n::I18n) -> (String, u32, u32) {
+    let bst = remark_board_status(entry);
+    if bst == RemarkBoardStatus::Waiting {
+        match entry.lico_status.as_deref() {
+            Some("delivery_failed" | "offline_saved") => {
+                return (i18n.t("remarks.lico_not_delivered").to_string(), 0xFF5A_2028, TEXT_PRIMARY);
+            }
+            Some("delivered_interrupted") => {
+                return (i18n.t("remarks.lico_interrupted_short").to_string(), 0xFF4A_3112, ACCENT_AMBER);
+            }
+            None if entry.reply.is_none() => {
+                return (i18n.t("remarks.lico_not_sent").to_string(), 0xFF33_4155, TEXT_MUTED);
+            }
+            _ => {}
+        }
+    }
+    let (bg, ink) = board_status_style(bst);
+    (i18n.t(bst.i18n_key()).to_string(), bg, ink)
+}
+
 fn board_status_style(st: RemarkBoardStatus) -> (u32, u32) {
     match st {
         RemarkBoardStatus::Waiting => (ACCENT_AMBER, 0xFF0A_0D12),
@@ -76,6 +96,11 @@ fn lico_status_badge(
         )),
         Some("delivered_waiting") => Some((
             i18n.tf("remarks.lico_delivered_waiting", &[("session", sess)]),
+            ACCENT_AMBER,
+            0xFF0A_0D12,
+        )),
+        Some("delivered_interrupted") => Some((
+            i18n.tf("remarks.lico_delivered_interrupted", &[("session", sess)]),
             ACCENT_AMBER,
             0xFF0A_0D12,
         )),
@@ -435,19 +460,11 @@ pub(crate) fn paint_remarks_drawer_overlay(
                 80,
                 color_from_argb(TEXT_PRIMARY),
             );
-            let bst = remark_board_status(entry);
-            let (st_bg, st_ink) = board_status_style(bst);
+            let (st_lbl, st_bg, st_ink) = board_row_status_display(entry, i18n);
             controls.pill(
-                fs,
-                swash,
-                buf,
-                width,
-                height,
-                x_status + 6.0,
-                ry0 + ((row_h - 18.0) * 0.5).max(2.0),
-                i18n.t(bst.i18n_key()),
-                st_bg,
-                color_from_argb(st_ink),
+                fs, swash, buf, width, height,
+                x_status + 6.0, ry0 + ((row_h - 18.0) * 0.5).max(2.0),
+                &st_lbl, st_bg, color_from_argb(st_ink),
             );
             let when = format_short_time(&entry.created_at);
             controls.text_styled(
@@ -560,54 +577,46 @@ fn paint_board_detail_pane(
         Action::WatchRemarkRange(orig_idx),
     );
     rx -= watch_w + 6.0;
-    if can_retry_lico(entry, state) {
-        let retry_lbl = i18n.t("remarks.lico_retry");
-        let retry_w = (controls.width(fs, retry_lbl) + 14.0).clamp(76.0, 124.0);
-        controls.button(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            [rx - retry_w, d_rect[1] + 5.0, rx, d_rect[1] + 27.0],
-            retry_lbl,
-            ACCENT_BLUE,
-            color_from_argb(TEXT_PRIMARY),
-            Action::RetryRemarkLico(orig_idx),
-        );
-        rx -= retry_w + 6.0;
-    }
     if is_prior {
         let carry_lbl = i18n.t("remarks.prior.still_here");
         let carry_w = (controls.width(fs, carry_lbl) + 14.0).clamp(74.0, 124.0);
         controls.button(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
+            fs, swash, buf, width, height,
             [rx - carry_w, d_rect[1] + 5.0, rx, d_rect[1] + 27.0],
-            carry_lbl,
-            ACCENT_AMBER,
-            color_from_argb(0xFF0A_0D12),
+            carry_lbl, ACCENT_AMBER, color_from_argb(0xFF0A_0D12),
             Action::CarryForwardRemark(orig_idx),
         );
         rx -= carry_w + 6.0;
         let res_lbl = i18n.t("remarks.prior.resolve");
         let res_w = (controls.width(fs, res_lbl) + 14.0).clamp(60.0, 100.0);
         controls.button(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
+            fs, swash, buf, width, height,
             [rx - res_w, d_rect[1] + 5.0, rx, d_rect[1] + 27.0],
-            res_lbl,
-            SURFACE_ALT,
-            color_from_argb(TEXT_PRIMARY),
+            res_lbl, SURFACE_ALT, color_from_argb(TEXT_PRIMARY),
             Action::ResolveRemark(orig_idx),
         );
         rx -= res_w + 6.0;
+    }
+    // Keep Retry in the leftmost action slot (never shifting CarryForward/Resolve into its
+    // coordinates!) and hold a disabled placeholder while `"sending"` so double-clicks are safe.
+    if can_retry_lico(entry, state) {
+        let retry_lbl = i18n.t("remarks.lico_retry");
+        let retry_w = (controls.width(fs, retry_lbl) + 14.0).clamp(76.0, 124.0);
+        controls.button(
+            fs, swash, buf, width, height,
+            [rx - retry_w, d_rect[1] + 5.0, rx, d_rect[1] + 27.0],
+            retry_lbl, ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
+            Action::RetryRemarkLico(orig_idx),
+        );
+        rx -= retry_w + 6.0;
+    } else if entry.lico_status.as_deref() == Some("sending") {
+        let retry_lbl = i18n.t("remarks.lico_retry");
+        let retry_w = (controls.width(fs, retry_lbl) + 14.0).clamp(76.0, 124.0);
+        controls.pill(
+            fs, swash, buf, width, height,
+            rx - retry_w, d_rect[1] + 6.0, retry_lbl, SURFACE_ALT, color_from_argb(TEXT_MUTED),
+        );
+        rx -= retry_w + 6.0;
     }
 
     let mut hx = d_rect[0] + 10.0;
@@ -706,7 +715,12 @@ fn paint_board_detail_pane(
     );
     if let Some(ref err_msg) = entry.lico_error {
         let err_y = (text_top + used_h + 4.0).min(d_rect[3] - 24.0);
-        let err_line = i18n.tf("remarks.lico_not_delivered_reason", &[("reason", err_msg)]);
+        let err_key = if entry.lico_status.as_deref() == Some("delivered_interrupted") {
+            "remarks.lico_delivered_interrupted_reason"
+        } else {
+            "remarks.lico_not_delivered_reason"
+        };
+        let err_line = i18n.tf(err_key, &[("reason", err_msg)]);
         controls.text_styled(
             fs,
             swash,
