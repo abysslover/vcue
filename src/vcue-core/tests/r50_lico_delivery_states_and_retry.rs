@@ -386,3 +386,141 @@ fn r50_remarks_lock_loses_zero_remarks_under_concurrent_burst_and_delivery_updat
 
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn r50_mid_turn_agent_reply_is_never_clobbered_by_send_thread_and_broken_pipe_reports_real_error() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = EnvRestore::capture(&["VCUE_LICO_BIN", "LICO_SOCKET", "XDG_RUNTIME_DIR"]);
+
+    let ws = temp_ws("mid_turn_reply");
+    set_remarks_lico_session(&ws, Some("Director")).expect("set sess");
+    let mock = ws.join("mock_slow_turn.sh");
+
+    // Verify ALL 5 turn endings (completed, waiting/empty, timeout exit 4, failed exit 2, stopped exit 2):
+    // when the agent writes a reply via `reply_remark` mid-turn, the send thread finishing later
+    // MUST preserve `reply`, `replied_at`, and `lico_status == "replied"`!
+    let cases: [(&str, &str, i32); 5] = [
+        (
+            "completed",
+            r#"{"ok":1,"session":"s1","request_id":"r","status":"completed","answer":"Generic wrap-up text","notes":[],"seq":10}"#,
+            0,
+        ),
+        (
+            "waiting",
+            r#"{"ok":1,"session":"s1","request_id":"r","status":"waiting","answer":"","notes":[],"seq":11}"#,
+            0,
+        ),
+        (
+            "timeout",
+            r#"{"ok":0,"error":"timeout","session":"s1","request_id":"r","status":"timeout","answer":"","notes":[],"seq":12}"#,
+            4,
+        ),
+        (
+            "failed",
+            r#"{"ok":0,"session":"s1","request_id":"r","status":"failed","answer":"","notes":["[turn failed]"],"seq":13}"#,
+            2,
+        ),
+        (
+            "stopped",
+            r#"{"ok":0,"session":"s1","request_id":"r","status":"stopped","answer":"","notes":["[turn stopped]"],"seq":14}"#,
+            2,
+        ),
+    ];
+
+    env::set_var("VCUE_LICO_BIN", &mock);
+    for (case_name, stdout_json, exit_code) in cases {
+        let ready = ws.join(format!("ready_{case_name}"));
+        let release = ws.join(format!("release_{case_name}"));
+        write_exec(
+            &mock,
+            &format!(
+                "#!/bin/sh\ncat >/dev/null\necho 'request id mid_{case_name}' >&2\ntouch '{}'\n\
+                 while [ ! -f '{}' ]; do sleep 0.02; done\nprintf '%s\\n' '{}'\nexit {exit_code}\n",
+                ready.display(),
+                release.display(),
+                stdout_json
+            ),
+        );
+        let (entry, _) = add_remark_with_options(
+            &ws,
+            &format!("Mid-turn reply test: {case_name}"),
+            RemarkContext::default(),
+            None,
+            None,
+            None,
+            true,
+            true,
+        )
+        .expect("add");
+        let ws_bg = ws.clone();
+        let rid = entry.id.clone();
+        let h = thread::spawn(move || {
+            let _ = send_remark_to_lico_and_store_reply(&ws_bg, &rid, "Director", 600);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "mock did not start for {case_name}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let written = reply_remark(
+            &ws,
+            &entry.id,
+            "WRITTEN BY THE AGENT",
+            RemarkStatus::Done,
+        )
+        .expect("agent reply");
+        let expected_replied_at = written.replied_at.clone();
+        fs::write(&release, "go").expect("release mock");
+        h.join().expect("join send thread");
+
+        let st = load_remarks(&ws).expect("load");
+        let final_entry = st
+            .remarks
+            .iter()
+            .find(|r| r.id == entry.id)
+            .expect("find entry");
+        assert_eq!(
+            final_entry.reply.as_deref(),
+            Some("WRITTEN BY THE AGENT"),
+            "case {case_name}: send thread clobbered agent reply!"
+        );
+        assert_eq!(
+            final_entry.replied_at, expected_replied_at,
+            "case {case_name}: send thread modified replied_at!"
+        );
+        assert_eq!(
+            final_entry.lico_status.as_deref(),
+            Some("replied"),
+            "case {case_name}: send thread reverted lico_status from replied!"
+        );
+        assert_eq!(
+            final_entry.lico_error, None,
+            "case {case_name}: send thread set lico_error on replied remark!"
+        );
+    }
+
+    // P3: If `lico` exits immediately without reading stdin (causing BrokenPipe on a large payload),
+    // VCUE must still read exit code & stderr/stdout and report the real error, NOT "Broken pipe"!
+    write_exec(
+        &mock,
+        "#!/bin/sh\necho 'cannot reach the host: os error 2' >&2\nexit 3\n",
+    );
+    let big_text = "x".repeat(140_000);
+    let r_pipe = add_remark(&ws, &big_text, RemarkContext::default()).expect("add big");
+    assert!(send_remark_to_lico_and_store_reply(&ws, &r_pipe.id, "Director", 600).is_err());
+    let st_pipe = load_remarks(&ws).expect("load pipe");
+    let ent_pipe = st_pipe
+        .remarks
+        .iter()
+        .find(|r| r.id == r_pipe.id)
+        .expect("find pipe");
+    assert_eq!(ent_pipe.lico_status.as_deref(), Some("delivery_failed"));
+    assert_eq!(ent_pipe.lico_delivery_uncertain, Some(false));
+    let pipe_err = ent_pipe.lico_error.as_deref().unwrap_or("");
+    assert!(
+        pipe_err.contains("cannot reach Lico host") && !pipe_err.to_ascii_lowercase().contains("broken pipe"),
+        "expected real host error instead of Broken pipe, got: {pipe_err}"
+    );
+
+    let _ = fs::remove_dir_all(&ws);
+}

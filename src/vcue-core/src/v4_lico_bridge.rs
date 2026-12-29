@@ -381,11 +381,15 @@ pub fn send_remark_to_lico_and_store_reply(
 
     if let Some(mut stdin) = child.stdin.take() {
         if let Err(e) = stdin.write_all(message.as_bytes()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let reason = format!("failed writing remark to lico stdin: {e}");
-            mark_delivery_failed(root, &remark.id, session, &reason, &req_id, retry_seq, true);
-            return Err(reason);
+            // If `lico` exited before reading stdin (`BrokenPipe`), fall through to
+            // `wait_with_output()` so we classify its real exit code and stderr/stdout error.
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                let _ = child.kill();
+                let _ = child.wait();
+                let reason = format!("failed writing remark to lico stdin: {e}");
+                mark_delivery_failed(root, &remark.id, session, &reason, &req_id, retry_seq, true);
+                return Err(reason);
+            }
         }
     }
 

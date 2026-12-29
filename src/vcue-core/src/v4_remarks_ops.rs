@@ -648,6 +648,12 @@ pub fn update_remark_lico_delivery(
             .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
             .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
 
+        // Never let a background send thread clobber a reply already written (e.g. via
+        // `vcue remarks --reply` during a long turn) or revert its `lico_status` from `"replied"`.
+        if entry.reply.is_some() {
+            return Ok((false, entry.clone()));
+        }
+
         if let Some(sess) = lico_session.and_then(normalize_lico_session_name) {
             entry.lico_session = Some(sess);
         }
