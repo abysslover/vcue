@@ -9,6 +9,46 @@ use cosmic_text::{
     Affinity, Attrs, Buffer, Color, Cursor, Family, FontSystem, Metrics, Shaping, SwashCache,
     Weight, Wrap,
 };
+use std::borrow::Cow;
+
+/// Normalize Unicode paragraph/line separators (`U+2028`, `U+2029`, `U+0085`, `U+001C..=U+001E`,
+/// `\r\n`, `\r`) to `\n` (multiline) or `' '` (single-line) and drop all other control characters
+/// except `\t` (and `\n` when `multiline` is true).
+///
+/// Prevents `cosmic-text` 0.19 `assert_eq!(line_rtl, rtl)` panics when a single line contains
+/// bidirectional paragraph separators (`BidiClass::B`) between LTR and RTL text (e.g. Hebrew).
+pub fn sanitize_text_for_shaping(raw: &str, multiline: bool) -> Cow<'_, str> {
+    let needs_clean = raw.chars().any(|c| {
+        matches!(
+            c,
+            '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{001C}'..='\u{001E}'
+        ) || (c == '\n' && !multiline)
+            || (c.is_control() && c != '\t' && c != '\n')
+    });
+    if !needs_clean {
+        return Cow::Borrowed(raw);
+    }
+    let sep_replacement = if multiline { '\n' } else { ' ' };
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(sep_replacement);
+            }
+            '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{001C}'..='\u{001E}' => {
+                out.push(sep_replacement);
+            }
+            '\t' => out.push('\t'),
+            _ if c.is_control() => {}
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
 
 /// Cursor navigation motion for all 10 editable `TextInputTarget` fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,10 +200,11 @@ pub(crate) fn shape_edit_buffer(
         b.set_wrap(Wrap::None);
         b.set_size(Some(100_000.0), Some(lh * 1.4));
     }
+    let safe_text = sanitize_text_for_shaping(text, multiline);
     let attrs = Attrs::new()
         .family(Family::SansSerif)
         .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
-    b.set_text(text, &attrs, Shaping::Advanced, None);
+    b.set_text(safe_text.as_ref(), &attrs, Shaping::Advanced, None);
     b.shape_until_scroll(fs, false);
     (b, lh)
 }

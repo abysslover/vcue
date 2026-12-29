@@ -89,8 +89,12 @@ pub(crate) fn paint_chapter_shot_inspector(
         1,
         if editing_title { ACCENT_AMBER } else { BORDER },
     );
+    let bound_title = editing_title
+        .then(|| state.active_text_for_target(TextInputTarget::ShotTitle))
+        .flatten();
+    let title_text = bound_title.as_deref().unwrap_or(&shot.title);
     let (title_cur, title_sel) =
-        state.text_cursor_for_paint(TextInputTarget::ShotTitle, &shot.title);
+        state.text_cursor_for_paint(TextInputTarget::ShotTitle, title_text);
     controls.paint_editable_text(
         fs,
         swash,
@@ -102,7 +106,7 @@ pub(crate) fn paint_chapter_shot_inspector(
             box_rect: title_box,
             pad_x: 8.0,
             pad_y: 5.0,
-            raw_text: &shot.title,
+            raw_text: title_text,
             unfocused_override: None,
             placeholder: i18n.t("plan.shot_title_placeholder"),
             focused_prefix: None,
@@ -238,8 +242,12 @@ pub(crate) fn paint_chapter_shot_inspector(
         1,
         if editing_prompt { ACCENT_AMBER } else { BORDER },
     );
+    let bound_prompt = editing_prompt
+        .then(|| state.active_text_for_target(TextInputTarget::ShotPrompt))
+        .flatten();
+    let prompt_text = bound_prompt.as_deref().unwrap_or(&shot.direction);
     let (prompt_cur, prompt_sel) =
-        state.text_cursor_for_paint(TextInputTarget::ShotPrompt, &shot.direction);
+        state.text_cursor_for_paint(TextInputTarget::ShotPrompt, prompt_text);
     if editing_prompt {
         state.text_cursor.last_multiline_metrics.set(Some(
             crate::state_types::TextMultilineMetrics {
@@ -263,7 +271,7 @@ pub(crate) fn paint_chapter_shot_inspector(
             box_rect: prompt_box,
             pad_x: 8.0,
             pad_y: 6.0,
-            raw_text: &shot.direction,
+            raw_text: prompt_text,
             unfocused_override: None,
             placeholder: i18n.t("plan.visual_prompt_placeholder"),
             focused_prefix: None,

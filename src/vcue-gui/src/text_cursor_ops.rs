@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 use vcue_gui_primitives::controls::{TextInputTarget, TextMoveKind};
-use vcue_gui_primitives::text_edit_paint::floor_char_boundary;
+use vcue_gui_primitives::text_edit_paint::{floor_char_boundary, sanitize_text_for_shaping};
 
 const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -465,7 +465,10 @@ pub(crate) fn paste_from_system_clipboard() -> OsClipboardPaste {
             Ok(bytes) => {
                 let ok = child.wait().is_ok_and(|st| st.success());
                 if ok && !bytes.is_empty() {
-                    return OsClipboardPaste::Text(String::from_utf8_lossy(&bytes).into_owned());
+                    return match String::from_utf8(bytes) {
+                        Ok(s) => OsClipboardPaste::Text(s),
+                        Err(_) => OsClipboardPaste::EmptyOrNonText,
+                    };
                 }
                 return OsClipboardPaste::EmptyOrNonText;
             }
@@ -480,10 +483,5 @@ pub(crate) fn paste_from_system_clipboard() -> OsClipboardPaste {
 }
 
 pub(crate) fn sanitize_pasted_text(raw: &str, multiline: bool) -> String {
-    let norm = raw.replace("\r\n", "\n").replace('\r', "\n");
-    if multiline {
-        norm
-    } else {
-        norm.replace('\n', " ")
-    }
+    sanitize_text_for_shaping(raw, multiline).into_owned()
 }

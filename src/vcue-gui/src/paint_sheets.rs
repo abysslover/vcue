@@ -299,8 +299,12 @@ pub(crate) fn paint_sheets_tab(
             &[("name", &disp_name), ("age", &disp_age)],
         )
     });
+    let bound_name = editing_name
+        .then(|| state.active_text_for_target(TextInputTarget::CharacterName))
+        .flatten();
+    let name_text = bound_name.as_deref().unwrap_or(&sheet.character_id);
     let (name_cur, name_sel) =
-        state.text_cursor_for_paint(TextInputTarget::CharacterName, &sheet.character_id);
+        state.text_cursor_for_paint(TextInputTarget::CharacterName, name_text);
     controls.paint_editable_text(
         fs,
         swash,
@@ -312,7 +316,7 @@ pub(crate) fn paint_sheets_tab(
             box_rect: name_box,
             pad_x: 8.0,
             pad_y: 5.0,
-            raw_text: &sheet.character_id,
+            raw_text: name_text,
             unfocused_override: unfocused_turnaround.as_deref(),
             placeholder: i18n.t("characters.name_placeholder"),
             focused_prefix: None,

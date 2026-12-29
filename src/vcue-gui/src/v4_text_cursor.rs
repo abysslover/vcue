@@ -89,10 +89,11 @@ impl WorkbenchState {
     }
 
     pub(crate) fn reset_text_cursor_to_end(&mut self, target: TextInputTarget) {
+        self.text_cursor.target = Some(target);
+        self.text_cursor.entity_id = self.current_entity_id_for_target(target);
         let len = self
             .active_text_for_target(target)
             .map_or(0, |s| s.len());
-        self.text_cursor.target = Some(target);
         self.text_cursor.byte_pos = len;
         self.text_cursor.anchor = None;
         self.text_cursor.affinity_before = false;

@@ -269,25 +269,65 @@ impl WorkbenchState {
         }
     }
 
+    pub(crate) fn current_entity_id_for_target(&self, target: TextInputTarget) -> Option<String> {
+        match target {
+            TextInputTarget::ActiveLineText | TextInputTarget::LineSpeaker => {
+                self.project.lines.get(self.selected_line).map(|l| l.id.clone())
+            }
+            TextInputTarget::ShotTitle | TextInputTarget::ShotPrompt => {
+                self.project.chapter.shot_ids.get(self.selected_shot).cloned()
+            }
+            TextInputTarget::CharacterName => {
+                self.project.sheets.get(self.selected_sheet).map(|sh| sh.id.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn resolved_entity_id_for_target(&self, target: TextInputTarget) -> Option<String> {
+        if self.focused_text_input == Some(target) && self.text_cursor.target == Some(target) {
+            return self.text_cursor.entity_id.clone();
+        }
+        self.current_entity_id_for_target(target)
+    }
+
+    pub(crate) fn is_editing_entity(
+        &self,
+        target: TextInputTarget,
+        entity_id: &str,
+        fallback_selected: bool,
+    ) -> bool {
+        if self.focused_text_input != Some(target) {
+            return false;
+        }
+        match self.text_cursor.entity_id.as_deref() {
+            Some(bound) => bound == entity_id,
+            None => fallback_selected,
+        }
+    }
+
     pub(crate) fn active_text_for_target(&self, target: TextInputTarget) -> Option<String> {
         match target {
-            TextInputTarget::ActiveLineText => self
-                .project
-                .lines
-                .get(self.selected_line)
-                .map(|l| l.text.clone()),
-            TextInputTarget::LineSpeaker => self
-                .project
-                .lines
-                .get(self.selected_line)
-                .map(|l| l.speaker.clone()),
-            TextInputTarget::ShotTitle => self.current_shot().map(|s| s.title.clone()),
-            TextInputTarget::ShotPrompt => self.current_shot().map(|s| s.direction.clone()),
-            TextInputTarget::CharacterName => self
-                .project
-                .sheets
-                .get(self.selected_sheet)
-                .map(|sh| sh.character_id.clone()),
+            TextInputTarget::ActiveLineText => {
+                let lid = self.resolved_entity_id_for_target(target)?;
+                self.project.lines.iter().find(|l| l.id == lid).map(|l| l.text.clone())
+            }
+            TextInputTarget::LineSpeaker => {
+                let lid = self.resolved_entity_id_for_target(target)?;
+                self.project.lines.iter().find(|l| l.id == lid).map(|l| l.speaker.clone())
+            }
+            TextInputTarget::ShotTitle => {
+                let sid = self.resolved_entity_id_for_target(target)?;
+                self.project.shot(&sid).map(|s| s.title.clone())
+            }
+            TextInputTarget::ShotPrompt => {
+                let sid = self.resolved_entity_id_for_target(target)?;
+                self.project.shot(&sid).map(|s| s.direction.clone())
+            }
+            TextInputTarget::CharacterName => {
+                let sid = self.resolved_entity_id_for_target(target)?;
+                self.project.sheets.iter().find(|sh| sh.id == sid).map(|sh| sh.character_id.clone())
+            }
             TextInputTarget::RepairInstruction => Some(self.repair_instruction.clone()),
             TextInputTarget::BlenderBinPath => Some(self.blocking_ui.blender_bin_input.clone()),
             TextInputTarget::ReviewJumpInput => Some(self.review.review_jump_input.clone()),
@@ -344,58 +384,65 @@ impl WorkbenchState {
     fn write_text_for_target(&mut self, target: TextInputTarget, next_text: String) {
         match target {
             TextInputTarget::ActiveLineText => {
-                if self.selected_line < self.project.lines.len() {
-                    let lid = self.project.lines[self.selected_line].id.clone();
-                    self.ensure_text_edit_undo(format!("Edit line: {lid}"));
-                    let mut cleared_tts = false;
-                    if let Some(line) = self.project.lines.get_mut(self.selected_line) {
-                        let had_tts = line.tts_text.is_some();
-                        if update_line_text_safely(line, next_text) {
-                            cleared_tts = had_tts;
-                            self.mark_text_dirty();
+                if let Some(lid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.lines.iter().any(|l| l.id == lid) {
+                        self.ensure_text_edit_undo(format!("Edit line: {lid}"));
+                        let mut cleared_tts = false;
+                        if let Some(line) = self.project.lines.iter_mut().find(|l| l.id == lid) {
+                            let had_tts = line.tts_text.is_some();
+                            if update_line_text_safely(line, next_text) {
+                                cleared_tts = had_tts;
+                                self.mark_text_dirty();
+                            }
                         }
-                    }
-                    self.refresh_change_impact_async();
-                    if cleared_tts {
-                        self.status_line = self.i18n.t("status.tts_cleared").to_string();
+                        self.refresh_change_impact_async();
+                        if cleared_tts {
+                            self.status_line = self.i18n.t("status.tts_cleared").to_string();
+                        }
                     }
                 }
             }
             TextInputTarget::LineSpeaker => {
-                if self.selected_line < self.project.lines.len() {
-                    let lid = self.project.lines[self.selected_line].id.clone();
-                    self.ensure_text_edit_undo(format!("Edit speaker: {lid}"));
-                    if let Some(line) = self.project.lines.get_mut(self.selected_line) {
-                        line.speaker = next_text;
-                        self.mark_text_dirty();
+                if let Some(lid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.lines.iter().any(|l| l.id == lid) {
+                        self.ensure_text_edit_undo(format!("Edit speaker: {lid}"));
+                        if let Some(line) = self.project.lines.iter_mut().find(|l| l.id == lid) {
+                            line.speaker = next_text;
+                            self.mark_text_dirty();
+                        }
                     }
                 }
             }
             TextInputTarget::ShotTitle => {
-                if let Some(sid) = self.project.chapter.shot_ids.get(self.selected_shot).cloned() {
-                    self.ensure_text_edit_undo(format!("Edit shot title: {sid}"));
-                    if let Some(shot) = self.project.shot_mut(&sid) {
-                        shot.title = next_text;
-                        self.mark_text_dirty();
+                if let Some(sid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.shot(&sid).is_some() {
+                        self.ensure_text_edit_undo(format!("Edit shot title: {sid}"));
+                        if let Some(shot) = self.project.shot_mut(&sid) {
+                            shot.title = next_text;
+                            self.mark_text_dirty();
+                        }
                     }
                 }
             }
             TextInputTarget::ShotPrompt => {
-                if let Some(sid) = self.project.chapter.shot_ids.get(self.selected_shot).cloned() {
-                    self.ensure_text_edit_undo(format!("Edit shot prompt: {sid}"));
-                    if let Some(shot) = self.project.shot_mut(&sid) {
-                        shot.direction = next_text;
-                        self.mark_text_dirty();
+                if let Some(sid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.shot(&sid).is_some() {
+                        self.ensure_text_edit_undo(format!("Edit shot prompt: {sid}"));
+                        if let Some(shot) = self.project.shot_mut(&sid) {
+                            shot.direction = next_text;
+                            self.mark_text_dirty();
+                        }
                     }
                 }
             }
             TextInputTarget::CharacterName => {
-                if self.selected_sheet < self.project.sheets.len() {
-                    let sid = self.project.sheets[self.selected_sheet].id.clone();
-                    self.ensure_text_edit_undo(format!("Edit character: {sid}"));
-                    if let Some(sh) = self.project.sheets.get_mut(self.selected_sheet) {
-                        sh.character_id = next_text;
-                        self.mark_text_dirty();
+                if let Some(sid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.sheets.iter().any(|sh| sh.id == sid) {
+                        self.ensure_text_edit_undo(format!("Edit character: {sid}"));
+                        if let Some(sh) = self.project.sheets.iter_mut().find(|sh| sh.id == sid) {
+                            sh.character_id = next_text;
+                            self.mark_text_dirty();
+                        }
                     }
                 }
             }
@@ -439,11 +486,13 @@ impl WorkbenchState {
         if self.text_cursor.target != Some(target) {
             self.reset_text_cursor_to_end(target);
         }
-        let inserted = if crate::v4_text_cursor::is_multiline_target(target) {
-            text.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            text.replace("\r\n", " ").replace(['\r', '\n'], " ")
-        };
+        let inserted = crate::v4_text_cursor::sanitize_pasted_text(
+            &text,
+            crate::v4_text_cursor::is_multiline_target(target),
+        );
+        if inserted.is_empty() {
+            return;
+        }
         self.apply_text_edit_on_target(target, |s, cur| insert_text_at_cursor(s, cur, &inserted));
     }
 

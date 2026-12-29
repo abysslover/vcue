@@ -294,9 +294,10 @@ fn paint_dialogue_lines(
         let spk_box: Rect = [row[0] + 8.0, row[1] + 5.0, row[0] + 8.0 + spk_box_w, row[1] + 31.0];
         let text_box: Rect = [spk_box[2] + 6.0, row[1] + 5.0, text_right, row[1] + 31.0];
 
-        let editing_spk = selected && state.focused_text_input == Some(TextInputTarget::LineSpeaker);
+        let editing_spk =
+            state.is_editing_entity(TextInputTarget::LineSpeaker, &line.id, selected);
         let editing_line =
-            selected && state.focused_text_input == Some(TextInputTarget::ActiveLineText);
+            state.is_editing_entity(TextInputTarget::ActiveLineText, &line.id, selected);
 
         rect(
             buf, width, height, spk_box[0] as i32, spk_box[1] as i32,
@@ -337,7 +338,7 @@ fn paint_dialogue_lines(
                 placeholder_ink: color_from_argb(ACCENT_BLUE),
                 caret_color: ACCENT_AMBER,
                 selection_bg: 0xFF26_4F78,
-                register_hit: selected,
+                register_hit: selected || editing_spk,
             },
         );
 
@@ -380,7 +381,7 @@ fn paint_dialogue_lines(
                 placeholder_ink: color_from_argb(TEXT_MUTED),
                 caret_color: ACCENT_AMBER,
                 selection_bg: 0xFF26_4F78,
-                register_hit: selected,
+                register_hit: selected || editing_line,
             },
         );
 

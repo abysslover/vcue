@@ -325,10 +325,11 @@ impl Controls {
             let mut b = Buffer::new(fs, Metrics::new(fp * sc, lh));
             b.set_wrap(Wrap::WordOrGlyph);
             b.set_size(Some(clamped_w), None);
+            let safe_text = crate::text_edit_paint::sanitize_text_for_shaping(text, true);
             let attrs = Attrs::new()
                 .family(Family::SansSerif)
                 .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
-            b.set_text(text, &attrs, Shaping::Advanced, None);
+            b.set_text(safe_text.as_ref(), &attrs, Shaping::Advanced, None);
             b.shape_until_scroll(fs, false);
             let lines = b.layout_runs().count().max(1);
             let total_h = (lines as f32) * lh;
@@ -410,10 +411,11 @@ impl Controls {
             let mut b = Buffer::new(fs, Metrics::new(fp * sc, lh * sc));
             b.set_wrap(Wrap::None);
             b.set_size(Some(4000.0), Some(lh * sc * 1.4));
+            let safe_text = crate::text_edit_paint::sanitize_text_for_shaping(text, false);
             let attrs = Attrs::new()
                 .family(Family::SansSerif)
                 .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
-            b.set_text(text, &attrs, Shaping::Advanced, None);
+            b.set_text(safe_text.as_ref(), &attrs, Shaping::Advanced, None);
             b.shape_until_scroll(fs, true);
             let width = b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
             *shapes += 1;

@@ -235,6 +235,9 @@ pub struct TextMultilineMetrics {
 #[derive(Clone, Debug, Default)]
 pub struct TextCursorState {
     pub target: Option<TextInputTarget>,
+    /// Entity ID (`shot_id` / `line_id` / `sheet_id`) bound when editing began so playback or
+    /// selection changes never redirect keystrokes or `TextUndo`/`TextRedo` onto another item.
+    pub entity_id: Option<String>,
     pub byte_pos: usize,
     pub anchor: Option<usize>,
     pub affinity_before: bool,
@@ -254,6 +257,7 @@ impl TextCursorState {
 
     pub fn reset_active(&mut self) {
         self.target = None;
+        self.entity_id = None;
         self.byte_pos = 0;
         self.anchor = None;
         self.affinity_before = false;
