@@ -4,15 +4,169 @@
 //! CLI (`VCUE_LICO_BIN` > `$HOME/bin/lico` > `PATH`) and persists the reply atomically.
 //! Remarks are always saved locally first; any failure marks `lico_status = "offline_saved"`.
 
-use crate::v4_remarks_ops::{load_remarks, update_remark_lico_state};
+use crate::v4_remarks_ops::{
+    load_remarks, normalize_lico_session_name, update_remark_lico_state,
+};
 use serde_json::Value;
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use vcue_model::RemarkEntry;
 
 const DEFAULT_LICO_TIMEOUT_SECS: u64 = 180;
+const LICO_VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Outcome of verifying a configured Lico session name against the local Lico CLI/host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LicoSessionCheck {
+    /// Lico host confirmed the target session exists.
+    Found,
+    /// Lico host is reachable and rejected the session name (unknown or ambiguous).
+    NotFound(String),
+    /// Could not verify because Lico CLI is absent, socket env vars are missing, or host is offline.
+    Unverified(String),
+}
+
+fn lico_socket_env_missing() -> bool {
+    let has_sock = env::var("LICO_SOCKET")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let has_xdg = env::var("XDG_RUNTIME_DIR")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    !has_sock && !has_xdg
+}
+
+fn first_meaningful_line(primary: &str, fallback: &str) -> Option<String> {
+    for src in [primary, fallback] {
+        for raw in src.lines() {
+            let line = raw.trim().replace('\u{00B7}', " ");
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with("usage: lico") || line.starts_with("Usage: lico") {
+                continue;
+            }
+            let truncated: String = line.chars().take(120).collect();
+            return Some(truncated);
+        }
+    }
+    None
+}
+
+fn looks_like_lico_usage_dump(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stderr}\n{stdout}");
+    combined.contains("usage: lico") || combined.contains("Usage: lico")
+}
+
+/// Collapse raw `lico` CLI exit code + stdout/stderr into a concise single-line user-facing
+/// reason, explicitly distinguishing missing `LICO_SOCKET`/`XDG_RUNTIME_DIR` env vars on
+/// exit 1 usage dumps and offline host on exit 3.
+pub fn concise_lico_failure_reason(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let usage_dump = looks_like_lico_usage_dump(stdout, stderr);
+    if usage_dump {
+        if lico_socket_env_missing() {
+            return "Lico socket env missing (LICO_SOCKET / XDG_RUNTIME_DIR unset)".to_string();
+        }
+        return format!(
+            "Lico CLI rejected request (exit {})",
+            exit_code.unwrap_or(1)
+        );
+    }
+    if exit_code == Some(3)
+        || stderr.to_ascii_lowercase().contains("cannot reach the host")
+        || stdout.to_ascii_lowercase().contains("cannot reach the host")
+    {
+        return "cannot reach Lico host (offline)".to_string();
+    }
+    if exit_code == Some(4) || stdout.contains("\"timeout\"") || stderr.contains("\"timeout\"") {
+        return "timed out waiting for reply".to_string();
+    }
+    if let Some(line) = first_meaningful_line(stderr, stdout) {
+        return line;
+    }
+    match exit_code {
+        Some(2) => "session not found".to_string(),
+        Some(c) => format!("exit status {c}"),
+        None => "terminated by signal".to_string(),
+    }
+}
+
+/// Probe whether `raw_session` (normalized without leading `@`) exists in the local Lico host.
+/// Never blocks indefinitely (bounded to 3 seconds) and never dumps multi-line CLI usage text.
+pub fn verify_lico_session(raw_session: &str) -> LicoSessionCheck {
+    let Some(session) = normalize_lico_session_name(raw_session) else {
+        return LicoSessionCheck::NotFound("session name must not be empty".to_string());
+    };
+    let Some(lico_bin) = find_lico_bin() else {
+        return LicoSessionCheck::Unverified("lico CLI not found".to_string());
+    };
+    let mut child = match Command::new(&lico_bin)
+        .args(["session", "show", &session])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return LicoSessionCheck::Unverified(format!("failed to launch lico CLI: {e}")),
+    };
+
+    let deadline = Instant::now() + LICO_VERIFY_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return LicoSessionCheck::Unverified("lico check timed out".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return LicoSessionCheck::Unverified(format!("lico check failed: {e}"));
+            }
+        }
+    }
+
+    let Ok(output) = child.wait_with_output() else {
+        return LicoSessionCheck::Unverified("failed reading lico check output".to_string());
+    };
+    if output.status.success() {
+        return LicoSessionCheck::Found;
+    }
+    let code = output.status.code();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = concise_lico_failure_reason(code, &stdout, &stderr);
+
+    if code == Some(2) {
+        return LicoSessionCheck::NotFound(reason);
+    }
+    if code == Some(3) || looks_like_lico_usage_dump(&stdout, &stderr) {
+        return LicoSessionCheck::Unverified(reason);
+    }
+    let low = reason.to_ascii_lowercase();
+    if low.contains("not found")
+        || low.contains("no such session")
+        || low.contains("no session")
+        || low.contains("ambiguous")
+        || low.contains("unknown session")
+    {
+        LicoSessionCheck::NotFound(reason)
+    } else {
+        LicoSessionCheck::Unverified(reason)
+    }
+}
 
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -149,10 +303,10 @@ pub fn send_remark_to_lico_and_store_reply(
     session_name: &str,
     timeout_secs: u64,
 ) -> Result<String, String> {
-    let session = session_name.trim();
-    if session.is_empty() {
+    let Some(session_owned) = normalize_lico_session_name(session_name) else {
         return Err("lico session name must not be empty".to_string());
-    }
+    };
+    let session = session_owned.as_str();
     let store = load_remarks(root)?;
     let target = remark_id.trim();
     let target_seq = target.parse::<u64>().ok().or_else(|| {
@@ -207,12 +361,9 @@ pub fn send_remark_to_lico_and_store_reply(
 
     if !output.status.success() {
         mark_offline(root, &remark.id, session);
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let detail = if stderr.is_empty() {
-            format!("exit status {}", output.status)
-        } else {
-            stderr
-        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = concise_lico_failure_reason(output.status.code(), &stdout, &stderr);
         return Err(format!("lico session send failed ({detail})"));
     }
 

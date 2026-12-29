@@ -13,8 +13,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use vcue_core::{
     add_remark_with_about, carry_forward_remark, get_remarks_lico_session, list_remarks,
-    populate_remark_context_version, reply_remark_with_about, resolve_remark,
-    set_remarks_lico_session, spawn_lico_remark_send, update_remark_lico_state,
+    normalize_lico_session_name, populate_remark_context_version, reply_remark_with_about,
+    resolve_remark, set_remarks_lico_session, spawn_lico_remark_send, update_remark_lico_state,
+    verify_lico_session, LicoSessionCheck,
 };
 use vcue_model::{
     count_remark_board_statuses_for_project, remark_version_state, ProjectV4, RemarkAbout,
@@ -197,6 +198,8 @@ fn handle_set_lico_session(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let norm_session = raw_session.and_then(normalize_lico_session_name);
+
     let (ws, is_demo) = {
         let st = lock_state(state);
         (st.workspace_dir.clone(), st.is_demo)
@@ -205,11 +208,37 @@ fn handle_set_lico_session(
         return HttpResponse::bad_request("cannot configure Lico session in demo mode");
     }
 
-    match set_remarks_lico_session(&ws, raw_session) {
-        Ok(saved) => HttpResponse::ok_json(&json!({
-            "ok": true,
-            "lico_session": saved,
-        })),
+    let Some(session) = norm_session else {
+        return match set_remarks_lico_session(&ws, None) {
+            Ok(_) => HttpResponse::ok_json(&json!({
+                "ok": true,
+                "lico_session": Value::Null,
+                "verification": "cleared",
+            })),
+            Err(e) => HttpResponse::bad_request(e),
+        };
+    };
+
+    let check = verify_lico_session(&session);
+    if let LicoSessionCheck::NotFound(reason) = check {
+        return HttpResponse::bad_request(format!("Lico session '{session}' not found: {reason}"));
+    }
+
+    match set_remarks_lico_session(&ws, Some(&session)) {
+        Ok(saved) => match check {
+            LicoSessionCheck::Found => HttpResponse::ok_json(&json!({
+                "ok": true,
+                "lico_session": saved,
+                "verification": "found",
+            })),
+            LicoSessionCheck::Unverified(reason) => HttpResponse::ok_json(&json!({
+                "ok": true,
+                "lico_session": saved,
+                "verification": "unverified",
+                "verification_reason": reason,
+            })),
+            LicoSessionCheck::NotFound(_) => unreachable!(),
+        },
         Err(e) => HttpResponse::bad_request(e),
     }
 }

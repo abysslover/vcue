@@ -787,9 +787,9 @@ impl WorkbenchState {
             return false;
         };
         self.remarks.items = store.remarks;
-        self.remarks.lico_session = store.lico_session.clone();
+        self.remarks.lico_session = store.lico_session.as_deref().and_then(vcue_core::normalize_lico_session_name);
         if self.focused_text_input != Some(TextInputTarget::LicoSessionInput) {
-            self.remarks.lico_session_input = store.lico_session.unwrap_or_default();
+            self.remarks.lico_session_input = self.remarks.lico_session.clone().unwrap_or_default();
         }
         let max_sc = self.remarks.items.len().saturating_sub(1);
         self.remarks.scroll = self.remarks.scroll.min(max_sc);

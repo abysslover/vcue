@@ -162,6 +162,8 @@ fn seed_v4_project(ws: &Path) -> ProjectV4 {
 
 #[test]
 fn range_and_video_context_roundtrip_and_lico_session_config() {
+    let _lock = LICO_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env_guard = EnvGuard::set("/nonexistent/vcue_test_lico_not_installed");
     let ws = temp_ws("range_session");
     assert_eq!(get_remarks_lico_session(&ws).expect("default session"), None);
 

@@ -632,6 +632,8 @@
   "remarks.lico_session_label": "Lico:",
   "remarks.lico_session_placeholder": "Lico 대상 세션 이름 (선택)",
   "remarks.lico_session_saved": "Lico 대상 세션 저장됨: {session}",
+  "remarks.lico_session_saved_unverified": "Lico 대상 세션 저장됨: {session} (확인 못 함: {reason})",
+  "remarks.lico_session_not_found": "Lico 세션을 찾을 수 없습니다: {session} ({reason})",
   "remarks.lico_session_cleared": "Lico 대상 세션 해제 (로컬 파일만 저장)",
   "remarks.lico_sending": "{session} 전송 중...",
   "remarks.lico_replied": "{session} 응답 완료",

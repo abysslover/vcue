@@ -3,10 +3,13 @@
 
 use crate::cmd_helpers::is_flag_true;
 use crate::commands::{CommandOutcome, DispatchOptions};
-use crate::v4_lico_bridge::send_remark_to_lico_and_store_reply;
+use crate::v4_lico_bridge::{
+    send_remark_to_lico_and_store_reply, verify_lico_session, LicoSessionCheck,
+};
 use crate::v4_remarks_ops::{
     add_remark_with_about, carry_forward_remark, get_remarks_lico_session, list_remarks,
-    load_remarks, reply_remark_with_about, resolve_remark, set_remarks_lico_session,
+    load_remarks, normalize_lico_session_name, reply_remark_with_about, resolve_remark,
+    set_remarks_lico_session,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -162,19 +165,53 @@ pub(crate) fn cmd_remarks(root: &Path, args: &Value, opts: &DispatchOptions) -> 
     }
 
     if let Some(session_name) = set_session {
-        return match set_remarks_lico_session(root, Some(&session_name)) {
-            Ok(saved) => {
-                let human = format!(
-                    "remarks: lico_session set to {}",
-                    saved.as_deref().unwrap_or("<none>")
-                );
-                CommandOutcome::ok(
+        let Some(norm) = normalize_lico_session_name(&session_name) else {
+            return match set_remarks_lico_session(root, None) {
+                Ok(_) => CommandOutcome::ok(
                     "remarks",
                     false,
-                    json!({ "status": "ok", "lico_session": saved }),
-                    human,
-                )
-            }
+                    json!({ "status": "ok", "lico_session": Value::Null, "verification": "cleared" }),
+                    "remarks: lico_session cleared".to_string(),
+                ),
+                Err(e) => CommandOutcome::err("remarks", 1, false, e),
+            };
+        };
+        let check = verify_lico_session(&norm);
+        if let LicoSessionCheck::NotFound(reason) = check {
+            return CommandOutcome::err(
+                "remarks",
+                1,
+                false,
+                format!("Lico session '{norm}' not found: {reason}"),
+            );
+        }
+        return match set_remarks_lico_session(root, Some(&norm)) {
+            Ok(saved) => match check {
+                LicoSessionCheck::Found => CommandOutcome::ok(
+                    "remarks",
+                    false,
+                    json!({ "status": "ok", "lico_session": saved, "verification": "found" }),
+                    format!(
+                        "remarks: lico_session set to {}",
+                        saved.as_deref().unwrap_or("<none>")
+                    ),
+                ),
+                LicoSessionCheck::Unverified(reason) => CommandOutcome::ok(
+                    "remarks",
+                    false,
+                    json!({
+                        "status": "ok",
+                        "lico_session": saved,
+                        "verification": "unverified",
+                        "verification_reason": reason,
+                    }),
+                    format!(
+                        "remarks: lico_session set to {} (unverified: {reason})",
+                        saved.as_deref().unwrap_or("<none>")
+                    ),
+                ),
+                LicoSessionCheck::NotFound(_) => unreachable!(),
+            },
             Err(e) => CommandOutcome::err("remarks", 1, false, e),
         };
     }

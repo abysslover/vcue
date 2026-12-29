@@ -632,6 +632,8 @@
   "remarks.lico_session_label": "Lico:",
   "remarks.lico_session_placeholder": "Lico session name (optional)",
   "remarks.lico_session_saved": "Lico target session saved: {session}",
+  "remarks.lico_session_saved_unverified": "Lico target session saved: {session} (unverified: {reason})",
+  "remarks.lico_session_not_found": "Lico session not found: {session} ({reason})",
   "remarks.lico_session_cleared": "Lico target session cleared (local file only)",
   "remarks.lico_sending": "Sending to {session}...",
   "remarks.lico_replied": "Replied by {session}",

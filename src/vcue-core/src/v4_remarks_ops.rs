@@ -323,10 +323,22 @@ pub fn carry_forward_remark(workspace_dir: &Path, id_or_seq: &str) -> Result<Rem
     )
 }
 
+/// Normalize a Lico target session name by trimming whitespace, replacing middle-dot glyphs,
+/// and stripping any leading `@` mention prefix (e.g. `"@Pri-Director-Critique"` ->
+/// `"Pri-Director-Critique"`). Returns `None` if empty after normalization.
+pub fn normalize_lico_session_name(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().replace('\u{00B7}', " ");
+    let stripped = cleaned.trim_start_matches('@').trim();
+    (!stripped.is_empty()).then(|| stripped.to_string())
+}
+
 /// Read the project-level configured Lico session name from `vcue_remarks.json` (default `None`).
 pub fn get_remarks_lico_session(root: &Path) -> Result<Option<String>, String> {
     let store = load_remarks(root)?;
-    Ok(store.lico_session)
+    Ok(store
+        .lico_session
+        .as_deref()
+        .and_then(normalize_lico_session_name))
 }
 
 /// Set (or clear when `None` / blank) the project-level Lico session name in `vcue_remarks.json`.
@@ -335,9 +347,7 @@ pub fn set_remarks_lico_session(
     session: Option<&str>,
 ) -> Result<Option<String>, String> {
     let mut store = load_remarks(root)?;
-    let normalized = session
-        .map(|s| s.trim().replace('\u{00B7}', " "))
-        .filter(|s| !s.is_empty());
+    let normalized = session.and_then(normalize_lico_session_name);
     store.lico_session = normalized.clone();
     let path = root.join(REMARKS_V1_FILENAME);
     store
@@ -377,10 +387,7 @@ pub fn update_remark_lico_state(
         .find(|r| r.id.eq_ignore_ascii_case(target) || target_seq == Some(r.seq))
         .ok_or_else(|| format!("remark '{target}' not found in {REMARKS_V1_FILENAME}"))?;
 
-    if let Some(sess) = lico_session
-        .map(|s| s.trim().replace('\u{00B7}', " "))
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(sess) = lico_session.and_then(normalize_lico_session_name) {
         entry.lico_session = Some(sess);
     }
     entry.lico_status = Some(clean_status);

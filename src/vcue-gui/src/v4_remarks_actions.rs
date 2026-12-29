@@ -12,8 +12,9 @@ use crate::workspace::resolve_workspace_path;
 use std::path::Path;
 use vcue_core::{
     add_remark_with_about, carry_forward_remark, format_review_ref, get_remarks_lico_session,
-    load_remarks, populate_remark_context_version, resolve_remark, set_remarks_lico_session,
-    spawn_lico_remark_send, ReviewLoopMode,
+    load_remarks, normalize_lico_session_name, populate_remark_context_version, resolve_remark,
+    set_remarks_lico_session, spawn_lico_remark_send, verify_lico_session, LicoSessionCheck,
+    ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
 use vcue_model::{remark_version_state, RemarkBoardFilter, RemarkContext};
@@ -219,6 +220,8 @@ impl WorkbenchState {
             self.remarks.items = store.remarks;
             let sess = store
                 .lico_session
+                .as_deref()
+                .and_then(normalize_lico_session_name)
                 .or_else(|| get_remarks_lico_session(&self.workspace_dir).ok().flatten());
             self.remarks.lico_session = sess.clone();
             if self.focused_text_input != Some(TextInputTarget::LicoSessionInput) {
@@ -240,17 +243,45 @@ impl WorkbenchState {
             self.status_line = self.i18n.t("status.save_blocked").to_string();
             return;
         }
-        let trimmed = self.remarks.lico_session_input.trim().to_string();
-        let req = (!trimmed.is_empty()).then_some(trimmed.as_str());
-        match set_remarks_lico_session(&self.workspace_dir, req) {
-            Ok(saved) => {
-                self.remarks.lico_session = saved.clone();
-                self.remarks.lico_session_input = saved.clone().unwrap_or_default();
+        let norm = normalize_lico_session_name(&self.remarks.lico_session_input);
+        if let Some(ref session) = norm {
+            let check = verify_lico_session(session);
+            if let LicoSessionCheck::NotFound(reason) = check {
+                self.status_line = self.i18n.tf(
+                    "remarks.lico_session_not_found",
+                    &[("session", session), ("reason", &reason)],
+                );
+                return;
+            }
+            match set_remarks_lico_session(&self.workspace_dir, Some(session)) {
+                Ok(saved) => {
+                    self.remarks.lico_session = saved.clone();
+                    self.remarks.lico_session_input = saved.clone().unwrap_or_default();
+                    self.record_remarks_disk_stamp();
+                    let display = saved.as_deref().unwrap_or(session);
+                    self.status_line = match check {
+                        LicoSessionCheck::Found => self
+                            .i18n
+                            .tf("remarks.lico_session_saved", &[("session", display)]),
+                        LicoSessionCheck::Unverified(reason) => self.i18n.tf(
+                            "remarks.lico_session_saved_unverified",
+                            &[("session", display), ("reason", &reason)],
+                        ),
+                        LicoSessionCheck::NotFound(_) => unreachable!(),
+                    };
+                }
+                Err(e) => {
+                    self.status_line = format!("Failed to save Lico session: {e}");
+                }
+            }
+            return;
+        }
+        match set_remarks_lico_session(&self.workspace_dir, None) {
+            Ok(_) => {
+                self.remarks.lico_session = None;
+                self.remarks.lico_session_input.clear();
                 self.record_remarks_disk_stamp();
-                self.status_line = match saved {
-                    Some(s) => self.i18n.tf("remarks.lico_session_saved", &[("session", &s)]),
-                    None => self.i18n.t("remarks.lico_session_cleared").to_string(),
-                };
+                self.status_line = self.i18n.t("remarks.lico_session_cleared").to_string();
             }
             Err(e) => {
                 self.status_line = format!("Failed to save Lico session: {e}");
