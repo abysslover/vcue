@@ -312,16 +312,15 @@ pub(crate) fn cmd_live_gpu_still(
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    if !confirmed {
-        return CommandOutcome::err(
-            "live-gpu-still",
-            2,
-            opts.dry_run,
-            "live GPU still submission refused: explicit --confirm-single-click flag is required",
-        );
-    }
-
     if discard_active {
+        if !confirmed {
+            return CommandOutcome::err(
+                "live-gpu-still",
+                2,
+                opts.dry_run,
+                "discard active live GPU record refused: explicit --confirm-single-click flag is required",
+            );
+        }
         if opts.dry_run {
             let had_active = inspect_active_live_gpu_job(root).ok().flatten().is_some();
             return CommandOutcome::ok(
@@ -348,6 +347,14 @@ pub(crate) fn cmd_live_gpu_still(
             ),
             Err(e) => CommandOutcome::err("live-gpu-still", 1, false, e),
         };
+    }
+    if !opts.dry_run && !confirmed {
+        return CommandOutcome::err(
+            "live-gpu-still",
+            2,
+            false,
+            "live GPU still submission refused: explicit --confirm-single-click flag is required",
+        );
     }
 
     let images: Vec<PathBuf> = match collect_string_list(args, "image", "--image") {
@@ -438,7 +445,8 @@ pub(crate) fn cmd_live_gpu_still(
         );
     }
 
-    let mut req = SingleLiveStillRequest::new(images, seed).with_explicit_user_click();
+    let mut req = SingleLiveStillRequest::new(images, seed);
+    req.explicit_user_confirmed = confirmed;
     req.width = width;
     req.height = height;
     req.shot_id = match parse_nonempty_str_opt(args, "shot", "--shot", false) {

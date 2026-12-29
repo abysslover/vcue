@@ -505,6 +505,7 @@ fn live_gpu_shot_film_builder_e2e_uploads_recipe_dry_run_and_title_preservation(
     let take_id = out.data["report"]["take_id"].as_str().unwrap();
     let take = proj_after.take(take_id).expect("registered take");
     let recipe = take.recipe.as_ref().expect("recipe recorded");
+    assert_eq!(recipe.engine, "comfyui:minimax_h3_ref2va");
     assert_eq!(recipe.prompt, "Detailed synthetic prompt for test shot.");
     assert_eq!(recipe.seed, 40);
     let paths: Vec<&str> = recipe.inputs.iter().map(|i| i.path.as_str()).collect();

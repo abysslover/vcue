@@ -615,12 +615,6 @@ pub fn dry_run_single_live_gpu_job(
     workspace_dir: &Path,
     req: &SingleLiveGpuJobRequest,
 ) -> Result<LiveGpuDryRunReport, String> {
-    if !req.explicit_user_confirmed {
-        return Err(
-            "live GPU submission refused: explicit single-click user confirmation required"
-                .to_string(),
-        );
-    }
     let catalog = load_or_default_catalog(workspace_dir)?;
     if !catalog.allow_live_gpu {
         return Err(

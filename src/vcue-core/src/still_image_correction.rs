@@ -159,8 +159,9 @@ fn resolve_still_prompt(
 fn validate_still_preflight(
     workspace_dir: &Path,
     req: &SingleLiveStillRequest,
+    require_confirm: bool,
 ) -> Result<(String, String, Option<FileRef>, Option<PathBuf>), String> {
-    if !req.explicit_user_confirmed {
+    if require_confirm && !req.explicit_user_confirmed {
         return Err(
             "live GPU still submission refused: explicit single-click confirmation required"
                 .to_string(),
@@ -327,7 +328,7 @@ pub fn dry_run_single_live_still_job(
 ) -> Result<LiveStillDryRunReport, String> {
     let ws_abs = absolutize_lexical_path(workspace_dir);
     let (endpoint, prompt, prompt_file_ref, _resolved_out) =
-        validate_still_preflight(&ws_abs, req)?;
+        validate_still_preflight(&ws_abs, req, false)?;
     let prepared = prepare_still_workflow(&ws_abs, req, prompt, prompt_file_ref, None)?;
     Ok(LiveStillDryRunReport {
         shot_id: req.shot_id.clone(),
@@ -358,7 +359,7 @@ pub fn submit_single_live_still_job(
     let ws_abs = absolutize_lexical_path(workspace_dir);
     let workspace_dir = ws_abs.as_path();
     let (endpoint, prompt, prompt_file_ref, resolved_out_abs) =
-        validate_still_preflight(workspace_dir, req)?;
+        validate_still_preflight(workspace_dir, req, true)?;
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
     let _gpu_machine_lock = GpuMachineLock::try_acquire_for_machine(&req.target_node_id)
         .map_err(|e| e.to_string())?;

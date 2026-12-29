@@ -644,3 +644,62 @@ fn r25_p2_discard_blocked_while_gpu_lock_held_and_boolean_flags_reject_non_bool_
     assert_eq!(srv.posts(), 0, "0 POSTs allowed on invalid boolean flag values");
     assert!(ckpt.is_file(), "checkpoint must remain intact on rejected commands");
 }
+
+#[test]
+fn r26_dry_run_needs_no_confirm_while_live_and_discard_still_require_confirm() {
+    let png = minimal_png([77, 88, 99]);
+    let srv = R24Server::start(Duration::from_millis(40), png.clone());
+    let (ws, pol, tmp) = setup_ws("r26_dry_confirm", &srv.url());
+    let _env = EnvGuard::set(Some("reserved-node:gpu7"), Some(&pol), Some(&tmp));
+
+    // Set shot duration to 73f (5 + 17*4) so film builder --dry-run succeeds
+    let (mut proj, hist) = v4_workflow::load_v4_workspace(&ws).unwrap();
+    proj.shot_mut(SAMPLE_SHOT1_ID).unwrap().duration_frames = 73;
+    v4_workflow::save_v4_workspace_pair(&ws, &proj, &hist).unwrap();
+
+    fs::create_dir_all(ws.join("pose")).unwrap();
+    let src = ws.join("pose/src.png");
+    fs::write(&src, &png).unwrap();
+    let (ws_s, ep_s) = (ws.display().to_string(), srv.url());
+
+    // 1. live-gpu-shot --dry-run WITHOUT --confirm-single-click -> OK, 0 HTTP requests
+    let shot_dry = invoke_cli(&[
+        "live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID,
+        "--first", "pose/src.png", "--seed", "7", "--steps", "4", "--dry-run", "--endpoint", &ep_s,
+    ]);
+    assert!(shot_dry.ok, "live-gpu-shot --dry-run must work without confirm: {}", shot_dry.human_text);
+    assert_eq!(srv.posts(), 0);
+
+    // 2. live-gpu-still --dry-run WITHOUT --confirm-single-click -> OK, 0 HTTP requests
+    let still_dry = invoke_cli(&[
+        "live-gpu-still", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID,
+        "--image", "pose/src.png", "--change", "brighter", "--dry-run", "--endpoint", &ep_s,
+    ]);
+    assert!(still_dry.ok, "live-gpu-still --dry-run must work without confirm: {}", still_dry.human_text);
+    assert_eq!(srv.posts(), 0);
+
+    // 3. Real live-gpu-shot & live-gpu-still WITHOUT --confirm-single-click -> exit 2, 0 submissions
+    let shot_live = invoke_cli(&[
+        "live-gpu-shot", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID,
+        "--first", "pose/src.png", "--seed", "7", "--endpoint", &ep_s,
+    ]);
+    assert_eq!(shot_live.exit_code, 2, "live shot without confirm must exit 2");
+    let still_live = invoke_cli(&[
+        "live-gpu-still", "--root", &ws_s, "--shot", SAMPLE_SHOT1_ID,
+        "--image", "pose/src.png", "--change", "brighter", "--endpoint", &ep_s,
+    ]);
+    assert_eq!(still_live.exit_code, 2, "live still without confirm must exit 2");
+
+    // 4. --discard-active WITHOUT --confirm-single-click (normal & --dry-run) -> exit 2, keeps record
+    let active = ws.join("work/live_gpu_active.json");
+    fs::create_dir_all(ws.join("work")).unwrap();
+    fs::write(&active, r#"{"prompt_id":"x"}"#).unwrap();
+    for cmd in ["live-gpu-shot", "live-gpu-still"] {
+        let r1 = invoke_cli(&[cmd, "--root", &ws_s, "--discard-active"]);
+        assert_eq!(r1.exit_code, 2, "{cmd} --discard-active without confirm must exit 2");
+        let r2 = invoke_cli(&[cmd, "--root", &ws_s, "--discard-active", "--dry-run"]);
+        assert_eq!(r2.exit_code, 2, "{cmd} --discard-active --dry-run without confirm must exit 2");
+    }
+    assert!(active.is_file(), "active record must remain untouched");
+    assert_eq!(srv.posts(), 0, "0 HTTP requests across all dry-run and refused calls");
+}

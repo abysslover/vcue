@@ -707,10 +707,11 @@ pub fn submit_single_live_gpu_job(
         }
     };
 
-    let take_profile_model_id = catalog
-        .profile(ModelStage::VideoShot, tier_used)
-        .map(|p| p.model_id.as_str())
-        .unwrap_or(profile.model_id.as_str());
+    let recipe_engine = match &req.mode {
+        LiveGpuRenderMode::FilmGraph(f) if f.guide_video.is_some() || !f.ref_images.is_empty() => "comfyui:minimax_h3_ref2va".to_string(),
+        LiveGpuRenderMode::FilmGraph(_) => "comfyui:minimax_h3_fl2va".to_string(),
+        _ => format!("comfyui:{}", catalog.profile(ModelStage::VideoShot, tier_used).map(|p| p.model_id.as_str()).unwrap_or(profile.model_id.as_str())),
+    };
 
     let take = Take {
         id: take_id.clone(),
@@ -725,7 +726,7 @@ pub fn submit_single_live_gpu_job(
         parent_take_id: None,
         repair_id: None,
         recipe: Some(Recipe {
-            engine: format!("comfyui:{take_profile_model_id}"),
+            engine: recipe_engine,
             workflow_sha: payload_sha256,
             prompt: prompt_text,
             seed: seed_used,

@@ -177,15 +177,15 @@ pub(crate) fn cmd_live_gpu_shot(
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-shot", 2, opts.dry_run, e),
     };
-    if !confirmed {
-        return CommandOutcome::err(
-            "live-gpu-shot",
-            2,
-            opts.dry_run,
-            "live GPU submission refused: explicit --confirm-single-click flag is required",
-        );
-    }
     if discard_active {
+        if !confirmed {
+            return CommandOutcome::err(
+                "live-gpu-shot",
+                2,
+                opts.dry_run,
+                "discard active live GPU record refused: explicit --confirm-single-click flag is required",
+            );
+        }
         if opts.dry_run {
             let had_active = inspect_active_live_gpu_job(root)
                 .ok()
@@ -215,6 +215,14 @@ pub(crate) fn cmd_live_gpu_shot(
             ),
             Err(e) => CommandOutcome::err("live-gpu-shot", 1, false, e),
         };
+    }
+    if !opts.dry_run && !confirmed {
+        return CommandOutcome::err(
+            "live-gpu-shot",
+            2,
+            false,
+            "live GPU submission refused: explicit --confirm-single-click flag is required",
+        );
     }
 
     let Some(shot_id) = (match parse_optional_string_arg(args, "shot", "--shot") {
@@ -358,10 +366,10 @@ pub(crate) fn cmd_live_gpu_shot(
                 voice_audio,
             },
         )
-        .with_explicit_user_click()
     } else {
-        SingleLiveGpuJobRequest::draft_shot(shot_id).with_explicit_user_click()
+        SingleLiveGpuJobRequest::draft_shot(shot_id)
     };
+    req.explicit_user_confirmed = confirmed;
 
     req.tier = tier;
     req.seed = seed;
