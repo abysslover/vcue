@@ -7,12 +7,310 @@
 
 use crate::disk_watch::is_lock_busy_err;
 use crate::state::WorkbenchState;
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+struct FsyncShared {
+    pending: BTreeSet<PathBuf>,
+    syncing: bool,
+    shutdown: bool,
+    completed_notice: bool,
+    last_error: Option<String>,
+    test_fail_next: Option<String>,
+}
+
+/// Cloneable producer handle into [`WorkspaceFsyncWorker`] so both interactive saves and
+/// `HistorySaveWorker` coalesce durability `fsync()` calls onto one background thread.
+#[derive(Clone)]
+pub(crate) struct FsyncQueue {
+    state: Arc<(Mutex<FsyncShared>, Condvar)>,
+}
+
+impl FsyncQueue {
+    pub fn request<I: IntoIterator<Item = PathBuf>>(&self, paths: I) {
+        let (lock, cv) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            let mut added = false;
+            for p in paths {
+                if !p.as_os_str().is_empty() {
+                    g.pending.insert(p);
+                    added = true;
+                }
+            }
+            if added {
+                cv.notify_all();
+            }
+        }
+    }
+}
+
+/// Dedicated coalescing background durability worker (`vcue-disk-fsync`) that performs `fsync()`
+/// on atomically renamed project/history/snapshot files and their parent directories off the UI
+/// thread, flushing synchronously on quit and drop.
+pub(crate) struct WorkspaceFsyncWorker {
+    state: Arc<(Mutex<FsyncShared>, Condvar)>,
+    completed_batches: Arc<AtomicU64>,
+    test_delay_ms: Arc<AtomicU64>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl WorkspaceFsyncWorker {
+    pub fn new() -> Self {
+        let state = Arc::new((
+            Mutex::new(FsyncShared {
+                pending: BTreeSet::new(),
+                syncing: false,
+                shutdown: false,
+                completed_notice: false,
+                last_error: None,
+                test_fail_next: None,
+            }),
+            Condvar::new(),
+        ));
+        let completed_batches = Arc::new(AtomicU64::new(0));
+        let test_delay_ms = Arc::new(AtomicU64::new(0));
+        let st2 = Arc::clone(&state);
+        let done2 = Arc::clone(&completed_batches);
+        let delay2 = Arc::clone(&test_delay_ms);
+        let handle = thread::Builder::new()
+            .name("vcue-disk-fsync".to_string())
+            .spawn(move || loop {
+                let (batch, injected_err): (Vec<PathBuf>, Option<String>) = {
+                    let (lock, cv) = &*st2;
+                    let Ok(mut g) = lock.lock() else {
+                        break;
+                    };
+                    while g.pending.is_empty() && !g.shutdown {
+                        let Ok(ng) = cv.wait(g) else {
+                            return;
+                        };
+                        g = ng;
+                    }
+                    if !g.pending.is_empty() {
+                        g.syncing = true;
+                        let err = g.test_fail_next.take();
+                        (std::mem::take(&mut g.pending).into_iter().collect(), err)
+                    } else if g.shutdown {
+                        break;
+                    } else {
+                        continue;
+                    }
+                };
+                let delay_ms = delay2.load(Ordering::Relaxed);
+                if delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                // Sync regular files first, then parent directories.
+                let mut first_err = injected_err;
+                if first_err.is_none() {
+                    for pass_dirs in [false, true] {
+                        for path in &batch {
+                            if path.is_dir() != pass_dirs {
+                                continue;
+                            }
+                            if let Err(e) = sync_one_path(path) {
+                                if first_err.is_none() {
+                                    first_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                done2.fetch_add(1, Ordering::SeqCst);
+                let (lock, cv) = &*st2;
+                if let Ok(mut g) = lock.lock() {
+                    if let Some(e) = first_err {
+                        g.last_error = Some(e);
+                    }
+                    g.syncing = false;
+                    g.completed_notice = true;
+                    cv.notify_all();
+                }
+            })
+            .ok();
+        Self {
+            state,
+            completed_batches,
+            test_delay_ms,
+            handle,
+        }
+    }
+
+    pub fn queue(&self) -> FsyncQueue {
+        FsyncQueue {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    pub fn request<I: IntoIterator<Item = PathBuf>>(&self, paths: I) {
+        self.queue().request(paths);
+    }
+
+    pub fn is_busy(&self) -> bool {
+        let (lock, _) = &*self.state;
+        lock.lock()
+            .map(|g| !g.pending.is_empty() || g.syncing)
+            .unwrap_or(false)
+    }
+
+    pub fn take_completed_notice(&self) -> bool {
+        let (lock, _) = &*self.state;
+        lock.lock()
+            .map(|mut g| {
+                let was = g.completed_notice;
+                g.completed_notice = false;
+                was
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn set_test_delay(&self, delay: Duration) {
+        self.test_delay_ms
+            .store(delay.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn inject_next_error_for_test(&self, err: String) {
+        let (lock, _) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            g.test_fail_next = Some(err);
+        }
+    }
+
+    pub fn take_last_error(&self) -> Option<String> {
+        let (lock, _) = &*self.state;
+        lock.lock().ok().and_then(|mut g| g.last_error.take())
+    }
+
+    pub fn completed_batches(&self) -> u64 {
+        self.completed_batches.load(Ordering::SeqCst)
+    }
+
+    pub fn flush_blocking(&self) {
+        let (lock, cv) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            while !g.pending.is_empty() || g.syncing {
+                let Ok(ng) = cv.wait(g) else {
+                    break;
+                };
+                g = ng;
+            }
+        }
+    }
+}
+
+impl Drop for WorkspaceFsyncWorker {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.state;
+            if let Ok(mut g) = lock.lock() {
+                g.shutdown = true;
+                cv.notify_all();
+            }
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn sync_one_path(path: &Path) -> Result<(), String> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if path.is_dir() && e.kind() == ErrorKind::PermissionDenied => return Ok(()),
+        Err(e) => return Err(format!("open {} for fsync: {e}", path.display())),
+    };
+    match f.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e)
+            if path.is_dir()
+                && (e.kind() == ErrorKind::PermissionDenied
+                    || e.kind() == ErrorKind::InvalidInput
+                    || e.raw_os_error() == Some(22)) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(format!("fsync {}: {e}", path.display())),
+    }
+}
 
 impl WorkbenchState {
     /// Returns the active persistent disk-read or workspace-save error reason, if any.
     pub fn disk_save_error(&self) -> Option<&str> {
         self.v0.disk_save_error.as_deref()
+    }
+
+    /// Returns true while a background history write or `fsync()` durability batch is in flight.
+    pub fn is_fsync_busy(&self) -> bool {
+        self.async_ui.fsync_worker.is_busy() || self.async_ui.history_save_worker.is_busy()
+    }
+
+    /// Returns true when a workspace save is waiting for an external process lock to release.
+    pub fn has_pending_workspace_save(&self) -> bool {
+        self.async_ui.pending_workspace_save
+    }
+
+    /// Inject an artificial delay in `vcue-disk-fsync` (for deterministic slow-fsync tests).
+    pub fn set_fsync_test_delay(&self, delay: Duration) {
+        self.async_ui.fsync_worker.set_test_delay(delay);
+    }
+
+    /// Inject a one-shot error on the next `vcue-disk-fsync` batch (for background failure tests).
+    pub fn inject_next_fsync_error_for_test(&self, err: String) {
+        self.async_ui.fsync_worker.inject_next_error_for_test(err);
+    }
+
+    /// Number of background `fsync()` durability batches completed by `vcue-disk-fsync`.
+    pub fn fsync_completed_batches(&self) -> u64 {
+        self.async_ui.fsync_worker.completed_batches()
+    }
+
+    /// Synchronously wait for any queued background `fsync()` durability batches to finish.
+    pub fn flush_background_fsync(&self) {
+        self.async_ui.history_save_worker.flush_blocking();
+        self.async_ui.fsync_worker.flush_blocking();
+    }
+
+    /// Wait for all queued background writes/`fsync()` batches and surface any error as a
+    /// persistent `disk_save_error` (used before closing the window).
+    pub(crate) fn flush_background_fsync_checked(&mut self) -> Result<(), String> {
+        self.flush_background_fsync();
+        if let Some(err) = self
+            .async_ui
+            .fsync_worker
+            .take_last_error()
+            .or_else(|| self.async_ui.history_save_worker.take_last_error())
+        {
+            self.record_disk_save_error(err.clone(), true);
+            return Err(err);
+        }
+        self.refresh_auto_saved_note();
+        Ok(())
+    }
+
+    pub(crate) fn flush_all_saves_before_quit(&mut self) -> Result<(), String> {
+        if self.is_demo || !self.project_loaded {
+            return Ok(());
+        }
+        if self.async_ui.pending_workspace_save || self.dirty {
+            self.flush_pending_workspace_save_blocking()?;
+        }
+        self.flush_background_fsync_checked()
+    }
+
+    pub(crate) fn enqueue_history_fsync(&self, mut snaps: Vec<PathBuf>, hist_path: PathBuf) {
+        if !snaps.is_empty() {
+            snaps.push(self.workspace_dir.join("work/history"));
+        }
+        snaps.push(hist_path);
+        snaps.push(self.workspace_dir.clone());
+        self.async_ui.fsync_worker.request(snaps);
     }
 
     pub(crate) fn save_error_short_summary(err: &str) -> String {
@@ -58,6 +356,8 @@ impl WorkbenchState {
 
     pub(crate) fn clear_disk_save_error(&mut self) {
         self.v0.disk_save_error = None;
+        let _ = self.async_ui.history_save_worker.take_last_error();
+        let _ = self.async_ui.fsync_worker.take_last_error();
     }
 
     /// Recomputes `auto_saved_note` from canonical state (used on language toggle, text edits,
@@ -75,6 +375,8 @@ impl WorkbenchState {
             self.i18n.t("status.save_waiting_lock").to_string()
         } else if self.dirty {
             self.i18n.t("status.unsaved").to_string()
+        } else if self.is_fsync_busy() {
+            self.i18n.t("status.saving").to_string()
         } else {
             self.i18n.t("status.autosaved").to_string()
         };

@@ -4,7 +4,10 @@
 //! Snapshots are externalized into compact content-addressed JSON files under
 //! `work/history/snap_<sha256_16>.json` so `vcue_history.json` remains only a few KiB.
 
-use crate::io::{load_json, save_json_atomic, sha256_bytes, write_bytes_atomic, SaveReport};
+use crate::io::{
+    load_json, save_json_atomic, save_json_atomic_no_fsync, sha256_bytes,
+    write_bytes_atomic_with_fsync, SaveReport,
+};
 use crate::v4::{ProjectV4, Repair, RepairAfter, Take};
 use crate::{ModelError, ModelResult};
 use serde::{Deserialize, Serialize};
@@ -206,13 +209,16 @@ fn externalize_entry<'a>(
     parent: &Path,
     snap_dir_ready: &mut bool,
     referenced: &mut BTreeSet<String>,
+    fsync_inline: bool,
+    written_snaps: &mut Vec<PathBuf>,
 ) -> ModelResult<PersistedHistoryEntry<'a>> {
     if let Some(ref rel) = entry.snapshot_file {
         let abs = parent.join(rel);
         if let Some(ref proj) = entry.snapshot {
             if !abs.exists() {
                 let bytes = serde_json::to_vec(proj)?;
-                write_bytes_atomic(&abs, &bytes)?;
+                write_bytes_atomic_with_fsync(&abs, &bytes, fsync_inline)?;
+                written_snaps.push(abs);
             }
         }
         referenced.insert(rel.clone());
@@ -240,7 +246,8 @@ fn externalize_entry<'a>(
         let rel = format!("{HISTORY_SNAP_REL_DIR}/snap_{}.json", &hex[..16]);
         let snap_abs = parent.join(&rel);
         if !snap_abs.exists() {
-            write_bytes_atomic(&snap_abs, &bytes)?;
+            write_bytes_atomic_with_fsync(&snap_abs, &bytes, fsync_inline)?;
+            written_snaps.push(snap_abs);
         }
         referenced.insert(rel.clone());
         return Ok(PersistedHistoryEntry {
@@ -326,35 +333,43 @@ impl ProjectHistoryV4 {
     /// `work/history/snap_<sha256_16>.json`, writes only tiny references in `vcue_history.json`,
     /// and prunes any unreferenced `snap_*.json` files afterward.
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> ModelResult<SaveReport> {
-        let path = path.as_ref();
+        self.save_atomic_inner(path.as_ref(), true).map(|(r, _)| r)
+    }
+
+    /// Saves `vcue_history.json` and any new externalized snapshots atomically without blocking
+    /// `fsync()`, returning the list of newly written snapshot paths for background durability.
+    pub fn save_atomic_no_fsync(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> ModelResult<(SaveReport, Vec<PathBuf>)> {
+        self.save_atomic_inner(path.as_ref(), false)
+    }
+
+    fn save_atomic_inner(
+        &self,
+        path: &Path,
+        fsync_inline: bool,
+    ) -> ModelResult<(SaveReport, Vec<PathBuf>)> {
         let parent_opt = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .or(self.workspace_dir.as_deref());
 
         let Some(parent) = parent_opt else {
-            return save_json_atomic(path, self);
+            let r = if fsync_inline { save_json_atomic(path, self)? } else { save_json_atomic_no_fsync(path, self)? };
+            return Ok((r, Vec::new()));
         };
 
         let mut snap_dir_ready = false;
         let mut referenced = BTreeSet::new();
+        let mut written_snaps = Vec::new();
         let mut undo_view = Vec::with_capacity(self.undo_stack.len());
         for entry in &self.undo_stack {
-            undo_view.push(externalize_entry(
-                entry,
-                parent,
-                &mut snap_dir_ready,
-                &mut referenced,
-            )?);
+            undo_view.push(externalize_entry(entry, parent, &mut snap_dir_ready, &mut referenced, fsync_inline, &mut written_snaps)?);
         }
         let mut redo_view = Vec::with_capacity(self.redo_stack.len());
         for entry in &self.redo_stack {
-            redo_view.push(externalize_entry(
-                entry,
-                parent,
-                &mut snap_dir_ready,
-                &mut referenced,
-            )?);
+            redo_view.push(externalize_entry(entry, parent, &mut snap_dir_ready, &mut referenced, fsync_inline, &mut written_snaps)?);
         }
 
         let persisted = PersistedHistoryView {
@@ -371,9 +386,9 @@ impl ProjectHistoryV4 {
             interrupted_job_note: &self.interrupted_job_note,
             source_plan_path: &self.source_plan_path,
         };
-        let report = save_json_atomic(path, &persisted)?;
+        let report = if fsync_inline { save_json_atomic(path, &persisted)? } else { save_json_atomic_no_fsync(path, &persisted)? };
         prune_unreferenced_snapshots(parent, &referenced);
-        Ok(report)
+        Ok((report, written_snaps))
     }
 
     /// Monotonically allocates a new take sequence number strictly above `self.next_take_seq`

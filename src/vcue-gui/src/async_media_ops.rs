@@ -75,11 +75,10 @@ impl WorkbenchState {
             .is_ok()
         {
             self.dirty = false;
-            let saved_lbl = self.i18n.t("status.autosaved").to_string();
+            self.refresh_auto_saved_note();
             let waiting_lbl = self.i18n.t("status.save_waiting_lock").to_string();
-            self.auto_saved_note = saved_lbl.clone();
             if self.status_line == waiting_lbl || self.status_line.contains(&waiting_lbl) {
-                self.status_line = saved_lbl;
+                self.status_line = self.auto_saved_note.clone();
             }
             return true;
         }
@@ -232,7 +231,7 @@ impl WorkbenchState {
         }
         self.persist_workspace_merging_disk_with_timeout(QUIT_FLUSH_LOCK_TIMEOUT)?;
         self.dirty = false;
-        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+        self.flush_background_fsync_checked()?;
         Ok(())
     }
 
@@ -276,13 +275,7 @@ impl WorkbenchState {
         self.sync_shot_context(Some(cur_f));
         self.refresh_selected_sheet_views();
         self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
-        self.auto_saved_note = if self.is_demo {
-            self.i18n.t("status.demo_save_disabled").to_string()
-        } else if outcome == PersistOutcome::DeferredWaitingLock {
-            self.i18n.t("status.save_waiting_lock").to_string()
-        } else {
-            self.i18n.t("status.autosaved").to_string()
-        };
+        self.refresh_auto_saved_note();
         let count_s = self.history.undo_stack.len().to_string();
         self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
             format!(
@@ -337,6 +330,7 @@ impl WorkbenchState {
         self.sync_shot_context(Some(cur_f));
         self.refresh_selected_sheet_views();
         self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
+        self.refresh_auto_saved_note();
         let count_s = self.history.undo_stack.len().to_string();
         self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
             format!(
@@ -783,13 +777,20 @@ impl WorkbenchState {
             changed = true;
         }
         if let Some(err) = self.async_ui.history_save_worker.take_last_error() {
-            self.status_line = err;
-            if !self.is_demo && self.project_loaded {
-                self.auto_saved_note = self.i18n.t("status.unsaved").to_string();
-            }
+            self.record_disk_save_error(err, true);
             changed = true;
         }
-
+        if let Some(err) = self.async_ui.fsync_worker.take_last_error() {
+            self.record_disk_save_error(err, true);
+            changed = true;
+        }
+        if self.async_ui.fsync_worker.take_completed_notice() {
+            let prev_note = self.auto_saved_note.clone();
+            self.refresh_auto_saved_note();
+            if self.auto_saved_note != prev_note {
+                changed = true;
+            }
+        }
         changed
     }
 }

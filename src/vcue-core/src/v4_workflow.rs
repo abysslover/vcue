@@ -36,6 +36,7 @@ pub use crate::v4_repair::{
 pub use crate::v4_workspace_merge::{
     apply_redo_preserving_media, apply_undo_preserving_media, is_automated_registration_undo_label,
     preserve_media_on_history_restore, save_v4_workspace_pair_merging_disk,
+    save_v4_workspace_pair_merging_disk_no_fsync,
     save_v4_workspace_pair_merging_disk_with_report,
     save_v4_workspace_pair_merging_disk_with_timeout, workspace_project_sha256,
 };
@@ -104,7 +105,7 @@ pub fn backup_corrupt_history(root: &Path) -> Result<Option<PathBuf>, String> {
         seq = seq.saturating_add(1);
     };
 
-    restore_bytes_atomic(&backup_path, &raw_bytes)?;
+    restore_bytes_atomic(&backup_path, &raw_bytes, true)?;
     Ok(Some(backup_path))
 }
 
@@ -146,7 +147,7 @@ pub fn load_v4_workspace_recovering_history(
     }
 }
 
-fn restore_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn restore_bytes_atomic(path: &Path, bytes: &[u8], fsync_inline: bool) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -158,7 +159,7 @@ fn restore_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp_path = parent.join(format!(".{file_name}.rollback.{}.tmp", std::process::id()));
     let mut f = File::create(&tmp_path)
         .map_err(|e| format!("create rollback tmp {}: {e}", tmp_path.display()))?;
-    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+    if let Err(e) = f.write_all(bytes).and_then(|()| if fsync_inline { f.sync_all() } else { Ok(()) }) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("write rollback tmp {}: {e}", tmp_path.display()));
     }
@@ -199,6 +200,15 @@ pub(crate) fn save_v4_workspace_pair_unlocked(
     project: &ProjectV4,
     history: &ProjectHistoryV4,
 ) -> Result<(), String> {
+    save_v4_workspace_pair_unlocked_with_fsync(root, project, history, true).map(|_| ())
+}
+
+pub(crate) fn save_v4_workspace_pair_unlocked_with_fsync(
+    root: &Path,
+    project: &ProjectV4,
+    history: &ProjectHistoryV4,
+    fsync_inline: bool,
+) -> Result<Vec<PathBuf>, String> {
     project
         .validate()
         .map_err(|e| format!("refusing to save invalid project: {e}"))?;
@@ -223,29 +233,46 @@ pub(crate) fn save_v4_workspace_pair_unlocked(
         None
     };
 
-    project
-        .save_atomic(&project_path)
-        .map_err(|e| format!("save {}: {e}", project_path.display()))?;
+    let proj_res = if fsync_inline {
+        project.save_atomic(&project_path)
+    } else {
+        project.save_atomic_no_fsync(&project_path)
+    };
+    proj_res.map_err(|e| format!("save {}: {e}", project_path.display()))?;
 
-    if let Err(hist_err) = history.save_atomic(&history_path) {
-        let rollback_err = match prev_project_bytes {
-            Some(bytes) => restore_bytes_atomic(&project_path, &bytes).err(),
-            None => fs::remove_file(&project_path).err().map(|e| e.to_string()),
-        };
-        return match rollback_err {
-            Some(rb) => Err(format!(
-                "save {}: {hist_err} (project rollback failed: {rb})",
-                history_path.display()
-            )),
-            None => Err(format!(
-                "save {}: {hist_err} (rolled back {})",
-                history_path.display(),
-                project_path.display()
-            )),
-        };
+    let written_snaps = match if fsync_inline {
+        history.save_atomic(&history_path).map(|_| Vec::new())
+    } else {
+        history.save_atomic_no_fsync(&history_path).map(|(_, snaps)| snaps)
+    } {
+        Ok(snaps) => snaps,
+        Err(hist_err) => {
+            let rollback_err = match prev_project_bytes {
+                Some(bytes) => restore_bytes_atomic(&project_path, &bytes, fsync_inline).err(),
+                None => fs::remove_file(&project_path).err().map(|e| e.to_string()),
+            };
+            return match rollback_err {
+                Some(rb) => Err(format!(
+                    "save {}: {hist_err} (project rollback failed: {rb})",
+                    history_path.display()
+                )),
+                None => Err(format!(
+                    "save {}: {hist_err} (rolled back {})",
+                    history_path.display(),
+                    project_path.display()
+                )),
+            };
+        }
+    };
+
+    let mut sync_paths = written_snaps;
+    if !sync_paths.is_empty() {
+        sync_paths.push(root.join("work/history"));
     }
-
-    Ok(())
+    sync_paths.push(project_path);
+    sync_paths.push(history_path);
+    sync_paths.push(root.to_path_buf());
+    Ok(sync_paths)
 }
 
 /// Backward-compatible alias delegating to [`save_v4_workspace_pair`].

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use vcue_core::{
     load_remarks, load_v4_workspace_recovering_history, merge_external_disk_history,
-    merge_external_disk_project, save_v4_workspace_pair_merging_disk_with_report,
+    merge_external_disk_project, save_v4_workspace_pair_merging_disk_no_fsync,
     workspace_project_sha256, ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::{Action, TextInputTarget};
@@ -472,7 +472,7 @@ impl WorkbenchState {
         self.async_ui.history_save_worker.cancel_pending_and_wait();
         let merge_base = self.v0.last_saved_project_snapshot.clone();
 
-        let (new_sha, merged_disk_proj) = match save_v4_workspace_pair_merging_disk_with_report(
+        let (new_sha, merged_disk_proj, sync_paths) = match save_v4_workspace_pair_merging_disk_no_fsync(
             &self.workspace_dir,
             self.v0.last_saved_project_snapshot.as_ref(),
             self.v0.last_saved_project_sha.as_deref(),
@@ -497,6 +497,7 @@ impl WorkbenchState {
                 return Err(e);
             }
         };
+        self.async_ui.fsync_worker.request(sync_paths);
         if let (Some(base), Some(disk_proj)) = (merge_base, merged_disk_proj) {
             if base != disk_proj {
                 self.record_external_diff_for_history(base, disk_proj);

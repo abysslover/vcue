@@ -26,7 +26,7 @@ impl WorkbenchState {
         }
         self.persist_workspace_merging_disk()?;
         self.dirty = false;
-        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+        self.refresh_auto_saved_note();
         Ok(())
     }
 
@@ -38,11 +38,9 @@ impl WorkbenchState {
         self.history.playhead_frame = self.playhead_frame;
         self.async_ui.history_save_worker.cancel_pending_and_wait();
         let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
-        if self.history.save_atomic(&hist_path).is_ok()
-            && !self.dirty
-            && self.v0.disk_save_error.is_none()
-        {
-            self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+        if let Ok((_, snaps)) = self.history.save_atomic_no_fsync(&hist_path) {
+            self.enqueue_history_fsync(snaps, hist_path);
+            self.refresh_auto_saved_note();
         }
     }
 
@@ -58,9 +56,7 @@ impl WorkbenchState {
         self.async_ui
             .history_save_worker
             .request(hist_path, self.history.clone());
-        if !self.dirty && self.v0.disk_save_error.is_none() {
-            self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-        }
+        self.refresh_auto_saved_note();
     }
 
     /// Fast atomic-rename history write (no blocking `fsync` on the UI thread) used when
@@ -80,9 +76,7 @@ impl WorkbenchState {
                 .join(format!(".{HISTORY_V4_FILENAME}.fast.{}", std::process::id()));
             if std::fs::write(&tmp, &bytes).is_ok() {
                 if std::fs::rename(&tmp, &hist_path).is_ok() {
-                    if !self.dirty && self.v0.disk_save_error.is_none() {
-                        self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
-                    }
+                    self.refresh_auto_saved_note();
                 } else {
                     let _ = std::fs::remove_file(&tmp);
                 }
@@ -619,29 +613,23 @@ impl WorkbenchState {
         if self.focused_text_input.is_some() {
             self.action_blur_text_input();
         }
-        if (self.async_ui.pending_workspace_save || self.dirty)
-            && !self.is_demo
-            && self.project_loaded
-        {
-            if let Err(e) = self.flush_pending_workspace_save_blocking() {
-                let short_err: String = if crate::disk_watch::is_lock_busy_err(&e) {
-                    self.i18n.t("status.quit_lock_busy").to_string()
-                } else {
-                    e.lines().next().unwrap_or(&e).chars().take(60).collect()
-                };
-                self.status_line = self
-                    .i18n
-                    .tf("status.quit_save_failed", &[("err", &short_err)]);
-                if !self.pending_quit_confirm {
-                    self.pending_quit_confirm = true;
-                    return false;
-                }
-                self.cancel_active_bg_job();
-                return true;
+        if let Err(e) = self.flush_all_saves_before_quit() {
+            let short_err: String = if crate::disk_watch::is_lock_busy_err(&e) {
+                self.i18n.t("status.quit_lock_busy").to_string()
+            } else {
+                e.lines().next().unwrap_or(&e).chars().take(60).collect()
+            };
+            self.status_line = self
+                .i18n
+                .tf("status.quit_save_failed", &[("err", &short_err)]);
+            if !self.pending_quit_confirm {
+                self.pending_quit_confirm = true;
+                return false;
             }
+            self.cancel_active_bg_job();
+            return true;
         }
         if force || (!self.has_active_bg_job() && !self.dirty) {
-            self.async_ui.history_save_worker.flush_blocking();
             self.cancel_active_bg_job();
             return true;
         }
@@ -650,7 +638,6 @@ impl WorkbenchState {
             self.status_line = self.i18n.t("status.quit_confirm").to_string();
             return false;
         }
-        self.async_ui.history_save_worker.flush_blocking();
         self.cancel_active_bg_job();
         true
     }

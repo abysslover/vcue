@@ -8,6 +8,7 @@ use crate::v4_text_cursor::{
     backspace_at_cursor, insert_text_at_cursor, IME_DEDUP_WINDOW, MAX_TEXT_UNDO_STEPS,
 };
 use std::path::Path;
+use std::time::Instant;
 use vcue_audio::AudioSinkBackend;
 use vcue_core::update_line_text_safely;
 use vcue_gui_primitives::controls::TextInputTarget;
@@ -214,6 +215,15 @@ impl WorkbenchState {
     }
 
     pub(crate) fn action_blur_text_input(&mut self) {
+        self.action_blur_text_input_inner();
+        // Refresh the IME dedup window AFTER any synchronous disk save finishes so I/O latency
+        // never eats into `IME_DEDUP_WINDOW`.
+        if let Some((_, ref mut at)) = self.text_cursor.suppressed_ime_commit {
+            *at = Instant::now();
+        }
+    }
+
+    fn action_blur_text_input_inner(&mut self) {
         self.commit_active_ime_preedit_before_transition();
         let was = self.focused_text_input.take();
         self.ime_preedit = None;
@@ -241,11 +251,11 @@ impl WorkbenchState {
             match self.persist_workspace_or_defer() {
                 Ok(crate::disk_watch::PersistOutcome::Saved) => {
                     self.dirty = false;
-                    self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
+                    self.refresh_auto_saved_note();
                 }
                 Ok(crate::disk_watch::PersistOutcome::DeferredWaitingLock) => {
                     self.dirty = true;
-                    self.auto_saved_note = self.i18n.t("status.save_waiting_lock").to_string();
+                    self.refresh_auto_saved_note();
                 }
                 Err(_e) => {
                     self.dirty = true;

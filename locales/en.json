@@ -229,6 +229,7 @@
   "status.paused": "Paused",
   "status.saved": "Saved",
   "status.autosaved": "Auto-saved",
+  "status.saving": "Saving...",
   "status.unsaved": "Unsaved",
   "status.save_failed_note": "NOT SAVED (Save Failed)",
   "status.save_failed_status": "Not saved: {err}",

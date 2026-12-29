@@ -200,6 +200,7 @@ pub use v4_workflow::{
     move_shot_in_project, next_free_line_offset_frames, plan_repair_id_for_upsert,
     preserve_media_on_history_restore, redo_v4, run_repair_splice_detached, save_v4_workspace,
     save_v4_workspace_pair, save_v4_workspace_pair_merging_disk,
+    save_v4_workspace_pair_merging_disk_no_fsync,
     save_v4_workspace_pair_merging_disk_with_report,
     save_v4_workspace_pair_merging_disk_with_timeout, set_shot_line_offset,
     unassign_line_from_shot, undo_v4, update_line_text_safely, upsert_or_fork_repair,

@@ -633,11 +633,7 @@ impl WorkbenchState {
                 self.refresh_tier_summary();
                 self.refresh_change_impact_async();
                 self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
-                self.auto_saved_note = if outcome == PersistOutcome::DeferredWaitingLock {
-                    self.i18n.t("status.save_waiting_lock").to_string()
-                } else {
-                    self.i18n.t("status.autosaved").to_string()
-                };
+                self.refresh_auto_saved_note();
                 self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
                     format!(
                         "Adopted candidate '{cand_id}' ({})",
@@ -720,11 +716,7 @@ impl WorkbenchState {
                 self.note_non_text_mutation();
                 self.refresh_change_impact_async();
                 self.dirty = outcome == PersistOutcome::DeferredWaitingLock;
-                self.auto_saved_note = if outcome == PersistOutcome::DeferredWaitingLock {
-                    self.i18n.t("status.save_waiting_lock").to_string()
-                } else {
-                    self.i18n.t("status.autosaved").to_string()
-                };
+                self.refresh_auto_saved_note();
                 self.status_line = if outcome == PersistOutcome::DeferredWaitingLock {
                     format!(
                         "Approved shot '{}' (take {sel_id}) - {}",

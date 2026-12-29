@@ -6,7 +6,7 @@
 //! automatic mutex poison recovery, and kernel-guaranteed lock release on process crash.
 
 use crate::v4_live_gpu_lock::{canonical_ws_key, open_lock_file, OsFileLock};
-use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
+use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked_with_fsync};
 use crate::v4_workspace_merge_ops::{merge_external_disk_history, merge_external_disk_project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -157,6 +157,50 @@ pub fn save_v4_workspace_pair_merging_disk_with_report(
     history: &mut ProjectHistoryV4,
     lock_timeout: Duration,
 ) -> Result<(String, Option<ProjectV4>), String> {
+    save_v4_workspace_pair_merging_disk_impl(
+        root,
+        base_project,
+        expected_disk_sha,
+        project,
+        history,
+        lock_timeout,
+        true,
+    )
+    .map(|(sha, merged, _)| (sha, merged))
+}
+
+/// Interactive GUI variant of [`save_v4_workspace_pair_merging_disk_with_report`] that atomically
+/// writes and renames `vcue_project.json`, `vcue_history.json`, and any new history snapshots
+/// without blocking the calling thread on `fsync()`, returning the paths that should be synced
+/// by the background durability worker.
+pub fn save_v4_workspace_pair_merging_disk_no_fsync(
+    root: &Path,
+    base_project: Option<&ProjectV4>,
+    expected_disk_sha: Option<&str>,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    lock_timeout: Duration,
+) -> Result<(String, Option<ProjectV4>, Vec<PathBuf>), String> {
+    save_v4_workspace_pair_merging_disk_impl(
+        root,
+        base_project,
+        expected_disk_sha,
+        project,
+        history,
+        lock_timeout,
+        false,
+    )
+}
+
+fn save_v4_workspace_pair_merging_disk_impl(
+    root: &Path,
+    base_project: Option<&ProjectV4>,
+    expected_disk_sha: Option<&str>,
+    project: &mut ProjectV4,
+    history: &mut ProjectHistoryV4,
+    lock_timeout: Duration,
+    fsync_inline: bool,
+) -> Result<(String, Option<ProjectV4>, Vec<PathBuf>), String> {
     if history.schema != SCHEMA_HISTORY_V4 {
         return Err(format!(
             "refusing to save invalid history schema '{}', expected '{}'",
@@ -195,11 +239,12 @@ pub fn save_v4_workspace_pair_merging_disk_with_report(
         }
     }
 
-    save_v4_workspace_pair_unlocked(root, project, history)?;
+    let sync_paths =
+        save_v4_workspace_pair_unlocked_with_fsync(root, project, history, fsync_inline)?;
 
     let new_sha = workspace_project_sha256(root)
         .ok_or_else(|| format!("saved {} but failed to compute SHA-256", project_path.display()))?;
-    Ok((new_sha, merged_disk_proj))
+    Ok((new_sha, merged_disk_proj, sync_paths))
 }
 
 /// Returns `true` if `label` identifies a legacy automated batch/GPU registration undo entry

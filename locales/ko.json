@@ -229,6 +229,7 @@
   "status.paused": "일시정지됨",
   "status.saved": "저장됨",
   "status.autosaved": "자동 저장됨",
+  "status.saving": "저장 중...",
   "status.unsaved": "저장 안 됨",
   "status.save_failed_note": "저장 안 됨 (저장 실패)",
   "status.save_failed_status": "저장 실패: {err}",

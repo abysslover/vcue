@@ -32,10 +32,27 @@ pub fn save_json_atomic<T: Serialize>(
     path: impl AsRef<Path>,
     value: &T,
 ) -> ModelResult<SaveReport> {
-    let path = path.as_ref();
+    save_json_atomic_inner(path.as_ref(), value, true)
+}
+
+/// Atomically serialize and rename `value` into `path` without calling synchronous `fsync()`
+/// on the calling thread (for interactive GUI saves that delegate `fsync()` to a background
+/// durability worker).
+pub fn save_json_atomic_no_fsync<T: Serialize>(
+    path: impl AsRef<Path>,
+    value: &T,
+) -> ModelResult<SaveReport> {
+    save_json_atomic_inner(path.as_ref(), value, false)
+}
+
+fn save_json_atomic_inner<T: Serialize>(
+    path: &Path,
+    value: &T,
+    fsync_inline: bool,
+) -> ModelResult<SaveReport> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
-    write_bytes_atomic(path, &bytes)?;
+    write_bytes_atomic_with_fsync(path, &bytes, fsync_inline)?;
     Ok(SaveReport {
         path: path.to_path_buf(),
         backup_path: None,
@@ -60,6 +77,14 @@ pub fn save_json_versioned<T: Serialize>(
 }
 
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> ModelResult<()> {
+    write_bytes_atomic_with_fsync(path, bytes, true)
+}
+
+pub(crate) fn write_bytes_atomic_with_fsync(
+    path: &Path,
+    bytes: &[u8],
+    fsync_inline: bool,
+) -> ModelResult<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent).map_err(|source| ModelError::Io {
@@ -78,7 +103,9 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> ModelResult<()> {
     let write_res = (|| -> std::io::Result<()> {
         let mut f = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if fsync_inline {
+            f.sync_all()?;
+        }
         Ok(())
     })();
 

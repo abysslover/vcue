@@ -612,6 +612,13 @@ fn paint_footer(
     let has_save_err = state.disk_save_error().is_some() && !state.is_demo;
     let save_note = if has_save_err {
         i18n.t("status.save_failed_note")
+    } else if !state.is_demo
+        && state.project_loaded
+        && !state.dirty
+        && !state.has_pending_workspace_save()
+        && state.is_fsync_busy()
+    {
+        i18n.t("status.saving")
     } else {
         state.auto_saved_note.as_str()
     };

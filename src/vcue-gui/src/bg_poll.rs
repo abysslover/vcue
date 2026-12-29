@@ -455,11 +455,7 @@ impl WorkbenchState {
                 } else {
                     ""
                 };
-                self.auto_saved_note = if deferred {
-                    self.i18n.t("status.save_waiting_lock").to_string()
-                } else {
-                    self.i18n.t("status.autosaved").to_string()
-                };
+                self.refresh_auto_saved_note();
                 self.request_proxy_frame_async(self.playhead_frame);
                 let entry_tag = if report.entry_seam.passed {
                     "PASS"
@@ -609,6 +605,6 @@ impl WorkbenchState {
             }
         }
         self.poll_background_tasks();
-        self.async_ui.history_save_worker.flush_blocking();
+        self.flush_background_fsync();
     }
 }

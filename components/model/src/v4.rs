@@ -8,7 +8,7 @@ pub use crate::v4_impact::{ChangeImpactReport, StaleStatus};
 pub use crate::v4_parts::{effective_part_label, effective_shot_part_label, part_label_matches};
 pub use crate::v4_tiers::QualityTier;
 
-use crate::io::{load_json, save_json_atomic, SaveReport};
+use crate::io::{load_json, save_json_atomic, save_json_atomic_no_fsync, SaveReport};
 use crate::{ModelError, ModelResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -534,6 +534,10 @@ impl ProjectV4 {
 
     pub fn save_atomic(&self, path: impl AsRef<Path>) -> ModelResult<SaveReport> {
         save_json_atomic(path, self)
+    }
+
+    pub fn save_atomic_no_fsync(&self, path: impl AsRef<Path>) -> ModelResult<SaveReport> {
+        save_json_atomic_no_fsync(path, self)
     }
 
     pub fn shot(&self, id: &str) -> Option<&Shot> {

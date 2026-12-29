@@ -166,6 +166,8 @@ fn unreadable_disk_project_keeps_persistent_save_error_banner_and_recovers_witho
     //    must persist the unsaved edits to disk and clear the warning banner!
     fs::write(ws.join(PROJECT_V4_FILENAME), &orig_json).expect("restore valid project.json");
     state.apply_action(Action::SaveTimeline);
+    state.flush_background_fsync();
+    state.poll_background_tasks();
     assert!(state.disk_save_error().is_none(), "Retry Save after repair must clear banner");
     assert!(!state.dirty);
     assert_eq!(state.auto_saved_note, state.i18n.t("status.autosaved"));
@@ -275,6 +277,8 @@ fn unwritable_workspace_dir_and_history_saves_never_clear_save_error_until_real_
     // Restore write permission and Retry Save -> persists edit & clears banner
     fs::set_permissions(&ws, fs::Permissions::from_mode(0o755)).unwrap();
     state.apply_action(Action::SaveTimeline);
+    state.flush_background_fsync();
+    state.poll_background_tasks();
     assert!(state.disk_save_error().is_none());
     assert!(!state.dirty);
     assert_eq!(state.auto_saved_note, state.i18n.t("status.autosaved"));

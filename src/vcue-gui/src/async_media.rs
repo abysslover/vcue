@@ -5,6 +5,7 @@
 //! 2. `FirstFrameWorker`: coalescing worker decoding bounded first-frame / fallback PNG thumbnails
 //!    off the window thread with monotonic `req_id` staleness rejection.
 
+use crate::disk_save_guard::{FsyncQueue, WorkspaceFsyncWorker};
 use crate::lico_verify_worker::LicoVerifyWorker;
 use crate::state_types::DiskFileStamp;
 use crate::workspace::load_bounded_png_thumbnail;
@@ -34,6 +35,8 @@ pub(crate) struct AsyncUiState {
     pub impact_worker: ChangeImpactWorker,
     pub first_frame_worker: FirstFrameWorker,
     pub history_save_worker: HistorySaveWorker,
+    /// Declared AFTER `history_save_worker` so `Drop` drains history writes before joining fsync.
+    pub fsync_worker: WorkspaceFsyncWorker,
     pub chapter_mix_worker: ChapterMixWorker,
     pub lico_verify_worker: LicoVerifyWorker,
     pub proxy_loading_take_id: Option<String>,
@@ -48,10 +51,13 @@ pub(crate) struct AsyncUiState {
 
 impl AsyncUiState {
     pub fn new() -> Self {
+        let fsync_worker = WorkspaceFsyncWorker::new();
+        let history_save_worker = HistorySaveWorker::new(fsync_worker.queue());
         Self {
             impact_worker: ChangeImpactWorker::new(),
             first_frame_worker: FirstFrameWorker::new(),
-            history_save_worker: HistorySaveWorker::new(),
+            history_save_worker,
+            fsync_worker,
             chapter_mix_worker: ChapterMixWorker::new(),
             lico_verify_worker: LicoVerifyWorker::new(),
             proxy_loading_take_id: None,
@@ -68,6 +74,8 @@ impl AsyncUiState {
     pub fn is_busy(&self) -> bool {
         self.impact_worker.is_busy()
             || self.first_frame_worker.is_busy()
+            || self.history_save_worker.is_busy()
+            || self.fsync_worker.is_busy()
             || self.chapter_mix_worker.is_busy()
             || self.lico_verify_worker.is_busy()
             || self.pending_project_reload_stamp.is_some()
@@ -448,7 +456,7 @@ pub(crate) struct HistorySaveWorker {
 }
 
 impl HistorySaveWorker {
-    pub fn new() -> Self {
+    pub fn new(fsync_queue: FsyncQueue) -> Self {
         let state = Arc::new((
             Mutex::new(HistorySaveShared {
                 pending: None,
@@ -483,14 +491,34 @@ impl HistorySaveWorker {
                     }
                 };
                 if let Some((path, hist)) = task {
-                    let res = hist.save_atomic(&path);
+                    let res = hist.save_atomic_no_fsync(&path);
+                    let mut sync_paths = Vec::new();
+                    let err_msg = match res {
+                        Ok((_, snaps)) => {
+                            if !snaps.is_empty() {
+                                if let Some(p) = path.parent() {
+                                    sync_paths.extend(snaps);
+                                    sync_paths.push(p.join("work/history"));
+                                }
+                            }
+                            if let Some(p) = path.parent() {
+                                sync_paths.push(p.to_path_buf());
+                            }
+                            sync_paths.push(path);
+                            None
+                        }
+                        Err(e) => Some(format!("history save failed: {e}")),
+                    };
                     let (lock, cv) = &*st2;
                     if let Ok(mut g) = lock.lock() {
-                        if let Err(e) = res {
-                            g.last_error = Some(format!("history save failed: {e}"));
+                        if let Some(e) = err_msg {
+                            g.last_error = Some(e);
                         }
                         g.writing = false;
                         cv.notify_all();
+                    }
+                    if !sync_paths.is_empty() {
+                        fsync_queue.request(sync_paths);
                     }
                 }
             })
@@ -504,6 +532,13 @@ impl HistorySaveWorker {
             g.pending = Some((path, history));
             cv.notify_all();
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        let (lock, _) = &*self.state;
+        lock.lock()
+            .map(|g| g.pending.is_some() || g.writing)
+            .unwrap_or(false)
     }
 
     pub fn take_last_error(&self) -> Option<String> {
