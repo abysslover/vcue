@@ -503,7 +503,8 @@ impl WorkbenchState {
             && self.audio_player.state().is_playing
             && self.audio_player.state().backend != AudioSinkBackend::NullHeadless;
 
-        let next_global = if audio_master {
+        let stop_at_chapter_end = matches!(self.review.review_loop_mode, ReviewLoopMode::Chapter);
+        let (next_global, reached_chapter_end) = if audio_master {
             if let Some(af) = self.audio_player.audio_clock_frame() {
                 let candidate = if self.v0.chapter_audio_loaded {
                     af
@@ -511,14 +512,24 @@ impl WorkbenchState {
                     let shot_start = tl.span(self.selected_shot).map(|s| s.global_start).unwrap_or(0);
                     shot_start.saturating_add(af)
                 };
-                let clamped = if candidate > bounds.1 { bounds.0 } else { candidate.max(bounds.0) };
-                self.sync_clock.seek_frame(clamped as u64);
-                clamped
+                if candidate > bounds.1 {
+                    if stop_at_chapter_end {
+                        self.sync_clock.seek_frame(bounds.1 as u64);
+                        (bounds.1, true)
+                    } else {
+                        self.sync_clock.seek_frame(bounds.0 as u64);
+                        (bounds.0, false)
+                    }
+                } else {
+                    let clamped = candidate.max(bounds.0);
+                    self.sync_clock.seek_frame(clamped as u64);
+                    (clamped, false)
+                }
             } else {
-                self.step_v0_realtime_sync(delta_ms, bounds)
+                self.step_v0_realtime_sync_inner(delta_ms, bounds, !stop_at_chapter_end)
             }
         } else if self.review.review_speed.is_realtime() {
-            self.step_v0_realtime_sync(delta_ms, bounds)
+            self.step_v0_realtime_sync_inner(delta_ms, bounds, !stop_at_chapter_end)
         } else {
             let mut clk = ReviewClock {
                 speed: self.review.review_speed,
@@ -526,8 +537,13 @@ impl WorkbenchState {
             };
             let n = clk.step_dt(delta_ms / 1000.0, fps, cur_global, bounds);
             self.review.review_frame_accum = clk.accum_sec;
-            self.sync_clock.seek_frame(n as u64);
-            n
+            if stop_at_chapter_end && cur_global >= bounds.1 && n < cur_global {
+                self.sync_clock.seek_frame(bounds.1 as u64);
+                (bounds.1, true)
+            } else {
+                self.sync_clock.seek_frame(n as u64);
+                (n, false)
+            }
         };
 
         let frame_changed = next_global != cur_global;
@@ -553,6 +569,14 @@ impl WorkbenchState {
                 }
                 self.record_review_position();
             }
+        }
+
+        if reached_chapter_end {
+            self.playing = false;
+            self.audio_player.pause();
+            self.review.review_frame_accum = 0.0;
+            self.status_line = self.i18n.t("status.paused").to_string();
+            return true;
         }
 
         self.maybe_request_review_prefetch(&tl, next_global);

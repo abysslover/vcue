@@ -362,7 +362,11 @@ fn v7_burned_in_exact_frame_1x_slowmo_cross_shot_range_copy_jump_and_persistence
         );
         state.tick_playback(dt_ms);
     }
-    // Wrapped cleanly back to global 0
+    // Reached chapter end -> stops cleanly at last frame; Space (TogglePlay) restarts from frame 0!
+    assert!(!state.playing, "FullChapter playback must stop when reaching the end");
+    assert_eq!(state.current_global_frame(), 47);
+    state.apply_action(Action::TogglePlay);
+    assert!(state.playing, "pressing Space at chapter end must restart playback from frame 0");
     assert_eq!(state.current_global_frame(), 0);
     state.apply_action(Action::TogglePlay);
     assert!(!state.playing);
@@ -654,8 +658,12 @@ fn v7_three_shot_fallback_continuity_mp4_first_frame_and_slate() {
         }
         state.tick_playback(dt_ms);
     }
-    assert_eq!(state.current_global_frame(), 0, "continuous playback must wrap cleanly");
+    assert!(!state.playing, "chapter playback must stop at the final frame");
+    assert_eq!(state.current_global_frame(), 47, "must park on last frame at chapter end");
     state.apply_action(Action::TogglePlay);
+    assert!(state.playing && state.current_global_frame() == 0, "Space at chapter end must restart from frame 0");
+    state.apply_action(Action::TogglePlay);
+    assert!(!state.playing);
 
     // Offscreen render check across all 3 visual modes (Video / First-Frame / Slate) <= 100 MiB
     for (g, name) in [(5u32, "mode_video.png"), (28u32, "mode_ff.png"), (40u32, "mode_slate.png")] {

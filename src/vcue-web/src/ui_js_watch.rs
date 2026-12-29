@@ -222,11 +222,9 @@ pub const JS_WATCH: &str = r#####"(function () {
       } else {
         seekToGlobalFrame(rs, true);
       }
-    } else if (W.loopMode === "shot") {
-      seekToShotAndFrame(W.shotIdx, 0, true);
-    } else {
-      seekToShotAndFrame((W.shotIdx + 1) % sh.length, 0, true);
-    }
+    } else if (W.loopMode === "shot") { seekToShotAndFrame(W.shotIdx, 0, true);
+    } else if (W.shotIdx + 1 < sh.length) { seekToShotAndFrame(W.shotIdx + 1, 0, true);
+    } else { W.localFrame = Math.max(0, ((sh[W.shotIdx] && sh[W.shotIdx].duration_frames) || 1) - 1); pausePlayback(); updateLiveUI(false); }
   }
 
   function seekToShotAndFrame(idx, localFrame, keepPlaying) {
@@ -273,7 +271,7 @@ pub const JS_WATCH: &str = r#####"(function () {
       const rs = Math.min(W.rangeStartGlobal, W.rangeEndGlobal);
       const re = Math.max(W.rangeStartGlobal, W.rangeEndGlobal);
       if (gf < rs || gf >= re) seekToGlobalFrame(rs, true);
-    }
+    } else if (W.loopMode !== "shot" && totalFrames() > 1 && curGlobalFrame() >= totalFrames() - 1) { seekToGlobalFrame(0, true); }
     const vid = document.getElementById("watch-video");
     if (vid && sh && sh.video_url) { vid.muted = P.hasSeparateStems(W); vid.playbackRate = W.speed; vid.play().catch(() => {}); }
     P.ensureStemsLoaded(W, () => syncStems(true, true));

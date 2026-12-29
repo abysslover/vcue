@@ -4,7 +4,7 @@
 
 use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
 use crate::workspace::{load_real_jobs, scan_candidate_videos};
-use vcue_core::update_line_text_safely;
+use vcue_core::{update_line_text_safely, ReviewLoopMode};
 use vcue_gui_primitives::controls::{Action, FilePickerKind};
 use vcue_model::{sha256_bytes, FileRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME};
 
@@ -503,15 +503,15 @@ impl WorkbenchState {
         self.review.review_frame_accum = 0.0;
         self.seek_sync_clock_for_local_frame(self.playhead_frame);
         if self.playing {
-            if (self.async_ui.audio_player_dirty
-                || !self.audio_player.has_loaded_audio()
-                || !self.v0.chapter_audio_loaded)
-                && !self.is_demo
-            {
-                self.refresh_shot_audio_player();
-            }
             match self.seam_loop {
                 SeamLoopMode::Before { start, end } | SeamLoopMode::After { start, end } => {
+                    if (self.async_ui.audio_player_dirty
+                        || !self.audio_player.has_loaded_audio()
+                        || !self.v0.chapter_audio_loaded)
+                        && !self.is_demo
+                    {
+                        self.refresh_shot_audio_player();
+                    }
                     let _ = self
                         .audio_player
                         .play_loop_frames(start, end.saturating_add(1));
@@ -520,8 +520,19 @@ impl WorkbenchState {
                     let tl = self.chapter_timeline();
                     let cur_g = tl.global_of(self.selected_shot, self.playhead_frame);
                     let (lo, hi) = self.review.review_loop_mode.bounds(&tl, self.selected_shot);
-                    if cur_g < lo || cur_g > hi {
+                    let at_chapter_end =
+                        matches!(self.review.review_loop_mode, ReviewLoopMode::Chapter)
+                            && cur_g >= hi
+                            && hi > lo;
+                    if cur_g < lo || cur_g > hi || at_chapter_end {
                         self.seek_review_global(lo, false);
+                    }
+                    if (self.async_ui.audio_player_dirty
+                        || !self.audio_player.has_loaded_audio()
+                        || !self.v0.chapter_audio_loaded)
+                        && !self.is_demo
+                    {
+                        self.refresh_shot_audio_player();
                     }
                     let start_g = self.current_global_frame();
                     self.sync_clock.seek_frame(start_g as u64);

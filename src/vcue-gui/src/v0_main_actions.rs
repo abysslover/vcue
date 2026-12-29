@@ -314,7 +314,12 @@ impl WorkbenchState {
     /// Advance 1x chapter playback using `AudioSyncClock` anchored to global chapter time so
     /// picture, highlighted Bible verse, and `AudioSyncClock` stay within `<= 1 frame` across
     /// full 8-minute (483.7s) chapters without cumulative rounding drift.
-    pub(crate) fn step_v0_realtime_sync(&mut self, delta_ms: f64, bounds: (u32, u32)) -> u32 {
+    pub(crate) fn step_v0_realtime_sync_inner(
+        &mut self,
+        delta_ms: f64,
+        bounds: (u32, u32),
+        wrap_at_end: bool,
+    ) -> (u32, bool) {
         let (lo, hi) = if bounds.0 <= bounds.1 {
             bounds
         } else {
@@ -323,13 +328,18 @@ impl WorkbenchState {
         self.sync_clock.advance_ms(delta_ms);
         let candidate = self.sync_clock.video_frame as u32;
         if candidate > hi {
-            self.sync_clock.seek_frame(lo as u64);
-            lo
+            if wrap_at_end {
+                self.sync_clock.seek_frame(lo as u64);
+                (lo, false)
+            } else {
+                self.sync_clock.seek_frame(hi as u64);
+                (hi, true)
+            }
         } else if candidate < lo {
             self.sync_clock.seek_frame(lo as u64);
-            lo
+            (lo, false)
         } else {
-            candidate
+            (candidate, false)
         }
     }
 
