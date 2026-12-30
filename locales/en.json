@@ -773,5 +773,14 @@
   "remarks.lico_picker.state_busy": "busy",
   "remarks.lico_picker.state_disconnected": "offline",
   "remarks.lico_picker.scroll_up": "Prev",
-  "remarks.lico_picker.scroll_down": "Next"
+  "remarks.lico_picker.scroll_down": "Next",
+  "v0.wave.speakers_label": "Speakers",
+  "v0.wave.overlap_badge": "Overlap {count}",
+  "v0.wave.overflow_badge": "Overflow {count}",
+  "v0.wave.tooltip_overlap": "OVERLAP",
+  "v0.wave.tooltip_overflow": "SHOT OVERFLOW",
+  "v0.speaker.noah": "Noah",
+  "v0.speaker.shem": "Shem",
+  "v0.speaker.ham": "Ham",
+  "v0.speaker.japheth": "Japheth"
 }

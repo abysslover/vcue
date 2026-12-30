@@ -3,6 +3,7 @@
 //! - Proportional color-coded `bgm_regions` full-chapter timeline strip with God-speech
 //!   mute windows (`compute_god_bgm_mute_windows`) and click-to-play voices + BGM.
 
+use crate::paint_v0_voice_lane::paint_sound_voice_mini_strip;
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
 use cosmic_text::{FontSystem, SwashCache};
@@ -466,9 +467,11 @@ fn paint_colored_bgm_regions_strip(
     );
 
     let shot_bar_y = bounds[1] + 20.0;
-    let shot_bar_h = 20.0;
-    let bgm_bar_y = shot_bar_y + shot_bar_h + 4.0;
-    let bgm_bar_h = (bounds[3] - bgm_bar_y - 18.0).clamp(34.0, 50.0);
+    let shot_bar_h = 18.0;
+    let voice_mini_y = shot_bar_y + shot_bar_h + 2.0;
+    let voice_mini_h = 14.0;
+    let bgm_bar_y = voice_mini_y + voice_mini_h + 3.0;
+    let bgm_bar_h = (bounds[3] - bgm_bar_y - 18.0).clamp(32.0, 48.0);
 
     if spans.is_empty() {
         controls.text_styled(
@@ -516,6 +519,18 @@ fn paint_colored_bgm_regions_strip(
             color_from_argb(TEXT_MUTED),
         );
     }
+
+    // Per-speaker colored voice clip mini-strip aligned with shot ruler & BGM strip
+    paint_sound_voice_mini_strip(
+        state,
+        controls,
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [x, voice_mini_y, x + w, voice_mini_y + voice_mini_h],
+    );
 
     // Colored BGM regions strip background
     let strip_rect: Rect = [x, bgm_bar_y, x + w, bgm_bar_y + bgm_bar_h];

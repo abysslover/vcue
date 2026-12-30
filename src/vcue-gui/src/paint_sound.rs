@@ -5,6 +5,7 @@
 
 use crate::paint::paint_panel;
 use crate::paint_sound_bgm::paint_bgm_studio_panel;
+use crate::speaker_palette::{collect_chapter_speaker_legend, resolve_speaker_style_in_project};
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,6 +190,58 @@ fn paint_dialogue_lines(
     );
 
     let mut y = bounds[1] + 40.0;
+    // Compact per-speaker legend strip across active dialogue lines
+    let speaker_legend = collect_chapter_speaker_legend(&state.project, i18n.active_code());
+    if !speaker_legend.is_empty() {
+        let bx = bounds[0] + 12.0;
+        let max_x = bounds[2] - 12.0;
+        let mut lx = bx;
+        let prefix = i18n.t("v0.wave.speakers_label");
+        let pw = controls.width(fs, prefix) * 0.74;
+        if lx + pw + 8.0 < max_x {
+            controls.text_styled(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                lx,
+                y + 2.0,
+                max_x as i32,
+                prefix,
+                true,
+                74,
+                color_from_argb(TEXT_MUTED),
+            );
+            lx += pw + 8.0;
+        }
+        for spk in &speaker_legend {
+            let nw = (controls.width(fs, &spk.display_name) * 0.74).clamp(16.0, 96.0);
+            let cw = 14.0 + nw + 6.0;
+            if lx + cw > max_x {
+                break;
+            }
+            rect(buf, width, height, lx as i32, y as i32, cw as i32, 16, spk.clip_fill);
+            rect_border(buf, width, height, lx as i32, y as i32, cw as i32, 16, 1, spk.clip_border);
+            rect(buf, width, height, lx as i32 + 3, y as i32 + 3, 6, 10, spk.wave_bar);
+            controls.text_styled(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                lx + 12.0,
+                y + 1.0,
+                (lx + cw - 3.0) as i32,
+                &spk.display_name,
+                true,
+                72,
+                color_from_argb(spk.text_tint),
+            );
+            lx += cw + 5.0;
+        }
+        y += 20.0;
+    }
     if !state.line_timing_violations.is_empty() {
         let bx = bounds[0] + 12.0;
         let bw = (bounds[2] - bounds[0] - 24.0).max(120.0);
@@ -257,6 +310,12 @@ fn paint_dialogue_lines(
             break;
         }
         let selected = idx == state.selected_line;
+        let spk_style = resolve_speaker_style_in_project(
+            &state.project,
+            &line.speaker,
+            &line.voice_id,
+            i18n.active_code(),
+        );
         let row: Rect = [bounds[0] + 12.0, y, bounds[2] - 12.0, y + row_h];
         let (rx0, ry0, rw, rh) = (
             row[0] as i32,
@@ -268,11 +327,10 @@ fn paint_dialogue_lines(
         rect_border(
             buf, width, height, rx0, ry0, rw, rh,
             if selected { 2 } else { 1 },
-            if selected { ACCENT_BLUE } else { BORDER },
+            if selected { spk_style.wave_bar } else { BORDER },
         );
-        if selected {
-            rect(buf, width, height, rx0, ry0, 4, rh, ACCENT_BLUE);
-        }
+        // Per-speaker vertical color stripe on left edge of every dialogue line row
+        rect(buf, width, height, rx0, ry0, 4, rh, spk_style.wave_bar);
 
         let wave_w = ((row[2] - row[0]) * 0.24).clamp(150.0, 260.0);
         let btn_col_w = 122.0;
@@ -302,12 +360,16 @@ fn paint_dialogue_lines(
         rect(
             buf, width, height, spk_box[0] as i32, spk_box[1] as i32,
             (spk_box[2] - spk_box[0]) as i32, 26,
-            if editing_spk { 0xFF13_2034 } else { 0xFF14_1B26 },
+            if editing_spk { 0xFF13_2034 } else { spk_style.clip_fill },
+        );
+        rect(
+            buf, width, height, spk_box[0] as i32, spk_box[1] as i32,
+            5, 26, spk_style.wave_bar,
         );
         rect_border(
             buf, width, height, spk_box[0] as i32, spk_box[1] as i32,
             (spk_box[2] - spk_box[0]) as i32, 26,
-            1, if editing_spk { ACCENT_AMBER } else { BORDER },
+            1, if editing_spk { ACCENT_AMBER } else { spk_style.clip_border },
         );
         let (spk_cur, spk_sel) =
             state.text_cursor_for_paint(TextInputTarget::LineSpeaker, &line.speaker);
@@ -320,7 +382,7 @@ fn paint_dialogue_lines(
             TextFieldPaint {
                 target: TextInputTarget::LineSpeaker,
                 box_rect: spk_box,
-                pad_x: 6.0,
+                pad_x: 9.0,
                 pad_y: 4.0,
                 raw_text: &line.speaker,
                 unfocused_override: None,
@@ -334,8 +396,8 @@ fn paint_dialogue_lines(
                 bold: true,
                 size_pct: 84,
                 multiline: false,
-                text_ink: color_from_argb(if editing_spk { ACCENT_AMBER } else { ACCENT_BLUE }),
-                placeholder_ink: color_from_argb(ACCENT_BLUE),
+                text_ink: color_from_argb(if editing_spk { ACCENT_AMBER } else { spk_style.text_tint }),
+                placeholder_ink: color_from_argb(spk_style.text_tint),
                 caret_color: ACCENT_AMBER,
                 selection_bg: 0xFF26_4F78,
                 register_hit: selected || editing_spk,
@@ -464,6 +526,7 @@ fn paint_dialogue_lines(
             preview,
             line.subtitle_only,
             line.audio.is_some(),
+            spk_style.wave_bar,
         );
 
         y += row_h + row_gap;
@@ -584,6 +647,7 @@ fn paint_real_wav_bars(
     preview: Option<&crate::state::LineAudioPreview>,
     subtitle_only: bool,
     has_linked_audio: bool,
+    bar_color: u32,
 ) {
     let x0 = bounds[0] as i32;
     let y0 = bounds[1] as i32;
@@ -630,7 +694,7 @@ fn paint_real_wav_bars(
             rect(buf, width, height, px, mid_y - 1, 1, 2, 0xFF33_4155);
         } else {
             let bh = (peak * max_half).round().max(1.0) as i32;
-            rect(buf, width, height, px, mid_y - bh, 1, bh * 2, STATUS_PASS);
+            rect(buf, width, height, px, mid_y - bh, 1, bh * 2, bar_color);
         }
     }
 }

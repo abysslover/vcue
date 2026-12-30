@@ -208,7 +208,8 @@ pub use v4_subtitles::{
     build_chapter_srt_string, export_v4_subtitles_srt, export_v4_subtitles_srt_for_part,
 };
 pub use v4_waveform::{
-    compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, MAX_WAVEFORM_BUCKETS,
+    compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, WaveVoiceSegment,
+    MAX_WAVEFORM_BUCKETS,
 };
 pub use v4_workspace_merge_ops::{merge_external_disk_history, merge_external_disk_project};
 pub use voice_silence_warn::{check_20step_voice_edge_silence, VoiceSilenceWarning};

@@ -5,6 +5,7 @@
 //!   subtitle_only = pale dimmed, Narrator = clean light gray
 //! - Active shot's script entry highlighted in accent blue + click any entry to jump!
 
+use crate::speaker_palette::{resolve_speaker_style_in_project, SpeakerRole};
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_core::{effective_chapter_script, is_god_speaker, ChapterTimeline};
@@ -19,9 +20,6 @@ const SCRIPT_BG: u32 = 0xFF1B_1E25;
 const PART_CYAN: u32 = 0xFF38_BDF8;
 const PART_BG: u32 = 0xFF17_2538;
 const ACT_GOLD: u32 = 0xFFFF_D166;
-const GOD_GOLD: u32 = 0xFFFF_E2A3;
-const CHAR_BLUE: u32 = 0xFFA8_D8FF;
-const NARRATOR_LIGHT: u32 = 0xFFE2_E6EE;
 const SUBTITLE_DIM: u32 = 0xFF7B_8494;
 const ACTIVE_ROW_BG: u32 = 0xFF2F_6FB0;
 const ADAPTED_PILL_BG: u32 = 0xFF3E_2D5C;
@@ -71,20 +69,23 @@ fn verse_gutter_label(state: &WorkbenchState, entry: &ScriptEntry) -> Option<Str
     Some(state.i18n.tf("v0.script.verse_fmt", &[("num", num)]))
 }
 
-fn entry_text_color(entry: &ScriptEntry, active: bool) -> u32 {
+fn entry_text_color(state: &WorkbenchState, entry: &ScriptEntry, active: bool) -> (u32, u32) {
+    let style = resolve_speaker_style_in_project(
+        &state.project,
+        &entry.speaker,
+        "",
+        state.i18n.active_code(),
+    );
     if active {
-        return 0xFFFF_FFFF;
+        return (0xFFFF_FFFF, style.wave_bar);
     }
     if entry.say == "subtitle_only" {
-        return SUBTITLE_DIM;
+        return (SUBTITLE_DIM, SUBTITLE_DIM);
     }
-    if is_god_speaker(&entry.speaker) {
-        return GOD_GOLD;
+    if style.role == SpeakerRole::Narrator {
+        return (0xFFE2_E6EE, style.wave_bar);
     }
-    if !is_narrator_speaker(&entry.speaker) {
-        return CHAR_BLUE;
-    }
-    NARRATOR_LIGHT
+    (style.text_tint, style.wave_bar)
 }
 
 /// Paint the Top-Right scrollable Whole-Chapter Bible Script panel.
@@ -428,8 +429,20 @@ pub(crate) fn paint_v0_script_panel(
             }
         }
 
-        // Wrapped script text
-        let ink = entry_text_color(entry, is_active);
+        // Wrapped script text with per-speaker color swatch & matching tint
+        let (ink, swatch_col) = entry_text_color(state, entry, is_active);
+        if entry.say != "subtitle_only" {
+            rect(
+                buf,
+                width,
+                height,
+                (text_x - 5.0) as i32,
+                (y + 4.0) as i32,
+                3,
+                ((row_bottom - y) as i32 - 8).max(10),
+                swatch_col,
+            );
+        }
         controls.text_wrapped(
             fs,
             swash,

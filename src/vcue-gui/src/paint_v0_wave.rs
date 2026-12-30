@@ -1,11 +1,16 @@
 //! V12 Dual-Lane Bottom Full-Chapter dB-Scale (`-56..-10 dB`) Audio Waveform & Per-Track Controls:
+//! - Top compact Speaker Legend bar: active speakers in canonical order + overlap/overflow alerts
 //! - Left column (~152px): Voice & Music track headers with ON/MUTE pill and `-` / `0dB` / `+` gain
-//! - Top Lane — Voice: warm gold (`0xFFFB_BF24`) dB-scale bars from `voice_peaks_db`
-//!   (falling back cleanly to `voice_windows` indicator if no voice WAVs exist yet)
+//! - Top Lane — Voice: per-speaker colored clip bars, speaker badges, overlap dual sub-lanes,
+//!   shot-overflow markers, and per-speaker colored dB-scale bars from `voice_peaks_db`
 //! - Bottom Lane — Music: piece-colored (A/B/C/D) dB-scale bars from `music_peaks_db`,
 //!   translucent God-duck/mute overlay, magenta Dip bands (`dip_windows`), Act & Part ticks,
 //!   cyan drag-range selection highlight, red remark pins, and crisp white playhead spanning BOTH lanes!
 
+use crate::paint_v0_voice_lane::{
+    paint_speaker_legend_bar, paint_voice_hover_tooltip, paint_voice_lane,
+};
+use crate::speaker_palette::resolve_voice_segments;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_core::ChapterTimeline;
@@ -15,9 +20,11 @@ use vcue_gui_primitives::{
     BORDER, STATUS_PASS, SURFACE_ALT, TEXT_MUTED, TEXT_PRIMARY,
 };
 
-pub(crate) const V0_WAVE_H: f32 = 86.0;
+pub(crate) const V0_SPEAKER_HEADER_H: f32 = 20.0;
+pub(crate) const V0_WAVE_H: f32 = 104.0;
 pub(crate) const V0_WAVE_LEGEND_H: f32 = 18.0;
-pub(crate) const V0_WAVE_TOTAL_H: f32 = V0_WAVE_H + 4.0 + V0_WAVE_LEGEND_H;
+pub(crate) const V0_WAVE_TOTAL_H: f32 =
+    V0_SPEAKER_HEADER_H + 2.0 + V0_WAVE_H + 4.0 + V0_WAVE_LEGEND_H;
 const TRACK_CTRL_W: f32 = 152.0;
 
 /// A/B/C/D music piece palette matching the reference layout: `(bar_color, band_bg_color)`.
@@ -38,7 +45,6 @@ const GOD_DUCK_STRIPE: u32 = 0xFFD9_9B26;
 const DIP_BAND_BG: u32 = 0xFF3A_2034;
 const DIP_ACCENT: u32 = 0xFFEC_4899;
 const VOICE_GOLD: u32 = 0xFFFB_BF24;
-const VOICE_GOLD_MUTED: u32 = 0xFF5A_4D2A;
 const MUTE_RED_BG: u32 = 0xFF99_1B1B;
 const REMARK_PIN_RED: u32 = 0xFFFF_6B6B;
 const PART_TICK_VIOLET: u32 = 0xFFA7_8BFA;
@@ -258,21 +264,57 @@ pub(crate) fn paint_v0_waveform_panel(
     bounds: Rect,
 ) {
     let i18n = &state.i18n;
-    let wave_h = V0_WAVE_H.min((bounds[3] - bounds[1] - 20.0).max(56.0));
+    let avail_h = (bounds[3] - bounds[1]).max(92.0);
+    let spk_hdr_h = if avail_h >= 122.0 {
+        V0_SPEAKER_HEADER_H
+    } else {
+        17.0
+    };
+    let legend_h = if avail_h >= 122.0 {
+        V0_WAVE_LEGEND_H
+    } else {
+        16.0
+    };
+    let spk_hdr_y0 = bounds[1];
+    let spk_hdr_y1 = spk_hdr_y0 + spk_hdr_h;
+    let wave_top = spk_hdr_y1 + 2.0;
+    let wave_h = V0_WAVE_H.min((bounds[3] - wave_top - legend_h - 3.0).max(56.0));
     let total_w = (bounds[2] - bounds[0]).max(200.0);
     let ctrl_w = TRACK_CTRL_W.min(total_w * 0.28).max(118.0);
     let lane_gap = 2.0;
-    let top_lane_h = ((wave_h - lane_gap) * 0.5).floor().max(24.0);
-    let voice_y0 = bounds[1];
+    let top_lane_h = ((wave_h - lane_gap) * 0.56).floor().max(28.0);
+    let voice_y0 = wave_top;
     let voice_y1 = voice_y0 + top_lane_h;
     let music_y0 = voice_y1 + lane_gap;
-    let music_y1 = bounds[1] + wave_h;
+    let music_y1 = wave_top + wave_h;
 
     let ctrl_x0 = bounds[0];
     let ctrl_x1 = ctrl_x0 + ctrl_w;
     let wave_x0 = ctrl_x1 + 2.0;
     let wave_x1 = bounds[2];
-    let wr: Rect = [wave_x0, bounds[1], wave_x1, music_y1];
+    let wr: Rect = [wave_x0, wave_top, wave_x1, music_y1];
+
+    let wf = &state.v0.waveform;
+    let voice_segments = resolve_voice_segments(
+        &state.project,
+        tl,
+        &wf.voice_segments,
+        &state.line_audio_cache,
+        i18n.active_code(),
+    );
+
+    // Top compact Speaker Legend bar
+    paint_speaker_legend_bar(
+        state,
+        &voice_segments,
+        controls,
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        [bounds[0], spk_hdr_y0, bounds[2], spk_hdr_y1],
+    );
 
     // Left track headers: Voice (top) and Music (bottom)
     let on_lbl = i18n.t("v0.track.on");
@@ -327,53 +369,24 @@ pub(crate) fn paint_v0_waveform_panel(
     let total_frames = tl.total_frames().max(1);
     controls.global_scrub_zone(wr, inner_x0, inner_x1, total_frames);
 
-    let wf = &state.v0.waveform;
     let x_for_frac = |f: f32| inner_x0 + f.clamp(0.0, 1.0) * inner_w;
 
-    // --- TOP LANE: VOICE (-56..-10 dB) ---
-    let v_mid_y = (voice_y0 + voice_y1) * 0.5;
-    let v_max_half = ((voice_y1 - voice_y0) * 0.43).max(6.0);
-    rect(
+    // --- TOP LANE: VOICE (per-speaker clip bars, badges, overlap stacking, & dB peaks) ---
+    let voice_lane_rect: Rect = [wr[0], voice_y0, wr[2], voice_y1];
+    paint_voice_lane(
+        state,
+        tl,
+        &voice_segments,
+        controls,
+        fs,
+        swash,
         buf,
         width,
         height,
-        wx0 + 1,
-        v_mid_y as i32,
-        (ww - 2).max(1),
-        1,
-        LANE_MIDLINE,
+        voice_lane_rect,
+        inner_x0,
+        inner_w,
     );
-    let voice_col = if state.v0.voice_muted {
-        VOICE_GOLD_MUTED
-    } else {
-        VOICE_GOLD
-    };
-    let has_voice_db_peaks = wf.voice_peaks_db.iter().any(|&v| v > 0.001);
-    if has_voice_db_peaks {
-        let n = wf.voice_peaks_db.len();
-        let n_f = n as f32;
-        let bar_w = ((inner_w / n_f).ceil() as i32).max(1);
-        for (idx, &val) in wf.voice_peaks_db.iter().enumerate() {
-            if val <= 0.001 {
-                continue;
-            }
-            let half = (val.clamp(0.0, 1.0) * v_max_half).max(1.0);
-            let bx = (inner_x0 + (idx as f32 / n_f) * inner_w) as i32;
-            let by = (v_mid_y - half).round() as i32;
-            let bh = (half * 2.0).round().max(2.0) as i32;
-            rect(buf, width, height, bx, by, bar_w, bh, voice_col);
-        }
-    } else {
-        // Fallback indicator when no voice WAVs exist yet on disk
-        let ind_h = ((voice_y1 - voice_y0) * 0.24).round().clamp(4.0, 10.0) as i32;
-        let ind_y = (v_mid_y - (ind_h as f32) * 0.5).round() as i32;
-        for &(vs, ve) in &wf.voice_windows {
-            let sx = x_for_frac(vs) as i32;
-            let ex = x_for_frac(ve) as i32;
-            let bw = (ex - sx).max(2);
-            rect(buf, width, height, sx, ind_y, bw, ind_h, voice_col);
-        }
-    }
 
     // Lane separator
     rect(
@@ -535,9 +548,14 @@ pub(crate) fn paint_v0_waveform_panel(
         );
     }
 
-    // 6.5 White vertical Act border ticks with dark pill labels (`1막`, `2막`, ...) on top of pins
+    // 6.5 White vertical Act border ticks spanning BOTH lanes, with dark pill labels placed cleanly
+    // in the Music lane header area so they never obscure Voice-lane speaker clip badges.
     let has_parts = !wf.part_borders.is_empty();
-    let act_lbl_y = if has_parts { wr[1] + 15.0 } else { wr[1] + 2.0 };
+    let act_lbl_y = if has_parts {
+        (music_y0 + 14.0).min(music_y1 - 14.0)
+    } else {
+        music_y0 + 2.0
+    };
     for (frac, act_lbl) in &wf.act_borders {
         let ax = x_for_frac(*frac) as i32;
         vline(buf, width, height, ax, wy0 + 1, wh - 2, ACT_TICK_WHITE);
@@ -560,12 +578,13 @@ pub(crate) fn paint_v0_waveform_panel(
         );
     }
 
-    // 6.75 Taller crisp violet Part (`부`) border ticks & labels (`1부`, `2부`) on top
+    // 6.75 Taller crisp violet Part (`부`) border ticks spanning BOTH lanes & tags at top of Music lane
+    let part_lbl_y = music_y0 + 1.0;
     for (frac, part_lbl) in &wf.part_borders {
         let px = x_for_frac(*frac) as i32;
         rect(buf, width, height, px, wy0, 2, wh, PART_TICK_VIOLET);
         let tag_w = (controls.width(fs, part_lbl) * 0.78 + 8.0).clamp(24.0, 64.0) as i32;
-        rect(buf, width, height, px + 2, wy0 + 1, tag_w, 13, PART_TAG_BG);
+        rect(buf, width, height, px + 2, part_lbl_y as i32, tag_w, 13, PART_TAG_BG);
         controls.text_styled(
             fs,
             swash,
@@ -573,7 +592,7 @@ pub(crate) fn paint_v0_waveform_panel(
             width,
             height,
             (px + 5) as f32,
-            wr[1] + 1.0,
+            part_lbl_y,
             (wr[2] - 4.0) as i32,
             part_lbl,
             true,
@@ -612,6 +631,22 @@ pub(crate) fn paint_v0_waveform_panel(
     }
 
     rect_border(buf, width, height, wx0, wy0, ww, wh, 1, BORDER);
+
+    // Floating hover tooltip when pointer rests over a voice clip
+    paint_voice_hover_tooltip(
+        state,
+        &voice_segments,
+        controls,
+        fs,
+        swash,
+        buf,
+        width,
+        height,
+        bounds,
+        voice_lane_rect,
+        inner_x0,
+        inner_w,
+    );
 
     // --- LEGEND ROW UNDERNEATH ---
     let ly = wr[3] + 4.0;
@@ -653,7 +688,9 @@ pub(crate) fn paint_v0_waveform_panel(
     if !wf.dip_windows.is_empty() {
         legend_items.push((DIP_ACCENT, i18n.t("v0.wave.legend_dip").to_string()));
     }
-    legend_items.push((VOICE_GOLD, i18n.t("v0.wave.legend_voice").to_string()));
+    if voice_segments.is_empty() {
+        legend_items.push((VOICE_GOLD, i18n.t("v0.wave.legend_voice").to_string()));
+    }
     legend_items.push((REMARK_PIN_RED, i18n.t("v0.wave.legend_remark").to_string()));
 
     // Reserve right side for `-56..-10 dB` badge and drag-range hint

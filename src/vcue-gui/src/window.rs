@@ -236,10 +236,27 @@ impl ApplicationHandler for VcueApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let prev_hover = self.state.v0.hover_pos;
                 self.cursor_x = position.x as f32;
                 self.cursor_y = position.y as f32;
+                self.state.v0.hover_pos = Some((self.cursor_x, self.cursor_y));
                 match self.drag_mode {
-                    TimelineDrag::None => {}
+                    TimelineDrag::None => {
+                        if self.state.active_tab == WorkbenchTab::Main {
+                            if let Some(vr) = self.state.v0.voice_lane_rect.get() {
+                                let in_rect = |p: (f32, f32)| {
+                                    p.0 >= vr[0] && p.0 <= vr[2] && p.1 >= vr[1] && p.1 <= vr[3]
+                                };
+                                let was_in = prev_hover.is_some_and(in_rect);
+                                let now_in = in_rect((self.cursor_x, self.cursor_y));
+                                if was_in || now_in {
+                                    if let Some(w) = &self.window {
+                                        w.request_redraw();
+                                    }
+                                }
+                            }
+                        }
+                    }
                     TimelineDrag::Scrub => {
                         if let Some(frame) = self.controls.frame_at_x(self.cursor_x) {
                             self.state.apply_action(Action::ScrubFrame(frame));

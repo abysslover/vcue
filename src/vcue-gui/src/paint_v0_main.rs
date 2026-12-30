@@ -12,6 +12,7 @@ use crate::paint_v0_chars::paint_v0_shot_chars_strip;
 use crate::paint_v0_script::paint_v0_script_panel;
 use crate::paint_v0_wave::{paint_v0_waveform_panel, V0_WAVE_TOTAL_H};
 use crate::paint_video_expand::{active_video_aspect, letterbox_aspect};
+use crate::speaker_palette::active_shot_speaker_color;
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
 use cosmic_text::{FontSystem, SwashCache};
@@ -40,9 +41,11 @@ pub(crate) fn paint_v0_main_tab(
     let total_w = (bounds[2] - bounds[0]).max(320.0);
     let total_h = (bounds[3] - bounds[1]).max(240.0);
 
-    let wave_h = V0_WAVE_TOTAL_H.min((total_h * 0.24).max(108.0));
-    let wave_y0 = (bounds[3] - wave_h).max(bounds[1] + 180.0);
-    let top_y1 = (wave_y0 - 8.0).max(bounds[1] + 160.0);
+    let wave_h = V0_WAVE_TOTAL_H
+        .min((total_h * 0.36).max(114.0))
+        .min((total_h - 168.0).max(108.0));
+    let wave_y0 = (bounds[3] - wave_h).max(bounds[1] + 168.0);
+    let top_y1 = (wave_y0 - 8.0).max(bounds[1] + 150.0);
 
     let gap_x = 10.0;
     let max_left_w = (total_w - 260.0).max(160.0);
@@ -302,48 +305,35 @@ fn paint_v0_viewport(
         );
     }
 
-    // Live bottom subtitle overlay inside viewport
+    // Live bottom subtitle overlay inside viewport (with active speaker accent stripe)
     if !subtitle.is_empty() {
+        let active_spk_col = state.current_shot().and_then(|shot| {
+            active_shot_speaker_color(
+                &state.project,
+                shot,
+                state.playhead_frame,
+                i18n.active_code(),
+            )
+        });
         let sub_max_w = (outer[2] - outer[0] - 32.0).max(120.0);
         let (_, sub_h) = controls.measure_wrapped(fs, &subtitle, true, 96, sub_max_w);
         let box_h = (sub_h + 10.0).min((outer[3] - outer[1]) * 0.34).max(26.0);
         let sy0 = outer[3] - box_h - 6.0;
         let sub_box: Rect = [outer[0] + 10.0, sy0, outer[2] - 10.0, outer[3] - 6.0];
-        rect(
-            buf,
-            width,
-            height,
+        let (sx, sy, sw, sh) = (
             sub_box[0] as i32,
             sub_box[1] as i32,
             (sub_box[2] - sub_box[0]) as i32,
             (sub_box[3] - sub_box[1]) as i32,
-            0xFF0A_0D13,
         );
-        rect_border(
-            buf,
-            width,
-            height,
-            sub_box[0] as i32,
-            sub_box[1] as i32,
-            (sub_box[2] - sub_box[0]) as i32,
-            (sub_box[3] - sub_box[1]) as i32,
-            1,
-            0xFF28_3446,
-        );
+        rect(buf, width, height, sx, sy, sw, sh, 0xFF0A_0D13);
+        rect_border(buf, width, height, sx, sy, sw, sh, 1, 0xFF28_3446);
+        if let Some(spk_col) = active_spk_col {
+            rect(buf, width, height, sx, sy, 4, sh, spk_col);
+        }
         controls.text_wrapped(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            sub_box[0] + 10.0,
-            sub_box[1] + 4.0,
-            sub_max_w - 8.0,
-            sub_box[3] - 2.0,
-            &subtitle,
-            true,
-            96,
-            color_from_argb(0xFFFF_FFFF),
+            fs, swash, buf, width, height, sub_box[0] + 10.0, sub_box[1] + 4.0,
+            sub_max_w - 8.0, sub_box[3] - 2.0, &subtitle, true, 96, color_from_argb(0xFFFF_FFFF),
         );
     }
 

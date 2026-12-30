@@ -533,7 +533,7 @@ fn waveform_loop(
     }
 }
 
-const WAVEFORM_CACHE_SCHEMA: &str = "vcue.waveform_cache/v1";
+const WAVEFORM_CACHE_SCHEMA: &str = "vcue.waveform_cache/v2";
 
 fn wav_file_stat_token(workspace_dir: &Path, rel: &str) -> String {
     let p = crate::workspace::resolve_workspace_path(workspace_dir, rel);
@@ -572,7 +572,10 @@ fn compute_waveform_cache_fingerprint(
         }
     }
     for line in &project.lines {
-        acc.push_str(&format!("l:{}:{}:{}|", line.id, line.speaker, line.subtitle_only));
+        acc.push_str(&format!(
+            "l:{}:{}:{}:{}|",
+            line.id, line.speaker, line.voice_id, line.subtitle_only
+        ));
         if !line.subtitle_only {
             if let Some(ref fref) = line.audio {
                 acc.push_str(&wav_file_stat_token(workspace_dir, &fref.path));

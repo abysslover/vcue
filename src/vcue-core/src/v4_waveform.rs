@@ -31,6 +31,34 @@ pub struct WaveMusicSpan {
     pub end_sec: f64,
 }
 
+/// Speaker-tagged dialogue voice segment on the chapter timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaveVoiceSegment {
+    pub shot_id: String,
+    pub line_id: String,
+    pub speaker: String,
+    #[serde(default)]
+    pub voice_id: String,
+    #[serde(default)]
+    pub text_preview: String,
+    pub start_frame: u32,
+    pub end_frame: u32,
+    pub shot_end_frame: u32,
+    pub start_frac: f32,
+    pub end_frac: f32,
+    pub shot_end_frac: f32,
+    #[serde(default)]
+    pub start_sec: f64,
+    #[serde(default)]
+    pub end_sec: f64,
+    #[serde(default)]
+    pub has_audio_duration: bool,
+    #[serde(default)]
+    pub overflows_shot: bool,
+    #[serde(default)]
+    pub overlaps_other: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ChapterWaveformSummary {
     pub total_frames: u32,
@@ -61,6 +89,9 @@ pub struct ChapterWaveformSummary {
     /// Configured smooth God-ducking target level in dB (`None` = legacy hard-mute).
     #[serde(default)]
     pub god_duck_db: Option<f32>,
+    /// Speaker-attributed voice segments (with shot overflow & overlap flags) across the chapter.
+    #[serde(default)]
+    pub voice_segments: Vec<WaveVoiceSegment>,
 }
 
 impl ChapterWaveformSummary {
@@ -371,12 +402,14 @@ pub fn compute_chapter_waveform_summary(
         }
     }
 
-    // 3. Voice windows across assigned lines
+    // 3. Voice windows & speaker-attributed voice segments across assigned lines
     let mut voice_windows: Vec<(f32, f32)> = Vec::new();
+    let mut voice_segments: Vec<WaveVoiceSegment> = Vec::new();
     for span in &spans {
         let Some(shot) = project.shot(&span.shot_id) else {
             continue;
         };
+        let shot_end_frac = (span.end_frame as f32 / total_f32).clamp(0.0, 1.0);
         for lref in &shot.lines {
             let Some(line) = project.line(&lref.line_id).filter(|l| !l.subtitle_only) else {
                 continue;
@@ -384,14 +417,48 @@ pub fn compute_chapter_waveform_summary(
             let start_f = span
                 .start_frame
                 .saturating_add(lref.offset_frames.min(span.duration_frames));
-            let line_dur = line_audio_duration_frames(workspace_dir, line, fps)
+            let actual_dur = line_audio_duration_frames(workspace_dir, line, fps);
+            let has_audio_duration = actual_dur.is_some();
+            let line_dur = actual_dur
                 .unwrap_or_else(|| span.duration_frames.saturating_sub(lref.offset_frames).max(1));
-            let end_f = start_f.saturating_add(line_dur).min(total_frames);
+            let raw_end_f = start_f.saturating_add(line_dur);
+            let overflows_shot = has_audio_duration && raw_end_f > span.end_frame;
+            let end_f = raw_end_f.min(total_frames);
             if end_f > start_f {
-                voice_windows.push((
-                    (start_f as f32 / total_f32).clamp(0.0, 1.0),
-                    (end_f as f32 / total_f32).clamp(0.0, 1.0),
-                ));
+                let start_frac = (start_f as f32 / total_f32).clamp(0.0, 1.0);
+                let end_frac = (end_f as f32 / total_f32).clamp(0.0, 1.0);
+                voice_windows.push((start_frac, end_frac));
+                let text_preview: String = line.text.trim().chars().take(48).collect();
+                voice_segments.push(WaveVoiceSegment {
+                    shot_id: span.shot_id.clone(),
+                    line_id: line.id.clone(),
+                    speaker: line.speaker.clone(),
+                    voice_id: line.voice_id.clone(),
+                    text_preview,
+                    start_frame: start_f,
+                    end_frame: end_f,
+                    shot_end_frame: span.end_frame,
+                    start_frac,
+                    end_frac,
+                    shot_end_frac,
+                    start_sec: (start_f as f64) / fps_f,
+                    end_sec: (end_f as f64) / fps_f,
+                    has_audio_duration,
+                    overflows_shot,
+                    overlaps_other: false,
+                });
+            }
+        }
+    }
+    voice_segments.sort_by_key(|seg| (seg.start_frame, seg.end_frame));
+    for i in 0..voice_segments.len() {
+        for j in (i + 1)..voice_segments.len() {
+            if voice_segments[j].start_frame >= voice_segments[i].end_frame {
+                break;
+            }
+            if voice_segments[i].start_frame < voice_segments[j].end_frame {
+                voice_segments[i].overlaps_other = true;
+                voice_segments[j].overlaps_other = true;
             }
         }
     }
@@ -602,5 +669,6 @@ pub fn compute_chapter_waveform_summary(
         music_peaks_db,
         dip_windows,
         god_duck_db,
+        voice_segments,
     }
 }

@@ -773,5 +773,14 @@
   "remarks.lico_picker.state_busy": "작업중",
   "remarks.lico_picker.state_disconnected": "끊김",
   "remarks.lico_picker.scroll_up": "위로",
-  "remarks.lico_picker.scroll_down": "아래"
+  "remarks.lico_picker.scroll_down": "아래",
+  "v0.wave.speakers_label": "화자",
+  "v0.wave.overlap_badge": "겹침 {count}",
+  "v0.wave.overflow_badge": "샷 초과 {count}",
+  "v0.wave.tooltip_overlap": "음성 겹침",
+  "v0.wave.tooltip_overflow": "샷 경계 초과",
+  "v0.speaker.noah": "노아",
+  "v0.speaker.shem": "셈",
+  "v0.speaker.ham": "함",
+  "v0.speaker.japheth": "야벳"
 }

@@ -344,6 +344,10 @@ pub struct V0MainState {
     pub startup_loading: bool,
     pub async_io_enabled: bool,
     pub cached_large_ws: Option<bool>,
+    /// Latest mouse pointer position `(x, y)` in window pixels for Watch voice clip tooltips.
+    pub hover_pos: Option<(f32, f32)>,
+    /// Last painted Watch voice lane bounding box for low-overhead hover redraw gating.
+    pub voice_lane_rect: std::cell::Cell<Option<vcue_gui_primitives::controls::Rect>>,
 }
 
 impl V0MainState {
@@ -385,5 +389,7 @@ impl V0MainState {
         self.last_audio_error = None;
         self.startup_loading = false;
         self.cached_large_ws = None;
+        self.hover_pos = None;
+        self.voice_lane_rect.set(None);
     }
 }
