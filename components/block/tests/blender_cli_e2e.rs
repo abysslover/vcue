@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use vcue_block::{
-    build_and_render_blender_passes, evaluate_spatial_blocking, find_blender_bin,
-    launch_blender_gui, render_passes_from_existing_blend, BlenderCharacter, BlenderSceneSpec,
-    BlenderSetElement,
+    build_and_render_blender_passes, evaluate_spatial_blocking,
+    render_passes_from_existing_blend, BlenderCharacter, BlenderSceneSpec, BlenderSetElement,
 };
+#[cfg(unix)]
+use vcue_block::{find_blender_bin, launch_blender_gui};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);

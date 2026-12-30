@@ -31,12 +31,14 @@ mod r29_ui_no_freeze_async;
 mod r33_lock_save_quit_async;
 #[path = "e2e/r33_p2_cancel_preview_layout.rs"]
 mod r33_p2_cancel_preview_layout;
+#[cfg(unix)]
 #[path = "e2e/r37_audio_reload_chapter_and_nonblocking.rs"]
 mod r37_audio_reload_chapter_and_nonblocking;
 #[path = "e2e/r38_gui_p1_hotreload_undo_close.rs"]
 mod r38_gui_p1_hotreload_undo_close;
 #[path = "e2e/r43_gui_undo_and_quit_notice.rs"]
 mod r43_gui_undo_and_quit_notice;
+#[cfg(unix)]
 #[path = "e2e/r46_audio_error_and_chapter_mix.rs"]
 mod r46_audio_error_and_chapter_mix;
 #[path = "e2e/r48_chapter_mix_content_key.rs"]

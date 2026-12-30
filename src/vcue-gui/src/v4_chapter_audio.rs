@@ -11,7 +11,9 @@ use crate::v4_shot_audio_mix::{
 };
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use vcue_audio::sync::{BgmMixSpan, VoiceMixSpan};

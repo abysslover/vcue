@@ -1,13 +1,13 @@
 {
   "component": "vcue-job",
-  "content_hash": "6ccf43bfeb9a9849302e6680d87de85c29034e206248a9c1a39f17b6121ba831",
+  "content_hash": "6fbd936290e0c91764fae060366505e40be7d842afc6f392856ac40860a17078",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
     "peak_mib": 4.1,
-    "wall_s": 11.66
+    "wall_s": 2.37
   },
   "inputs": {
     "dependencies": [
@@ -35,7 +35,7 @@
       ],
       [
         "src/comfyui_guards.rs",
-        "c1887081c2e3da5d87d835edce71dceaba39d82a41efd1b27ed5297a6285f113"
+        "9a0d4d21a2eb20494df441e6219a8a5099ae4537f3258ae938d72ecc97b38f69"
       ],
       [
         "src/comfyui_http.rs",
@@ -51,7 +51,7 @@
       ],
       [
         "src/gpu_batch_scheduler.rs",
-        "b617761f8b9209cce153865fa444a197933ee4bf7bb7f71de1c4b64bcd1ce13b"
+        "be54b53f0506c66d3b41f056c2f301b2c1f050b60b3c696cebcb6371540e1f51"
       ],
       [
         "src/http.rs",
@@ -95,7 +95,7 @@
       ],
       [
         "tests/comfyui_adapter_e2e.rs",
-        "87425661ba6507aa66775ec4629052404e376276ece8f6392df596c36dbf40ba"
+        "b7236ca02f1976557fb404df89108b3b17512497f113299c8a0ace4b036218ce"
       ],
       [
         "tests/contract.rs",
@@ -132,7 +132,7 @@
     "passed": 30
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "70d7c188642c5f41e7123cd1f3c39d0c247b23fd9952c39ca74fbb1da8cae14a",
-  "tool": "vcue-xtask 0.0.58",
+  "surface_hash": "1dc9a56dce288c61970ad1b0f26ed1b7cde05abb36f086b3bfec2dcb83a6ddcb",
+  "tool": "vcue-xtask 0.0.59",
   "version": "0.0.57"
 }

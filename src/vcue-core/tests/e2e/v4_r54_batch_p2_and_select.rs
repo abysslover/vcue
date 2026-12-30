@@ -9,18 +9,23 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Duration;
 use vcue_core::v4_sample::SAMPLE_SHOT1_ID;
+#[cfg(unix)]
+use vcue_core::run_render_batch_queue_multi;
 use vcue_core::{
     create_gen09_sample_project, create_unique_temp_download_file_with_nanos,
     dry_run_render_batch_queue, load_v4_workspace, run_render_batch_queue,
-    run_render_batch_queue_multi, save_v4_workspace_pair, RenderBatchQueueConfig,
+    save_v4_workspace_pair, RenderBatchQueueConfig,
     APPROVED_FIRST_FRAME_SELECTION_KEPT_NOTE, APPROVED_TAKE_SELECTION_KEPT_NOTE,
 };
 use vcue_job::{LiveGpuTimeouts, RenderBatchJob};
@@ -167,6 +172,7 @@ impl MockComfyServer {
 
     fn url(&self) -> String { self.addr.clone() }
     fn submitted_count(&self) -> usize { self.state.lock().unwrap().submitted_prompts.len() }
+    #[cfg(unix)]
     fn view_count(&self) -> usize { self.state.lock().unwrap().view_hits }
 
     fn seed_history_mp4(&self, prompt_id: &str) {
@@ -384,6 +390,7 @@ fn p2a_concurrent_unique_temp_download_files_fixed_timestamp() {
     let _ = fs::remove_dir_all(&base);
 }
 
+#[cfg(unix)]
 #[test]
 fn p2b_persist_failure_recovers_from_checkpoint_single_and_two_machines_zero_dup_submits() {
     let (base, ws, pol) = fresh_ws("p2b_persist");

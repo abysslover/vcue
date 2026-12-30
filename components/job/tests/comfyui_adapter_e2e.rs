@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use vcue_job::{
     validate_approved_live_endpoint, validate_approved_live_endpoint_strict,
-    validate_downloaded_media, validate_no_forbidden_episode, validate_no_reserved_gpu,
+    validate_downloaded_media, validate_no_reserved_gpu,
     validate_payload_no_forbidden_episode, ExpectedMediaKind, JobError, JobManager, JobRequest,
     JobWant, LiveCancelOutcome, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuOptInTicket,
     LiveGpuTimeouts, ModelCatalog, ModelStage, ResolvedEndpoint, DEFAULT_LIVE_GPU_MAX_WAIT_SECS,
@@ -477,11 +477,15 @@ fn fail_closed_reserved_gpu_and_symlink_gen08_guards() {
     fs::create_dir_all(&gen08_dir).unwrap();
     let secret_file = gen08_dir.join("clip.png");
     fs::write(&secret_file, valid_png_bytes(16, 16)).unwrap();
-    let alias = ws.join("clean_alias.png");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&secret_file, &alias).unwrap();
-    #[cfg(unix)]
-    assert!(validate_no_forbidden_episode("ch_gen09", "Ch09", &[alias.as_path()], &[]).is_err());
+    {
+        let alias = ws.join("clean_alias.png");
+        std::os::unix::fs::symlink(&secret_file, &alias).unwrap();
+        assert!(
+            vcue_job::validate_no_forbidden_episode("ch_gen09", "Ch09", &[alias.as_path()], &[])
+                .is_err()
+        );
+    }
     assert!(validate_payload_no_forbidden_episode(r#"{"1":{"text":"use gen-08 ref"}}"#).is_err());
     assert!(validate_payload_no_forbidden_episode(r#"{"1":{"text":"use gen09 ref"}}"#).is_ok());
 }

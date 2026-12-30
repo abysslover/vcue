@@ -17,7 +17,12 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact_bundle: vcue-linux-x86_64
+            artifact_name: vcue-linux-x86_64
+            bin_path: target/release/vcue
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: vcue-windows-x86_64.exe
+            bin_path: target/release/vcue.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,24 +32,36 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Static governance, compiler warnings, and fast test tier
+      - name: Static governance and compiler warnings
+        shell: bash
         run: |
           cargo xtask check
           RUSTFLAGS="-D warnings" cargo check --workspace --all-targets --locked
-          cargo xtask test --fast
-      - name: Build release binary and stage checksums
+      - name: Run fast test tier (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo xtask package --out dist
-          (cd dist && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cargo xtask test --fast
+      - name: Run library unit tests (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --workspace --lib --locked
+      - name: Build release binary and stage artifact
+        shell: bash
+        run: |
+          cargo xtask package --out target/dist
+          mkdir -p target/release-assets
+          cp "${{ matrix.bin_path }}" "target/release-assets/${{ matrix.artifact_name }}"
+          "target/release-assets/${{ matrix.artifact_name }}" --version
       - name: Verify hermetic deploy readiness
         shell: bash
         run: |
-          cargo xtask deploy-check --bin target/release/vcue
+          cargo xtask deploy-check --bin "${{ matrix.bin_path }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_bundle }}
-          path: dist/
+          name: ${{ matrix.artifact_name }}
+          path: target/release-assets/${{ matrix.artifact_name }}
 
   publish:
     needs: build
@@ -55,9 +72,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Verify SHA256SUMS
+      - name: Verify binaries and generate SHA256SUMS
         run: |
           cd dist
+          chmod +x vcue-linux-x86_64
+          ls -la vcue-linux-x86_64 vcue-windows-x86_64.exe
+          sha256sum vcue-linux-x86_64 vcue-windows-x86_64.exe > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
@@ -65,6 +85,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/vcue-*
+            dist/vcue-linux-x86_64
+            dist/vcue-windows-x86_64.exe
             dist/SHA256SUMS.txt
-            dist/package-manifest.json

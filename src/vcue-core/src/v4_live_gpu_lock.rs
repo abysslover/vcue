@@ -166,7 +166,7 @@ mod unix_flock {
     use std::fs::File;
     use std::time::Duration;
 
-    pub struct OsFileLock(File);
+    pub struct OsFileLock(#[allow(dead_code)] File);
 
     impl OsFileLock {
         pub fn try_acquire_nonblocking(file: File) -> std::io::Result<Option<Self>> {

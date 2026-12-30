@@ -185,7 +185,7 @@ mod unix_gpu_flock {
 mod unix_gpu_flock {
     use std::fs::File;
 
-    pub struct GpuFlockGuard(File);
+    pub struct GpuFlockGuard(#[allow(dead_code)] File);
 
     impl GpuFlockGuard {
         pub fn lock_blocking(file: File) -> std::io::Result<Self> {

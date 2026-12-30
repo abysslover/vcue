@@ -2,11 +2,15 @@
 //! DraftPreview export matches actual take span) and V4 (lock-free Web Studio API responsiveness
 //! + concurrent edit preservation while Blender blocking render is running).
 
+#[cfg(unix)]
+use crate::common::get_json;
 #[allow(dead_code)]
-use crate::common::{get_json, post_json, scratch_dir, serial_guard};
+use crate::common::{post_json, scratch_dir, serial_guard};
 use serde_json::json;
 use std::fs;
+#[cfg(unix)]
 use std::thread;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 use vcue_splice::{synthesize_shot_mp4, SynthTierStyle, SynthVisualSpec};
 use vcue_web::{start_web_server, WebServerConfig};
