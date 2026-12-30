@@ -269,16 +269,19 @@ impl WorkbenchState {
     }
 
     /// Play the currently loaded per-shot WAV (`shot_<id>_mix.wav`) respecting `review_loop_mode`:
-    /// in `CurrentShot` mode starting from frame 0, loops `[0, dur)` seamlessly without respawning
-    /// the audio sink; otherwise starts linearly from `start_local`.
+    /// in `CurrentShot` mode, always loops `[0, dur)` natively (seeking immediately to `start_local`
+    /// when starting mid-shot) so playback wraps seamlessly with zero EOF drain stall or sink respawn.
     pub(crate) fn play_loaded_shot_audio_for_loop_mode(&mut self, start_local: u32) {
         if !self.audio_player.has_loaded_audio() {
             return;
         }
         self.audio_player.set_muted(self.audio_muted);
-        if matches!(self.review.review_loop_mode, ReviewLoopMode::CurrentShot) && start_local == 0 {
+        if matches!(self.review.review_loop_mode, ReviewLoopMode::CurrentShot) {
             let dur = self.current_shot_frames().max(1);
             if self.audio_player.play_loop_frames(0, dur).is_ok() {
+                if start_local > 0 {
+                    self.audio_player.seek_frame(start_local);
+                }
                 return;
             }
         }

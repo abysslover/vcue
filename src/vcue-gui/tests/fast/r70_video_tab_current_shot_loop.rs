@@ -19,12 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+use vcue_audio::{write_wav_pcm16, WavAudio};
 use vcue_core::{save_v4_workspace_pair, ReviewLoopMode};
-use vcue_gui::{WorkbenchState, WorkbenchTab};
+use vcue_gui::{render_frame_to_png, WorkbenchState, WorkbenchTab};
 use vcue_gui_primitives::controls::Action;
 use vcue_model::{
-    Chapter, FileRef, ProjectHistoryV4, ProjectV4, QualityTier, Shot, Take, TakeOrigin,
-    SCHEMA_PROJECT_V4,
+    Chapter, FileRef, Line, ProjectHistoryV4, ProjectV4, QualityTier, Shot, ShotLineRef, Take,
+    TakeOrigin, SCHEMA_PROJECT_V4,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -253,6 +254,19 @@ fn r70_returning_to_watch_restores_chapter_and_range_loop_modes() {
     );
 
     // Visit another non-video tab (1. Plan) before returning to 0. Watch.
+    // Also verify `render_frame_to_png` on 5. Video never clobbers Watch's saved Range mode!
+    let out_png = ws.join("video_range_check.png");
+    render_frame_to_png(&mut state, 800, 500, &out_png).expect("render video tab png");
+    assert!(out_png.is_file());
+    assert_eq!(
+        state.review.watch_loop_mode,
+        ReviewLoopMode::Range {
+            start_global: 10,
+            end_global: 40,
+        },
+        "render_frame_to_png on 5. Video must never clobber Watch's saved Range mode"
+    );
+
     state.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
     state.apply_action(Action::SelectTab(WorkbenchTab::Main as usize));
     assert_eq!(state.active_tab, WorkbenchTab::Main);
@@ -423,6 +437,135 @@ fn r70_shot_switch_and_version_preview_in_video_tab_keep_looping_current_shot() 
         state.review.review_loop_mode,
         ReviewLoopMode::CurrentShot,
         "clearing a temporary Range in 5. Video must return to CurrentShot"
+    );
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn r70_mid_shot_play_in_video_tab_uses_native_audio_loop_range_without_eof_stall() {
+    let _env_read = crate::common::env_read_guard();
+    let ws = temp_ws("mid_shot_audio_loop");
+    let audio_rel = "audio/l1.wav";
+    let audio_abs = ws.join(audio_rel);
+    fs::create_dir_all(audio_abs.parent().unwrap()).expect("mkdir audio");
+    write_wav_pcm16(
+        &audio_abs,
+        &WavAudio {
+            sample_rate: 48_000,
+            channels: 1,
+            samples: vec![0.25f32; 48_000],
+        },
+    )
+    .expect("write wav");
+    let audio_ref = FileRef::from_file(&audio_abs, audio_rel).expect("hash wav");
+
+    let proj = ProjectV4 {
+        schema: SCHEMA_PROJECT_V4.to_string(),
+        chapter: Chapter {
+            schema: "vcue.chapter/v4".to_string(),
+            id: "ch_r70_aud".to_string(),
+            title: "R70 Mid-Shot Audio Loop".to_string(),
+            fps: 24,
+            width: 1280,
+            height: 720,
+            shot_ids: vec!["sh_01".to_string(), "sh_02".to_string()],
+            bgm_regions: Vec::new(),
+            bgm_candidates: Vec::new(),
+            selected_bgm_candidate_id: None,
+            script: Vec::new(),
+            bgm_mix: None,
+            bgm_dips: Vec::new(),
+        },
+        sheets: Vec::new(),
+        sets: Vec::new(),
+        lines: vec![Line {
+            id: "l1".to_string(),
+            speaker: "Narrator".to_string(),
+            text: "Test voice line".to_string(),
+            audio: Some(audio_ref),
+            subtitle_only: false,
+            tts_text: None,
+            voice_id: String::new(),
+            audio_text_sha256: None,
+        }],
+        shots: vec![
+            Shot {
+                id: "sh_01".to_string(),
+                title: "Shot 1".to_string(),
+                direction: "Audible shot".to_string(),
+                duration_frames: 24,
+                lines: vec![ShotLineRef {
+                    line_id: "l1".to_string(),
+                    offset_frames: 0,
+                }],
+                sheet_ids: Vec::new(),
+                selected_take_id: None,
+                approved_take_id: None,
+                quality_tier: QualityTier::Standard,
+                blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: true,
+                part_label: None,
+                act_label: None,
+            },
+            Shot {
+                id: "sh_02".to_string(),
+                title: "Shot 2".to_string(),
+                direction: "Second shot".to_string(),
+                duration_frames: 24,
+                lines: Vec::new(),
+                sheet_ids: Vec::new(),
+                selected_take_id: None,
+                approved_take_id: None,
+                quality_tier: QualityTier::Standard,
+                blocking: None,
+                first_frames: Vec::new(),
+                selected_first_frame_id: None,
+                approved_first_frame_id: None,
+                no_first_frame: true,
+                part_label: None,
+                act_label: None,
+            },
+        ],
+        takes: Vec::new(),
+        repairs: Vec::new(),
+    };
+    save_v4_workspace_pair(&ws, &proj, &ProjectHistoryV4::new()).expect("save ws");
+
+    let mut state = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    state.use_null_audio_backend();
+    state.apply_action(Action::SelectTab(WorkbenchTab::Video as usize));
+    assert_eq!(state.review.review_loop_mode, ReviewLoopMode::CurrentShot);
+
+    // Scrub mid-shot (frame 10 of 24) and start playback -> must arm native audio loop [0, 24)
+    // anchored at frame 10 (never linear play_from_frame which stalls at EOF!).
+    state.apply_action(Action::ScrubFrame(10));
+    assert_eq!(state.playhead_frame, 10);
+    state.apply_action(Action::TogglePlay);
+    assert!(state.playing);
+    assert!(!state.v0.chapter_audio_loaded);
+    assert_eq!(
+        state
+            .audio_player
+            .loaded_wav_path()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str()),
+        Some("shot_sh_01_mix.wav")
+    );
+    let ast = state.audio_player.state();
+    assert!(ast.is_playing);
+    assert_eq!(
+        ast.loop_range,
+        Some((0, 24)),
+        "mid-shot CurrentShot play must configure native loop_range (0, dur) to avoid EOF drain stall"
+    );
+    assert!(
+        ast.current_frame >= 10 && ast.current_frame < 24,
+        "mid-shot play must start near frame 10, got {}",
+        ast.current_frame
     );
 
     let _ = fs::remove_dir_all(&ws);

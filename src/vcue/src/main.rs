@@ -505,7 +505,7 @@ fn run_render_frame(args: &[String]) -> i32 {
     } else {
         WorkbenchState::load_workspace_with_lang(root.as_deref(), lang.as_deref())
     };
-    state.active_tab = WorkbenchTab::from_index(tab_idx);
+    state.set_initial_tab(WorkbenchTab::from_index(tab_idx));
     state.show_diagnostics = diag;
 
     match render_frame_to_png(&mut state, width, height, &path) {
@@ -596,7 +596,7 @@ fn main() {
                         launch.lang.as_deref(),
                     )
                 };
-                state.active_tab = WorkbenchTab::from_index(launch.tab_idx);
+                state.set_initial_tab(WorkbenchTab::from_index(launch.tab_idx));
                 state.show_diagnostics = launch.diag;
                 if !is_detached_child {
                     write_startup_hint(state.i18n.active_code());

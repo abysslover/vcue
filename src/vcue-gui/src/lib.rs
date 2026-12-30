@@ -145,7 +145,10 @@ pub fn render_frame_to_png(
     } else if state.active_tab == WorkbenchTab::Blocking {
         state.refresh_blocking_eval();
         state.ensure_blender_probed();
-    } else if state.active_tab == WorkbenchTab::Video && !state.review.explicit_loop_mode_in_video {
+    } else if state.active_tab == WorkbenchTab::Video
+        && !state.review.explicit_loop_mode_in_video
+        && state.review.review_loop_mode != vcue_core::ReviewLoopMode::CurrentShot
+    {
         state.apply_initial_tab_defaults(WorkbenchTab::Video);
     }
 

@@ -66,7 +66,6 @@ impl WorkbenchState {
     /// (initial launch or completion of async workspace load).
     pub(crate) fn apply_initial_tab_defaults(&mut self, tab: WorkbenchTab) {
         if tab == WorkbenchTab::Video {
-            self.review.watch_loop_mode = ReviewLoopMode::Chapter;
             self.review.review_loop_mode = ReviewLoopMode::CurrentShot;
             self.review.review_range_start = None;
             self.review.review_range_end = None;
