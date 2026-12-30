@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package vcue-xtask --"
+
+# Hermetic fast linker on Linux x86_64: resolves to rustc's bundled rust-lld
+# (zero external apt dependencies, zero hardcoded local paths).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

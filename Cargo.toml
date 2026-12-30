@@ -18,12 +18,16 @@ members = [
     "tools/xtask",
 ]
 
+# Workspace version applies to product/tool crates (src/vcue*, tools/xtask).
+# Component crates under components/* pin independent semver versions so bumping
+# the workspace release version does not recompile components or invalidate RECEIPT.json.
 [workspace.package]
 version = "0.0.57"
 edition = "2021"
 license = "MIT"
 publish = false
 
+# Cold distribution release build (CODING_SPEC.md compliant: min binary size, fat LTO).
 [profile.release]
 opt-level = "z"
 debug = false
@@ -32,12 +36,61 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Fast daily/local release-install build profile targeting <= 10s incremental rebuilds:
+# product crates compile at opt-level=1 with 256 CGUs + incremental + no LTO,
+# while all external deps and hot pixel/media components stay at opt-level=2.
+[profile.release-fast]
+inherits = "release"
+opt-level = 1
+debug = false
+lto = false
+codegen-units = 256
+incremental = true
+panic = "abort"
+strip = true
+
+[profile.release-fast.package."*"]
+opt-level = 2
+[profile.release-fast.package.vcue-gui-primitives]
+opt-level = 2
+[profile.release-fast.package.vcue-audio]
+opt-level = 2
+[profile.release-fast.package.vcue-splice]
+opt-level = 2
+
 [profile.dev]
 debug = "line-tables-only"
 
+# Hot text/font/image/compression/media crates run optimized even in dev/test builds.
 [profile.dev.package.cosmic-text]
 opt-level = 2
+[profile.dev.package.fontdb]
+opt-level = 2
+[profile.dev.package.harfrust]
+opt-level = 2
+[profile.dev.package.read-fonts]
+opt-level = 2
+[profile.dev.package.skrifa]
+opt-level = 2
+[profile.dev.package.swash]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2
+[profile.dev.package.zeno]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.fdeflate]
+opt-level = 2
 [profile.dev.package.vcue-gui-primitives]
+opt-level = 2
+[profile.dev.package.vcue-audio]
+opt-level = 2
+[profile.dev.package.vcue-splice]
 opt-level = 2
 
 [profile.gate]
@@ -46,6 +99,12 @@ opt-level = 0
 debug = "line-tables-only"
 incremental = true
 codegen-units = 16
+[profile.gate.package.vcue-gui-primitives]
+opt-level = 2
+[profile.gate.package.vcue-audio]
+opt-level = 2
+[profile.gate.package.vcue-splice]
+opt-level = 2
 [profile.gate.package."*"]
 opt-level = 2
 debug = false
