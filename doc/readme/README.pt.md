@@ -4,7 +4,7 @@
 
 **Bancada de produção de vídeo com IA em um único binário 100% Rust (~20 MiB RSS típico, sem Electron nem WebView).**
 
-Planeje capítulos, trave folhas de personagens multi-ângulo, valide o blocking 3D de câmera, alinhe voz e trilha primeiro, repare intervalos defeituosos quadro a quadro e exporte masters BT.709 com legendas — tudo em um app nativo rápido e CLI automatizável. Interface integrada em **inglês** e **coreano** (`--lang en|ko`).
+Planeje capítulos, trave folhas de personagens multi-ângulo, valide o blocking 3D de câmera, itere nos takes iniciais e reparos quadro a quadro, e depois ajuste voz e trilha ao vídeo finalizado para exportar masters BT.709 com legendas — tudo em um app nativo rápido e CLI automatizável. Interface integrada em **inglês** e **coreano** (`--lang en|ko`).
 
 ![Visão geral do VCUE](../assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Posicione personagens, objetos e câmeras em um palco 3D de topo antes de gastar
 
 ![Blocking espacial 3D e verificação ao vivo](../assets/vcue-blocking.png)
 
-## Linha do tempo focada em áudio e BGM ducking
+## Áudio de diálogos, BGM ducking e mixagem final
 
-Trave o ritmo dos diálogos e a qualidade do áudio antes de gerar o vídeo: inspeção de WAVs, formas de onda e loudness por fala, ducking de BGM com pausas de silêncio e exportação de legendas `.srt` UTF-8.
+Prepare os arquivos de voz e BGM com antecedência e encaixe-os na edição final após o planejamento, geração inicial e revisões iterativas dos planos: inspeção de WAVs, formas de onda e loudness por fala, ducking de BGM com pausas de silêncio e exportação de legendas `.srt` UTF-8.
 
 ![Aba Audio com ondas de diálogo e regiões de BGM](../assets/vcue-audio.png)
 

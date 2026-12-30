@@ -4,7 +4,7 @@
 
 **Workbench produksi video AI 100% Rust dalam satu biner (~20 MiB RSS tipikal, tanpa Electron atau WebView).**
 
-Rencanakan bab, kunci lembar karakter multi-sudut, validasi blocking kamera 3D, selaraskan suara dan BGM terlebih dahulu, perbaiki rentang frame bermasalah secara presisi, lalu ekspor master BT.709 beserta takarir — dalam satu aplikasi desktop native cepat dan CLI yang bisa diskripkan. Antarmuka bawaan **Inggris** dan **Korea** (`--lang en|ko`).
+Rencanakan bab, kunci lembar karakter multi-sudut, validasi blocking kamera 3D, ulangi pembuatan dan perbaikan frame video secara iteratif, lalu sesuaikan suara dan BGM ke video akhir sebelum mengekspor master BT.709 beserta takarir — dalam satu aplikasi desktop native cepat dan CLI yang bisa diskripkan. Antarmuka bawaan **Inggris** dan **Korea** (`--lang en|ko`).
 
 ![Ringkasan VCUE](../assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Tata karakter, properti, dan kamera di panggung 3D tampak atas sebelum memakai G
 
 ![Blocking spasial 3D dan gerbang kendala langsung](../assets/vcue-blocking.png)
 
-## Linimasa Audio-First & BGM Ducking
+## Audio Dialog, BGM Ducking & Mixing Akhir
 
-Kunci tempo dialog dan kualitas audio sebelum membuat video: penyaringan WAV, bentuk gelombang dan tingkat kenyaringan per baris, ducking BGM beserta jeda hening, serta ekspor takarir `.srt` UTF-8.
+Siapkan aset suara dan BGM sejak awal, lalu selaraskan dan campurkan mengikuti waktu video akhir setelah tahap perencanaan, pembuatan awal, dan peninjauan berulang: penyaringan WAV, bentuk gelombang dan tingkat kenyaringan per baris, ducking BGM beserta jeda hening, serta ekspor takarir `.srt` UTF-8.
 
 ![Tab Audio dengan bentuk gelombang dialog dan wilayah BGM](../assets/vcue-audio.png)
 

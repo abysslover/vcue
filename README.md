@@ -4,7 +4,7 @@
 
 **A single-binary, 100% Rust AI video production workbench (~20 MiB typical RSS, no Electron or WebView).**
 
-Plan chapters, lock multi-view character sheets, verify 3D camera blocking, align voice and BGM first, repair defective shot ranges frame-by-frame, and export clean BT.709 masters with subtitles — all in one fast native desktop app and scriptable CLI. Built-in **English** and **Korean** UI (`--lang en|ko`).
+Plan chapters, lock multi-view character sheets, verify 3D camera blocking, iterate on video takes and frame-anchored repairs, then fit voice and BGM to the finalized picture and export clean BT.709 masters with subtitles — all in one fast native desktop app and scriptable CLI. Built-in **English** and **Korean** UI (`--lang en|ko`).
 
 ![VCUE overview](doc/assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Place characters, props, and cameras on a top-down 3D stage before spending GPU 
 
 ![3D Spatial Blocking and live spatial constraint gate](doc/assets/vcue-blocking.png)
 
-## Audio-First Timeline & BGM Ducking
+## Dialogue Audio, BGM Ducking & Final Mix
 
-Lock dialogue timing and audio quality before video generation. VCUE screens dialogue WAV files, displays per-line waveforms and loudness metrics, manages multi-region BGM ducking and silence gaps, and exports deterministic UTF-8 `.srt` subtitles.
+Prepare voice and BGM assets upfront, then fit and align them to the finalized video edit after planning, initial generation, and iterative shot review. VCUE screens dialogue WAV files, displays per-line waveforms and loudness metrics, manages multi-region BGM ducking and silence gaps, and exports deterministic UTF-8 `.srt` subtitles.
 
 ![Audio tab with dialogue waveforms and BGM regions](doc/assets/vcue-audio.png)
 

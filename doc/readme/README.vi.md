@@ -4,7 +4,7 @@
 
 **Bàn làm việc sản xuất video AI 100% Rust trong một tệp nhị phân duy nhất (~20 MiB RSS thông thường, không Electron, không WebView).**
 
-Lập kế hoạch chương, khóa bảng nhân vật đa góc nhìn, kiểm tra bố cục camera 3D, đồng bộ thoại và nhạc nền trước, sửa chính xác đoạn khung hình lỗi và xuất bản dựng BT.709 kèm phụ đề — trong một ứng dụng desktop gốc nhanh gọn và CLI dễ tự động hóa. Tích hợp sẵn giao diện **tiếng Anh** và **tiếng Hàn** (`--lang en|ko`).
+Lập kế hoạch chương, khóa bảng nhân vật đa góc nhìn, kiểm tra bố cục camera 3D, lặp lại việc tạo và sửa khung hình video, sau đó căn chỉnh thoại và nhạc nền theo bản dựng cuối cùng rồi xuất bản dựng BT.709 kèm phụ đề — trong một ứng dụng desktop gốc nhanh gọn và CLI dễ tự động hóa. Tích hợp sẵn giao diện **tiếng Anh** và **tiếng Hàn** (`--lang en|ko`).
 
 ![Tổng quan VCUE](../assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Duyệt toàn bộ chương với dạng sóng **Voice** và **Music** đồng b
 
 ![Bố cục 3D và cổng kiểm tra ràng buộc trực tiếp](../assets/vcue-blocking.png)
 
-## Dòng Thời Gian Ưu Tiên Âm Thanh & BGM Ducking
+## Âm Thanh Thoại, BGM Ducking & Phối Trộn Cuối
 
-Chốt nhịp thoại và chất lượng âm thanh trước khi dựng hình: sàng lọc WAV thoại, hiển thị dạng sóng và độ lớn từng câu, điều phối giảm âm BGM cùng khoảng lặng, và xuất phụ đề UTF-8 `.srt`.
+Chuẩn bị sẵn nguồn thoại và nhạc nền, sau đó căn chỉnh và phối trộn khớp với thời lượng video hoàn thiện sau các vòng lập kế hoạch, dựng ban đầu và duyệt sửa: sàng lọc WAV thoại, hiển thị dạng sóng và độ lớn từng câu, điều phối giảm âm BGM cùng khoảng lặng, và xuất phụ đề UTF-8 `.srt`.
 
 ![Thẻ Audio với dạng sóng thoại và vùng BGM](../assets/vcue-audio.png)
 

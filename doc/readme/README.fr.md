@@ -4,7 +4,7 @@
 
 **Atelier de production vidéo IA en un seul binaire 100% Rust (~20 Mio RSS typique, sans Electron ni WebView).**
 
-Planifiez vos chapitres, verrouillez des feuilles de personnages multi-vues, validez le blocking caméra 3D, calez voix et BGM d'abord, réparez les segments défectueux image par image et exportez des masters BT.709 avec sous-titres — dans une application native rapide et une CLI scriptable. Interface intégrée en **anglais** et **coréen** (`--lang en|ko`).
+Planifiez vos chapitres, verrouillez des feuilles de personnages multi-vues, validez le blocking caméra 3D, itérez sur les prises vidéo et réparations image par image, puis calez voix et BGM sur l'image finale et exportez des masters BT.709 avec sous-titres — dans une application native rapide et une CLI scriptable. Interface intégrée en **anglais** et **coréen** (`--lang en|ko`).
 
 ![Aperçu de VCUE](../assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Positionnez personnages, accessoires et caméras sur une scène 3D vue de dessus
 
 ![Blocking spatial 3D et vérifications géométriques](../assets/vcue-blocking.png)
 
-## Timeline audio d'abord et ducking BGM
+## Audio de dialogue, ducking BGM et mixage final
 
-Verrouillez le rythme des dialogues et la qualité sonore avant de générer la vidéo : filtrage des WAV, formes d'onde et niveau sonore par réplique, ducking BGM et silences, plus export de sous-titres `.srt` UTF-8.
+Préparez les pistes voix et BGM à l'avance, puis ajustez-les et mixez-les sur le montage vidéo finalisé après la planification, la génération initiale et les revues itératives : filtrage des WAV, formes d'onde et niveau sonore par réplique, ducking BGM et silences, plus export de sous-titres `.srt` UTF-8.
 
 ![Onglet Audio avec formes d'onde et régions BGM](../assets/vcue-audio.png)
 

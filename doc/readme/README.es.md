@@ -4,7 +4,7 @@
 
 **Estudio de producción de video con IA en un único binario 100% Rust (~20 MiB RSS típico, sin Electron ni WebView).**
 
-Planifica capítulos, bloquea hojas de personajes multi-vista, valida el blocking 3D de cámara, sincroniza voz y BGM primero, repara intervalos defectuosos cuadro por cuadro y exporta másters BT.709 con subtítulos — todo en una aplicación nativa rápida y una CLI automatizable. Interfaz integrada en **inglés** y **coreano** (`--lang en|ko`).
+Planifica capítulos, bloquea hojas de personajes multi-vista, valida el blocking 3D de cámara, itera sobre tomas iniciales y reparaciones cuadro por cuadro, y luego ajusta voz y BGM al video final para exportar másters BT.709 con subtítulos — todo en una aplicación nativa rápida y una CLI automatizable. Interfaz integrada en **inglés** y **coreano** (`--lang en|ko`).
 
 ![Vista general de VCUE](../assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Ubica personajes, utilería y cámaras en un escenario 3D cenital antes de usar 
 
 ![Blocking espacial 3D y puerta de restricciones](../assets/vcue-blocking.png)
 
-## Línea de tiempo centrada en el audio y BGM ducking
+## Audio de diálogos, BGM ducking y mezcla final
 
-Fija el ritmo de diálogos y la calidad del audio antes de generar video: inspecciona WAVs de voz, muestra formas de onda y sonoridad por línea, gestiona ducking de BGM y pausas de silencio, y exporta subtítulos UTF-8 `.srt`.
+Prepara los recursos de voz y BGM con antelación y ajústalos al montaje final tras planificar, generar las tomas iniciales y revisarlas iterativamente: inspecciona WAVs de voz, muestra formas de onda y sonoridad por línea, gestiona ducking de BGM y pausas de silencio, y exporta subtítulos UTF-8 `.srt`.
 
 ![Pestaña Audio con ondas de diálogo y regiones BGM](../assets/vcue-audio.png)
 

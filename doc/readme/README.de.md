@@ -4,7 +4,7 @@
 
 **Eine 100%-Rust-KI-Videoproduktions-Workbench als einzelne Binärdatei (~20 MiB RSS, ohne Electron oder WebView).**
 
-Plane Kapitel, sperre 4-Ansichten-Charakterbögen, prüfe 3D-Kamera-Blocking, richte zuerst Sprache und BGM aus, repariere fehlerhafte Frame-Bereiche gezielt und exportiere saubere BT.709-Master samt Untertiteln — alles in einer schnellen nativen Desktop-App und CLI. Integrierte UI auf **Englisch** und **Koreanisch** (`--lang en|ko`).
+Plane Kapitel, sperre 4-Ansichten-Charakterbögen, prüfe 3D-Kamera-Blocking, überarbeite Videotakes und Frame-Reparaturen iterativ, passe anschließend Sprache und BGM an den finalen Schnitt an und exportiere saubere BT.709-Master samt Untertiteln — alles in einer schnellen nativen Desktop-App und CLI. Integrierte UI auf **Englisch** und **Koreanisch** (`--lang en|ko`).
 
 ![VCUE Übersicht](../assets/vcue-demo.gif)
 
@@ -20,9 +20,9 @@ Platziere Charaktere, Requisiten und Kameras vor dem GPU-Einsatz auf einer 3D-Dr
 
 ![3D-Blocking und Live-Constraint-Gate](../assets/vcue-blocking.png)
 
-## Audio-First-Zeitleiste & BGM-Ducking
+## Dialog-Audio, BGM-Ducking & Final-Mix
 
-Lege Dialogtiming und Tonqualität vor der Videogenerierung fest: WAV-Prüfung, Wellenform und Lautheit pro Zeile, BGM-Ducking mit Stille-Lücken sowie deterministischer UTF-8-`.srt`-Export.
+Bereite Sprach- und BGM-Assets vorab vor und passe sie nach Planung, Erstgenerierung und iterativer Shot-Prüfung exakt an das finale Video an: WAV-Prüfung, Wellenform und Lautheit pro Zeile, BGM-Ducking mit Stille-Lücken sowie deterministischer UTF-8-`.srt`-Export.
 
 ![Audio-Tab mit Dialog-Wellenformen und BGM-Regionen](../assets/vcue-audio.png)
 
