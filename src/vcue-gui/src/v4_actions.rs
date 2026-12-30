@@ -2,9 +2,13 @@
 //! and 1-revolution seam-loop verification, atomic pair persistence (`vcue_core`), persistent
 //! undo/redo, demo-only change-impact simulation, and `Q` quit protection.
 
+use crate::disk_watch::INTERACTIVE_SAVE_LOCK_TIMEOUT;
 use crate::state::{SeamLoopMode, WorkbenchState};
 use crate::workspace::{load_real_jobs, scan_candidate_videos};
-use vcue_core::{update_line_text_safely, ReviewLoopMode};
+use vcue_core::{
+    save_v4_history_merging_disk_no_fsync, update_line_text_safely, HistoryDiskUpdate,
+    ReviewLoopMode,
+};
 use vcue_gui_primitives::controls::{Action, FilePickerKind};
 use vcue_model::{sha256_bytes, FileRef, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME};
 
@@ -36,12 +40,20 @@ impl WorkbenchState {
         if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return;
         }
-        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
-        self.history.playhead_frame = self.playhead_frame;
+        let cur_pos = self.current_watch_position();
+        self.history.selected_shot_id = cur_pos.0.clone();
+        self.history.playhead_frame = cur_pos.1;
         self.async_ui.history_save_worker.cancel_pending_and_wait();
-        let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
-        if let Ok((_, snaps)) = self.history.save_atomic_no_fsync(&hist_path) {
-            self.enqueue_history_fsync(snaps, hist_path);
+        let update = HistoryDiskUpdate::from_history(&self.history, true);
+        if let Ok(sync_paths) = save_v4_history_merging_disk_no_fsync(
+            &self.workspace_dir,
+            &update,
+            std::time::Duration::from_millis(250),
+        ) {
+            if !sync_paths.is_empty() {
+                self.async_ui.fsync_worker.request(sync_paths);
+            }
+            self.v0.last_persisted_watch_pos = Some(cur_pos);
             self.refresh_auto_saved_note();
         }
     }
@@ -49,15 +61,17 @@ impl WorkbenchState {
     /// Non-blocking coalesced `vcue_history.json` save off the UI thread (0 `fsync` stalls on
     /// `SelectShot` and seam-loop completion ticks; flushed cleanly on quit/drop/workspace save).
     pub(crate) fn persist_history_async(&mut self) {
-        if self.is_demo || !self.project_loaded || self.v0.startup_loading {
+        if !self.can_autosave_watch_position() {
             return;
         }
-        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
-        self.history.playhead_frame = self.playhead_frame;
-        let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
+        let cur_pos = self.current_watch_position();
+        self.history.selected_shot_id = cur_pos.0.clone();
+        self.history.playhead_frame = cur_pos.1;
+        let update = HistoryDiskUpdate::from_history(&self.history, false);
         self.async_ui
             .history_save_worker
-            .request(hist_path, self.history.clone());
+            .request(self.workspace_dir.clone(), update);
+        self.v0.last_persisted_watch_pos = Some(cur_pos);
         self.refresh_auto_saved_note();
     }
 
@@ -67,22 +81,20 @@ impl WorkbenchState {
         if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return;
         }
-        self.history.selected_shot_id = self.current_shot().map(|s| s.id.clone());
-        self.history.playhead_frame = self.playhead_frame;
+        let cur_pos = self.current_watch_position();
+        self.history.selected_shot_id = cur_pos.0.clone();
+        self.history.playhead_frame = cur_pos.1;
         self.async_ui.history_save_worker.cancel_pending_and_wait();
-        let hist_path = self.workspace_dir.join(HISTORY_V4_FILENAME);
-        if let Ok(mut bytes) = serde_json::to_vec_pretty(&self.history) {
-            bytes.push(b'\n');
-            let tmp = self
-                .workspace_dir
-                .join(format!(".{HISTORY_V4_FILENAME}.fast.{}", std::process::id()));
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                if std::fs::rename(&tmp, &hist_path).is_ok() {
-                    self.refresh_auto_saved_note();
-                } else {
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            }
+        let update = HistoryDiskUpdate::from_history(&self.history, true);
+        if save_v4_history_merging_disk_no_fsync(
+            &self.workspace_dir,
+            &update,
+            INTERACTIVE_SAVE_LOCK_TIMEOUT,
+        )
+        .is_ok()
+        {
+            self.v0.last_persisted_watch_pos = Some(cur_pos);
+            self.refresh_auto_saved_note();
         }
     }
 
@@ -355,6 +367,7 @@ impl WorkbenchState {
                 self.audio_player.seek_frame(audio_target);
                 self.request_proxy_frame_async(clamped);
                 self.record_review_position();
+                self.persist_watch_position_async();
                 self.status_line = format!("Scrub frame: #{clamped}");
             }
             Action::MarkHere => self.action_mark_here(),
@@ -384,6 +397,8 @@ impl WorkbenchState {
                 self.audio_player.pause();
                 self.clear_seam_loop();
                 self.trim_active_proxy_after_seam_loop();
+                self.record_review_position();
+                self.persist_watch_position_async();
                 self.status_line = self.i18n.t("video.repair.stop_loop").to_string();
             }
             Action::AcknowledgeSeamWarning => self.action_acknowledge_seam_warning(),
@@ -542,6 +557,7 @@ impl WorkbenchState {
         } else {
             self.audio_player.pause();
             self.record_review_position();
+            self.persist_watch_position_async();
             let f_s = self.playhead_frame.to_string();
             self.status_line = self.i18n.tf("status.paused_at_fmt", &[("frame", &f_s)]);
         }
@@ -560,11 +576,16 @@ impl WorkbenchState {
             self.status_line = self.i18n.t("status.bg_cancel_req").to_string();
             return;
         }
+        let was_playing = self.playing;
         self.playing = false;
         self.bgm_preview_playing = false;
         self.audio_player.pause();
         self.clear_seam_loop();
         self.trim_active_proxy_after_seam_loop();
+        if was_playing {
+            self.record_review_position();
+            self.persist_watch_position_async();
+        }
         if self.blocking_ui.set_ref_lightbox.is_some() {
             self.action_close_blocking_set_ref_lightbox();
             self.status_line = self.i18n.t("status.ready").to_string();

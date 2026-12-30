@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 use vcue_model::{
-    sha256_file, ProjectHistoryV4, ProjectV4, HISTORY_V4_FILENAME, PROJECT_V4_FILENAME,
-    SCHEMA_HISTORY_V4,
+    sha256_file, ProjectHistoryV4, ProjectV4, SeamReviewProgress, HISTORY_V4_FILENAME,
+    PROJECT_V4_FILENAME, SCHEMA_HISTORY_V4,
 };
 
 const WORKSPACE_LOCK_REL: &str = "work/.vcue_workspace.lock";
@@ -245,6 +245,146 @@ fn save_v4_workspace_pair_merging_disk_impl(
     let new_sha = workspace_project_sha256(root)
         .ok_or_else(|| format!("saved {} but failed to compute SHA-256", project_path.display()))?;
     Ok((new_sha, merged_disk_proj, sync_paths))
+}
+
+/// Lightweight history-only update payload for non-project GUI writes (Watch position auto-save,
+/// seam-review progress, asset sequence counters, or background-job interrupted notes).
+///
+/// Intentionally omits `undo_stack`, `redo_stack`, and `active_repair_id` so GUI navigation /
+/// Watch auto-save NEVER clones `ProjectV4` undo snapshots on the UI thread and NEVER clobbers
+/// externally written CLI history stacks or repair pointers on disk.
+#[derive(Debug, Clone)]
+pub struct HistoryDiskUpdate {
+    pub selected_shot_id: Option<String>,
+    pub playhead_frame: u32,
+    pub seam_reviews: BTreeMap<String, SeamReviewProgress>,
+    pub next_take_seq: u64,
+    pub next_repair_seq: u64,
+    pub next_asset_seq: u64,
+    pub interrupted_job_note: Option<Option<String>>,
+    pub source_plan_path: Option<String>,
+}
+
+impl HistoryDiskUpdate {
+    /// Position-only Watch/Review auto-save update (preserves all other on-disk history fields).
+    pub fn watch_position(selected_shot_id: Option<String>, playhead_frame: u32) -> Self {
+        Self {
+            selected_shot_id,
+            playhead_frame,
+            seam_reviews: BTreeMap::new(),
+            next_take_seq: 0,
+            next_repair_seq: 0,
+            next_asset_seq: 0,
+            interrupted_job_note: None,
+            source_plan_path: None,
+        }
+    }
+
+    /// Build a lightweight history patch from `ProjectHistoryV4` without cloning `undo_stack`
+    /// or `redo_stack`. Set `sync_interrupted_note` only when explicitly setting/clearing a job note.
+    pub fn from_history(history: &ProjectHistoryV4, sync_interrupted_note: bool) -> Self {
+        Self {
+            selected_shot_id: history.selected_shot_id.clone(),
+            playhead_frame: history.playhead_frame,
+            seam_reviews: history.seam_reviews.clone(),
+            next_take_seq: history.next_take_seq,
+            next_repair_seq: history.next_repair_seq,
+            next_asset_seq: history.next_asset_seq,
+            interrupted_job_note: sync_interrupted_note
+                .then(|| history.interrupted_job_note.clone()),
+            source_plan_path: history.source_plan_path.clone(),
+        }
+    }
+
+    /// Coalesce a newer update into `self` without losing any seam-review checks, sequence
+    /// counters, or explicit `interrupted_job_note` updates from the earlier pending request.
+    pub fn merge_newer(&mut self, newer: Self) {
+        self.selected_shot_id = newer.selected_shot_id;
+        self.playhead_frame = newer.playhead_frame;
+        self.next_take_seq = self.next_take_seq.max(newer.next_take_seq);
+        self.next_repair_seq = self.next_repair_seq.max(newer.next_repair_seq);
+        self.next_asset_seq = self.next_asset_seq.max(newer.next_asset_seq);
+        merge_seam_reviews_monotonic(&mut self.seam_reviews, &newer.seam_reviews);
+        if newer.interrupted_job_note.is_some() {
+            self.interrupted_job_note = newer.interrupted_job_note;
+        }
+        if newer.source_plan_path.is_some() {
+            self.source_plan_path = newer.source_plan_path;
+        }
+    }
+}
+
+fn merge_seam_reviews_monotonic(
+    dst: &mut BTreeMap<String, SeamReviewProgress>,
+    src: &BTreeMap<String, SeamReviewProgress>,
+) {
+    for (k, local_prog) in src {
+        dst.entry(k.clone())
+            .and_modify(|cur| {
+                cur.before_checked |= local_prog.before_checked;
+                cur.after_checked |= local_prog.after_checked;
+                cur.warning_acknowledged |= local_prog.warning_acknowledged;
+                if cur.seam_detail.is_none() {
+                    cur.seam_detail = local_prog.seam_detail.clone();
+                }
+            })
+            .or_insert_with(|| local_prog.clone());
+    }
+}
+
+/// Atomically persist a history-only update to `vcue_history.json` under
+/// `work/.vcue_workspace.lock` without blocking on `fsync()`.
+///
+/// Reloads the latest on-disk `vcue_history.json` inside the lock so externally written
+/// `undo_stack`, `redo_stack`, `active_repair_id`, `seam_reviews`, sequence counters, and
+/// externalized `work/history/snap_*.json` snapshots are strictly preserved.
+pub fn save_v4_history_merging_disk_no_fsync(
+    root: &Path,
+    update: &HistoryDiskUpdate,
+    lock_timeout: Duration,
+) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(root)
+        .map_err(|e| format!("create workspace dir {}: {e}", root.display()))?;
+
+    let _lock = WorkspaceLockGuard::acquire_with_timeout(root, lock_timeout)?;
+    let history_path = root.join(HISTORY_V4_FILENAME);
+
+    let mut to_save = if history_path.is_file() {
+        ProjectHistoryV4::load(&history_path).map_err(|e| {
+            format!(
+                "refusing to overwrite modified {} that could not be loaded: {e}",
+                HISTORY_V4_FILENAME
+            )
+        })?
+    } else {
+        ProjectHistoryV4::new()
+    };
+
+    to_save.selected_shot_id = update.selected_shot_id.clone();
+    to_save.playhead_frame = update.playhead_frame;
+    to_save.next_take_seq = to_save.next_take_seq.max(update.next_take_seq);
+    to_save.next_repair_seq = to_save.next_repair_seq.max(update.next_repair_seq);
+    to_save.next_asset_seq = to_save.next_asset_seq.max(update.next_asset_seq);
+    merge_seam_reviews_monotonic(&mut to_save.seam_reviews, &update.seam_reviews);
+    if let Some(ref note_opt) = update.interrupted_job_note {
+        to_save.interrupted_job_note = note_opt.clone();
+    }
+    if to_save.source_plan_path.is_none() {
+        to_save.source_plan_path = update.source_plan_path.clone();
+    }
+    to_save.workspace_dir = Some(root.to_path_buf());
+
+    let (_, snaps) = to_save
+        .save_atomic_no_fsync(&history_path)
+        .map_err(|e| format!("save {}: {e}", history_path.display()))?;
+
+    let mut sync_paths = snaps;
+    if !sync_paths.is_empty() {
+        sync_paths.push(root.join("work/history"));
+    }
+    sync_paths.push(history_path);
+    sync_paths.push(root.to_path_buf());
+    Ok(sync_paths)
 }
 
 /// Returns `true` if `label` identifies a legacy automated batch/GPU registration undo entry

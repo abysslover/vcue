@@ -211,6 +211,7 @@ pub use v4_waveform::{
     compute_chapter_waveform_summary, ChapterWaveformSummary, WaveMusicSpan, WaveVoiceSegment,
     MAX_WAVEFORM_BUCKETS,
 };
+pub use v4_workspace_merge::{save_v4_history_merging_disk_no_fsync, HistoryDiskUpdate};
 pub use v4_workspace_merge_ops::{merge_external_disk_history, merge_external_disk_project};
 pub use voice_silence_warn::{check_20step_voice_edge_silence, VoiceSilenceWarning};
 pub use v4_workflow::{

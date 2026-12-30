@@ -459,6 +459,7 @@ impl WorkbenchState {
             }
             let restored = self.history.playhead_frame;
             self.sync_shot_context_inner(Some(restored), false);
+            self.record_persisted_watch_position();
             if self.active_tab == WorkbenchTab::Characters {
                 self.refresh_selected_sheet_views();
             }

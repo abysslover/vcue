@@ -324,6 +324,7 @@ pub struct V0MainState {
     pub(crate) last_watch_poll: Option<Instant>,
     pub(crate) last_saved_project_sha: Option<String>,
     pub(crate) last_saved_project_snapshot: Option<ProjectV4>,
+    pub(crate) last_persisted_watch_pos: Option<(Option<String>, u32)>,
     pub(crate) disk_save_error: Option<String>,
     pub sheet_list_scroll: usize,
     pub sheet_list_max_scroll: std::cell::Cell<usize>,
@@ -370,6 +371,7 @@ impl V0MainState {
         self.last_watch_poll = None;
         self.last_saved_project_sha = None;
         self.last_saved_project_snapshot = None;
+        self.last_persisted_watch_pos = None;
         self.disk_save_error = None;
         self.sheet_list_scroll = 0;
         self.sheet_list_max_scroll.set(0);

@@ -295,6 +295,7 @@ impl WorkbenchState {
             self.audio_player.seek_frame(next);
             self.ensure_proxy_frame_sync(next);
             self.record_review_position();
+            self.persist_watch_position_async();
             self.status_line = format!("Step frame: #{next}");
             return;
         }
@@ -344,6 +345,7 @@ impl WorkbenchState {
             self.refresh_v0_blocking_fallback();
         }
         self.record_review_position();
+        self.persist_watch_position_async();
     }
 
     fn switch_review_shot_inner(
@@ -568,6 +570,7 @@ impl WorkbenchState {
             self.playing = false;
             self.audio_player.pause();
             self.review.review_frame_accum = 0.0;
+            self.persist_watch_position_async();
             self.status_line = self.i18n.t("status.paused").to_string();
             return true;
         }

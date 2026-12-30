@@ -5,8 +5,9 @@
 //! unwritable. The error stays visible across all tabs and actions until a save or clean reload
 //! succeeds.
 
-use crate::disk_watch::is_lock_busy_err;
+use crate::disk_watch::{is_lock_busy_err, QUIT_FLUSH_LOCK_TIMEOUT};
 use crate::state::WorkbenchState;
+use vcue_core::{save_v4_history_merging_disk_no_fsync, HistoryDiskUpdate};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -356,23 +357,108 @@ impl WorkbenchState {
         note_changed || status_changed
     }
 
-    pub(crate) fn flush_all_saves_before_quit(&mut self) -> Result<(), String> {
+    /// Current Watch/Review position `(selected_shot_id, playhead_frame)`.
+    pub(crate) fn current_watch_position(&self) -> (Option<String>, u32) {
+        (self.current_shot().map(|s| s.id.clone()), self.playhead_frame)
+    }
+
+    /// True when the active workspace is healthy and allowed to auto-save Watch position.
+    /// Strictly blocks `--demo`, unloaded, startup-loading, and errored workspaces.
+    pub(crate) fn can_autosave_watch_position(&self) -> bool {
+        self.project_loaded
+            && !self.is_demo
+            && !self.v0.startup_loading
+            && self.load_errors.is_empty()
+    }
+
+    /// Record that disk reflects the current `(selected_shot_id, playhead_frame)` (after load
+    /// or full workspace save) so idle close never performs redundant writes.
+    pub(crate) fn record_persisted_watch_position(&mut self) {
         if self.is_demo || !self.project_loaded {
+            return;
+        }
+        self.v0.last_persisted_watch_pos = Some(self.current_watch_position());
+    }
+
+    /// Queue a non-blocking, coalesced Watch/Review last-position auto-save to `vcue_history.json`.
+    /// Runs off the UI thread under `work/.vcue_workspace.lock` and merges into the latest
+    /// on-disk history so concurrent CLI updates are never clobbered.
+    pub(crate) fn persist_watch_position_async(&mut self) {
+        if !self.can_autosave_watch_position() {
+            return;
+        }
+        let cur_pos = self.current_watch_position();
+        self.history.selected_shot_id = cur_pos.0.clone();
+        self.history.playhead_frame = cur_pos.1;
+        if self.v0.last_persisted_watch_pos.as_ref() == Some(&cur_pos)
+            && !self.async_ui.history_save_worker.has_deferred_update()
+        {
+            return;
+        }
+        let update = HistoryDiskUpdate::watch_position(cur_pos.0.clone(), cur_pos.1);
+        self.async_ui
+            .history_save_worker
+            .request(self.workspace_dir.clone(), update);
+        self.v0.last_persisted_watch_pos = Some(cur_pos);
+        self.refresh_auto_saved_note();
+    }
+
+    fn needs_quit_watch_position_save(&self) -> bool {
+        if !self.can_autosave_watch_position() {
+            return false;
+        }
+        self.v0.last_persisted_watch_pos.as_ref() != Some(&self.current_watch_position())
+            || self.async_ui.history_save_worker.has_deferred_update()
+    }
+
+    fn flush_watch_position_before_quit(&mut self) -> Result<(), String> {
+        let cur_pos = self.current_watch_position();
+        self.history.selected_shot_id = cur_pos.0.clone();
+        self.history.playhead_frame = cur_pos.1;
+        let deferred = self
+            .async_ui
+            .history_save_worker
+            .take_deferred_update(&self.workspace_dir);
+        self.async_ui.history_save_worker.cancel_pending_and_wait();
+        let mut update = deferred.unwrap_or_else(|| {
+            HistoryDiskUpdate::watch_position(cur_pos.0.clone(), cur_pos.1)
+        });
+        update.merge_newer(HistoryDiskUpdate::watch_position(cur_pos.0.clone(), cur_pos.1));
+        match save_v4_history_merging_disk_no_fsync(
+            &self.workspace_dir,
+            &update,
+            QUIT_FLUSH_LOCK_TIMEOUT,
+        ) {
+            Ok(sync_paths) => {
+                if !sync_paths.is_empty() {
+                    self.async_ui.fsync_worker.request(sync_paths);
+                }
+                self.v0.last_persisted_watch_pos = Some(cur_pos);
+                Ok(())
+            }
+            Err(e) => {
+                self.record_disk_save_error(e.clone(), false);
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn flush_all_saves_before_quit(&mut self) -> Result<(), String> {
+        if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return Ok(());
+        }
+        if self.playing {
+            self.stop_watch_playback_and_resolve_shot();
         }
         if self.async_ui.pending_workspace_save || self.dirty {
             self.flush_pending_workspace_save_blocking()?;
+            return Ok(());
+        }
+        self.async_ui.history_save_worker.flush_blocking();
+        if self.needs_quit_watch_position_save() {
+            self.flush_watch_position_before_quit()?;
         }
         self.flush_background_fsync_checked()
-    }
-
-    pub(crate) fn enqueue_history_fsync(&self, mut snaps: Vec<PathBuf>, hist_path: PathBuf) {
-        if !snaps.is_empty() {
-            snaps.push(self.workspace_dir.join("work/history"));
-        }
-        snaps.push(hist_path);
-        snaps.push(self.workspace_dir.clone());
-        self.async_ui.fsync_worker.request(snaps);
     }
 
     pub(crate) fn save_error_short_summary(err: &str) -> String {

@@ -38,14 +38,22 @@ impl WorkbenchState {
         let prev_tab = self.active_tab;
         let next_tab = WorkbenchTab::from_index(idx);
 
+        let mut should_persist_watch_pos = false;
         if next_tab == WorkbenchTab::Chapter {
             if matches!(prev_tab, WorkbenchTab::Main | WorkbenchTab::Video) || self.playing {
                 self.stop_watch_playback_and_resolve_shot();
+                should_persist_watch_pos = true;
             } else {
                 self.clamp_selected_shot_to_timeline();
             }
         } else if matches!(prev_tab, WorkbenchTab::Main | WorkbenchTab::Video) {
             self.record_review_position();
+            if prev_tab != next_tab {
+                should_persist_watch_pos = true;
+            }
+        }
+        if should_persist_watch_pos {
+            self.persist_watch_position_async();
         }
 
         self.active_tab = next_tab;

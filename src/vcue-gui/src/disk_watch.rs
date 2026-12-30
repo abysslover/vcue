@@ -509,8 +509,7 @@ impl WorkbenchState {
         }
         self.v0.last_saved_project_sha = Some(new_sha);
         self.v0.last_saved_project_snapshot = Some(self.project.clone());
-        self.v0.project_disk_stamp =
-            file_disk_stamp(&self.workspace_dir.join(PROJECT_V4_FILENAME));
+        self.v0.project_disk_stamp = file_disk_stamp(&self.workspace_dir.join(PROJECT_V4_FILENAME));
 
         let merged_shot_id = self.history.selected_shot_id.clone().or(prev_shot_id.clone());
         self.resync_selection_by_ids(
@@ -546,6 +545,7 @@ impl WorkbenchState {
             }
         }
         self.clamp_active_text_cursor();
+        self.record_persisted_watch_position();
         Ok(())
     }
 
@@ -554,14 +554,14 @@ impl WorkbenchState {
         if self.is_demo || !self.project_loaded {
             return;
         }
-        self.v0.remarks_disk_stamp =
-            file_disk_stamp(&self.workspace_dir.join(REMARKS_V1_FILENAME));
+        self.v0.remarks_disk_stamp = file_disk_stamp(&self.workspace_dir.join(REMARKS_V1_FILENAME));
     }
 
     /// Snapshot both `vcue_project.json` and `vcue_remarks.json` stamps for the active workspace.
     pub(crate) fn sync_disk_watch_stamps(&mut self) {
         self.record_project_disk_stamp();
         self.record_remarks_disk_stamp();
+        self.record_persisted_watch_position();
         self.v0.last_watch_poll = Some(Instant::now());
     }
 
@@ -663,17 +663,13 @@ impl WorkbenchState {
 
         let prev_base = self.v0.last_saved_project_snapshot.clone();
         let had_disk_error = self.v0.disk_save_error.is_some();
+        let disk_watch_pos = (new_history.selected_shot_id.clone(), new_history.playhead_frame);
         let preserve_local = self.async_ui.pending_workspace_save || self.dirty;
         let disk_changed_from_base = prev_base.as_ref().is_some_and(|b| b != &new_project);
         if preserve_local {
             // Preserve pending local mutations via 3-way merge against external disk state!
             merge_external_disk_history(&new_history, &mut self.history);
-            merge_external_disk_project(
-                prev_base.as_ref(),
-                &new_project,
-                &mut self.project,
-                &mut self.history,
-            );
+            merge_external_disk_project(prev_base.as_ref(), &new_project, &mut self.project, &mut self.history);
             if let Some(base) = prev_base {
                 if base != new_project {
                     self.record_external_diff_for_history(base, new_project.clone());
@@ -697,6 +693,7 @@ impl WorkbenchState {
             self.v0.last_saved_project_snapshot = Some(self.project.clone());
         }
 
+        self.v0.last_persisted_watch_pos = Some(disk_watch_pos);
         // Preserve verified take hashes and valid proxy windows whose path/mtime/size/sha256 match!
         self.retain_valid_take_hash_cache();
         self.retain_valid_proxy_caches();

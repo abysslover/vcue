@@ -4,6 +4,7 @@ pub(crate) use crate::chapter_mix_worker::{
     write_chapter_mix_atomic, ChapterMixDone, ChapterMixRequest, ChapterMixWorker,
 };
 use crate::disk_save_guard::{FsyncQueue, WorkspaceFsyncWorker};
+use crate::disk_watch::{is_lock_busy_err, SAVE_RETRY_INTERVAL};
 use crate::lico_sessions_worker::LicoSessionsWorker;
 use crate::lico_verify_worker::LicoVerifyWorker;
 use crate::state_types::DiskFileStamp;
@@ -15,7 +16,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use vcue_model::{ChangeImpactReport, FileRef, ProjectHistoryV4, ProjectV4};
+use vcue_core::{save_v4_history_merging_disk_no_fsync, HistoryDiskUpdate};
+use vcue_model::{ChangeImpactReport, FileRef, ProjectV4};
 use vcue_splice::RgbFrame;
 
 /// Recorded external disk transition (`base -> disk`) tagged with a monotonic history `epoch`
@@ -79,6 +81,7 @@ impl AsyncUiState {
         self.impact_worker.is_busy()
             || self.first_frame_worker.is_busy()
             || self.history_save_worker.is_busy()
+            || self.history_save_worker.has_deferred_update()
             || self.fsync_worker.needs_poll()
             || self.chapter_mix_worker.is_busy()
             || self.lico_verify_worker.is_busy()
@@ -447,15 +450,19 @@ pub(crate) fn sleep_with_cancel(dur: Duration, cancel: &AtomicBool) {
     }
 }
 
+const HISTORY_WORKER_LOCK_TIMEOUT: Duration = Duration::from_millis(50);
+
 struct HistorySaveShared {
-    pending: Option<(PathBuf, ProjectHistoryV4)>,
+    pending: Option<(PathBuf, HistoryDiskUpdate)>,
+    deferred: Option<(PathBuf, HistoryDiskUpdate, Instant)>,
     writing: bool,
     shutdown: bool,
     last_error: Option<String>,
 }
 
-/// Coalescing background `vcue_history.json` writer so `SelectShot` and seam-loop completion
-/// NEVER stall the UI thread on synchronous `fsync()`.
+/// Coalescing background `vcue_history.json` writer so Watch position auto-saves, `SelectShot`,
+/// and seam-loop completions NEVER stall the UI thread on synchronous disk I/O or `fsync()`,
+/// while acquiring `work/.vcue_workspace.lock` and merging into on-disk history safely.
 pub(crate) struct HistorySaveWorker {
     state: Arc<(Mutex<HistorySaveShared>, Condvar)>,
     handle: Option<JoinHandle<()>>,
@@ -466,6 +473,7 @@ impl HistorySaveWorker {
         let state = Arc::new((
             Mutex::new(HistorySaveShared {
                 pending: None,
+                deferred: None,
                 writing: false,
                 shutdown: false,
                 last_error: None,
@@ -496,32 +504,45 @@ impl HistorySaveWorker {
                         None
                     }
                 };
-                if let Some((path, hist)) = task {
-                    let res = hist.save_atomic_no_fsync(&path);
-                    let mut sync_paths = Vec::new();
+                if let Some((ws_dir, update)) = task {
+                    let res = save_v4_history_merging_disk_no_fsync(
+                        &ws_dir,
+                        &update,
+                        HISTORY_WORKER_LOCK_TIMEOUT,
+                    );
+                    let mut lock_deferred = false;
                     let err_msg = match res {
-                        Ok((_, snaps)) => {
-                            if !snaps.is_empty() {
-                                if let Some(p) = path.parent() {
-                                    sync_paths.extend(snaps);
-                                    sync_paths.push(p.join("work/history"));
-                                }
+                        Ok(sync_paths) => {
+                            if !sync_paths.is_empty() {
+                                fsync_queue.request(sync_paths);
                             }
-                            if let Some(p) = path.parent() {
-                                sync_paths.push(p.to_path_buf());
-                            }
-                            sync_paths.push(path);
+                            None
+                        }
+                        Err(e) if is_lock_busy_err(&e) => {
+                            lock_deferred = true;
                             None
                         }
                         Err(e) => Some(format!("history save failed: {e}")),
                     };
-                    if !sync_paths.is_empty() {
-                        fsync_queue.request(sync_paths);
-                    }
                     let (lock, cv) = &*st2;
                     if let Ok(mut g) = lock.lock() {
-                        if let Some(e) = err_msg {
+                        if lock_deferred {
+                            let next_at = Instant::now() + SAVE_RETRY_INTERVAL;
+                            match g.deferred {
+                                Some((ref prev_dir, ref mut prev_upd, ref mut prev_at))
+                                    if *prev_dir == ws_dir =>
+                                {
+                                    prev_upd.merge_newer(update);
+                                    *prev_at = next_at;
+                                }
+                                _ => {
+                                    g.deferred = Some((ws_dir, update, next_at));
+                                }
+                            }
+                        } else if let Some(e) = err_msg {
                             g.last_error = Some(e);
+                        } else if g.deferred.as_ref().is_some_and(|(d, _, _)| *d == ws_dir) {
+                            g.deferred = None;
                         }
                         g.writing = false;
                         cv.notify_all();
@@ -532,10 +553,24 @@ impl HistorySaveWorker {
         Self { state, handle }
     }
 
-    pub fn request(&self, path: PathBuf, history: ProjectHistoryV4) {
+    pub fn request(&self, workspace_dir: PathBuf, update: HistoryDiskUpdate) {
         let (lock, cv) = &*self.state;
         if let Ok(mut g) = lock.lock() {
-            g.pending = Some((path, history));
+            let merged = match g.deferred.take() {
+                Some((d, mut prev, _)) if d == workspace_dir => {
+                    prev.merge_newer(update);
+                    prev
+                }
+                _ => update,
+            };
+            match g.pending {
+                Some((ref prev_dir, ref mut prev_upd)) if *prev_dir == workspace_dir => {
+                    prev_upd.merge_newer(merged);
+                }
+                _ => {
+                    g.pending = Some((workspace_dir, merged));
+                }
+            }
             cv.notify_all();
         }
     }
@@ -545,6 +580,42 @@ impl HistorySaveWorker {
         lock.lock()
             .map(|g| g.pending.is_some() || g.writing)
             .unwrap_or(false)
+    }
+
+    pub fn has_deferred_update(&self) -> bool {
+        let (lock, _) = &*self.state;
+        lock.lock().map(|g| g.deferred.is_some()).unwrap_or(false)
+    }
+
+    /// Re-enqueue a lock-deferred history update once its retry interval has elapsed.
+    pub fn retry_deferred_if_due(&self) -> bool {
+        let (lock, cv) = &*self.state;
+        let Ok(mut g) = lock.lock() else {
+            return false;
+        };
+        if g.writing || g.pending.is_some() {
+            return false;
+        }
+        let due = g
+            .deferred
+            .as_ref()
+            .is_some_and(|(_, _, next_at)| Instant::now() >= *next_at);
+        if !due {
+            return false;
+        }
+        if let Some((ws_dir, upd, _)) = g.deferred.take() {
+            g.pending = Some((ws_dir, upd));
+            cv.notify_all();
+            return true;
+        }
+        false
+    }
+
+    pub fn take_deferred_update(&self, workspace_dir: &std::path::Path) -> Option<HistoryDiskUpdate> {
+        let (lock, _) = &*self.state;
+        let mut g = lock.lock().ok()?;
+        let matches = g.deferred.as_ref().is_some_and(|(d, _, _)| d == workspace_dir);
+        matches.then(|| g.deferred.take().map(|(_, u, _)| u)).flatten()
     }
 
     pub fn take_last_error(&self) -> Option<String> {
@@ -570,6 +641,7 @@ impl HistorySaveWorker {
         let (lock, cv) = &*self.state;
         if let Ok(mut g) = lock.lock() {
             g.pending = None;
+            g.deferred = None;
             while g.writing {
                 let Ok(ng) = cv.wait(g) else {
                     break;

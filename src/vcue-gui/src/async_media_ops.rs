@@ -582,6 +582,7 @@ impl WorkbenchState {
         if self.try_retry_pending_workspace_save() {
             changed = true;
         }
+        let _ = self.async_ui.history_save_worker.retry_deferred_if_due();
 
         let cur_gen = self.proxy_prefetcher.current_gen_id();
         let cur_req = self.proxy_prefetcher.current_req_id();
