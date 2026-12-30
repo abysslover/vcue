@@ -8,6 +8,8 @@ Plan chapters, lock multi-view character sheets, verify 3D camera blocking, iter
 
 ![VCUE overview](doc/assets/vcue-demo.gif)
 
+*Demo playback uses 100% synthetic sample footage generated with LTX-2.5.*
+
 ## Watch & Review on One Timeline
 
 Review full chapters with synchronized **Voice** and **Music** waveforms, clickable chapter script lines, playback speed controls (`1x`–`1/8x`), frame stepping, and context-attached director remarks.
