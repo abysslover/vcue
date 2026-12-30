@@ -345,7 +345,8 @@ pub fn run_fast_suite(root: &Path, target_filter: Option<&str>) -> Result<SuiteR
         summary.ignored += ign;
     }
 
-    // 3. Batch non-tiered crates whose integration tests have ZERO excluded tests into ONE `--tests` pass.
+    // 3. Batch non-tiered crates whose integration tests have ZERO excluded tests into ONE `--test *` pass
+    //    (`--test *` runs integration `tests/*.rs` only, avoiding duplicate `--lib`/`--bins` unit test runs).
     let clean_non_tiered: Vec<&FastPackagePlan> = plans
         .iter()
         .filter(|p| !p.has_fast_tier && !p.integration_tests.is_empty() && p.excluded_tests.is_empty())
@@ -358,7 +359,8 @@ pub fn run_fast_suite(root: &Path, target_filter: Option<&str>) -> Result<SuiteR
             args.push(p.name.clone());
             names.push(p.name.as_str());
         }
-        args.push("--tests".to_string());
+        args.push("--test".to_string());
+        args.push("*".to_string());
         let label = format!("component/crate integration [{}]", names.join(", "));
         let (pass, fail, ign, _, _) = run_cargo_test_step(root, "FAST", &args, &label)?;
         summary.passed += pass;

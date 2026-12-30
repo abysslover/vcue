@@ -252,14 +252,23 @@ fn contract_report_dashboard_tracks_versions_receipts_tests_tiers_and_warnings()
         "#[test]\nfn ext_one() {}\n#[tokio::test]\nasync fn ext_two() {}\n",
     );
 
-    // Product with workspace version, fast+e2e tiers, and 11 integration binaries (>10 warning!)
+    // Product with workspace version, fast+e2e tiers + nested sub-modules under tests/fast/ & tests/e2e/
+    // plus 9 extra top-level binaries (total 11 top-level BINS > 10 threshold, NOT counting nested files!)
     write_file(
         &ws.join("src/vcue-app/Cargo.toml"),
         "[package]\nname = \"vcue-app\"\nversion.workspace = true\nedition = \"2021\"\n",
     );
     write_file(&ws.join("src/vcue-app/src/main.rs"), "fn main() {}\n");
-    write_file(&ws.join("src/vcue-app/tests/fast.rs"), "#[test]\nfn f() {}\n");
-    write_file(&ws.join("src/vcue-app/tests/e2e.rs"), "#[test]\nfn e() {}\n");
+    write_file(&ws.join("src/vcue-app/tests/fast.rs"), "mod fast;\n");
+    write_file(
+        &ws.join("src/vcue-app/tests/fast/sub_a.rs"),
+        "fn helper<'a>(s: &'a str) -> Option<&'a str> { let _ = (b'\"', '\\'', '\\u{0022}'); s.split('\"').next() }\n#[test]\nfn fast_after_char_quote() { let _ = helper(\"a\"); }\n",
+    );
+    write_file(&ws.join("src/vcue-app/tests/e2e.rs"), "mod e2e;\n");
+    write_file(
+        &ws.join("src/vcue-app/tests/e2e/sub_b.rs"),
+        "#[test]\nfn e2e_nested_one() {}\n#[test]\nfn e2e_nested_two() {}\n",
+    );
     for i in 0..9 {
         write_file(
             &ws.join(format!("src/vcue-app/tests/extra_{i}.rs")),
@@ -311,7 +320,14 @@ fn contract_report_dashboard_tracks_versions_receipts_tests_tiers_and_warnings()
     assert_eq!(m_app.receipt_status, report::ReceiptStatus::None);
     assert!(m_app.has_fast_tier);
     assert!(m_app.has_e2e_tier);
+    // 1 in tests/fast/sub_a.rs (after split('"')), 2 in tests/e2e/sub_b.rs, 9 in extra_0..8.rs
+    assert_eq!(m_app.external_test_count, 12);
+    // Top-level tests/*.rs ONLY (fast.rs, e2e.rs, extra_0..8.rs) — nested sub_a.rs/sub_b.rs excluded
     assert_eq!(m_app.integration_binary_count, 11);
+
+    // Direct regression check for char/byte-char quote literals & lifetimes
+    let tricky = "fn f<'a>(x: &'static str, y: &'a str) -> bool {\n    let _ = (x.split('\"').next(), b'\"', '\\'', y.find('\"'));\n    true\n}\n#[test]\nfn t1() {}\n#[test]\nfn t2() {}\n";
+    assert_eq!(report::count_test_attributes(tricky), 2);
 
     let m_tool = rep.members.iter().find(|m| m.name == "vcue-xtask").unwrap();
     assert_eq!(m_tool.category, report::MemberCategory::Tool);

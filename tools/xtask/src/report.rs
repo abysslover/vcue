@@ -359,15 +359,12 @@ fn strip_comments_and_strings(src: &str) -> String {
             i += 2;
             continue;
         }
-        // Raw string literal: r#"..."# or br#"..."#
-        if (bytes[i] == b'r' || (bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'r'))
-            && i > 0
-            && !is_ident_char(bytes[i - 1])
-            || (i == 0
-                && (bytes[i] == b'r'
-                    || (bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'r')))
-        {
-            let r_start = if bytes[i] == b'b' { i + 1 } else { i };
+        // Raw string literal: r#"..."#, br#"..."#, cr#"..."#
+        let is_raw_prefix = (bytes[i] == b'r'
+            || ((bytes[i] == b'b' || bytes[i] == b'c') && i + 1 < len && bytes[i + 1] == b'r'))
+            && (i == 0 || !is_ident_char(bytes[i - 1]));
+        if is_raw_prefix {
+            let r_start = if bytes[i] == b'r' { i } else { i + 1 };
             let mut j = r_start + 1;
             while j < len && bytes[j] == b'#' {
                 j += 1;
@@ -394,7 +391,25 @@ fn strip_comments_and_strings(src: &str) -> String {
                 continue;
             }
         }
-        // Normal string literal
+        // Byte-char literal `b'...'` or char literal `'...'` (without misclassifying lifetimes `'a` / `'static`)
+        let char_quote_pos = if bytes[i] == b'\'' {
+            Some(i)
+        } else if bytes[i] == b'b'
+            && i + 1 < len
+            && bytes[i + 1] == b'\''
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(q) = char_quote_pos {
+            if let Some(after_char_lit) = consume_char_literal(src, q) {
+                i = after_char_lit;
+                continue;
+            }
+        }
+        // Normal string literal (also catches b"..." and c"..." at the opening quote)
         if bytes[i] == b'"' {
             i += 1;
             while i < len {
@@ -426,6 +441,46 @@ fn strip_comments_and_strings(src: &str) -> String {
 
 fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// If `src[quote_idx..]` begins a valid Rust char literal (`'c'`, `'\''`, `'\"'`, `'\x7f'`, `'\u{...}'`),
+/// returns the byte index immediately after the closing `'`. Returns `None` for lifetimes (`'a`, `'static`).
+fn consume_char_literal(src: &str, quote_idx: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut j = quote_idx + 1;
+    if j >= len {
+        return None;
+    }
+    if bytes[j] == b'\\' {
+        j += 1;
+        if j >= len {
+            return None;
+        }
+        // Skip the escaped char/sequence (`\n`, `\'`, `\"`, `\xNN`, `\u{...}`) up to closing `'`
+        let limit = (quote_idx + 16).min(len);
+        j += 1;
+        while j < limit {
+            if bytes[j] == b'\'' {
+                return Some(j + 1);
+            }
+            if bytes[j] == b'\n' || bytes[j] == b'\r' {
+                return None;
+            }
+            j += 1;
+        }
+        return None;
+    }
+    let ch = src[j..].chars().next()?;
+    if ch == '\'' || ch == '\n' || ch == '\r' {
+        return None;
+    }
+    let next = j + ch.len_utf8();
+    if next < len && bytes[next] == b'\'' {
+        Some(next + 1)
+    } else {
+        None
+    }
 }
 
 fn scan_dir_tests_and_loc(
