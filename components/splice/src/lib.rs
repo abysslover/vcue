@@ -35,10 +35,12 @@ pub use pipeline::{
 pub use proxy::{
     decode_proxy_window, decode_proxy_window_with_in_frame, extract_anchor_candidates,
     extract_anchor_candidates_with_in_frame, kill_tracked_process_group,
-    measure_playback_rss_profile, probe_video_info, probe_video_info_cancellable,
-    read_process_hwm_kib, AnchorCandidateFrame, PlaybackRssReport, ProxyDecoder, ProxyFrame,
-    ProxyFrameWindow, ProxyVideoInfo, StreamingProxyDecoder, DEFAULT_PROXY_RING_FRAMES,
-    DEFAULT_PROXY_RING_MAX_BYTES, PROXY_HEIGHT, PROXY_WIDTH, STREAM_MAX_FORWARD_DRAIN_FRAMES,
+    measure_playback_rss_profile, preview_dimensions_for_source, probe_video_dimensions_cached,
+    probe_video_info, probe_video_info_cancellable, read_process_hwm_kib,
+    resolve_preview_dimensions_for_video, AnchorCandidateFrame, PlaybackRssReport, ProxyDecoder,
+    ProxyFrame, ProxyFrameWindow, ProxyVideoInfo, StreamingProxyDecoder,
+    DEFAULT_PROXY_RING_FRAMES, DEFAULT_PROXY_RING_MAX_BYTES, HD_PREVIEW_MAX_HEIGHT,
+    HD_PREVIEW_MAX_WIDTH, PROXY_HEIGHT, PROXY_WIDTH, STREAM_MAX_FORWARD_DRAIN_FRAMES,
 };
 pub use rain_guide_video::{
     apply_rain_streaks_rgb24, generate_rain_guide_mp4, inject_rain_guide_prompt, RainGuideBase,

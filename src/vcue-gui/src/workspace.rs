@@ -553,14 +553,40 @@ pub(crate) fn load_bounded_png_thumbnail(
     let scale = scale_w.min(scale_h);
     let tw = ((full.width as f64 * scale).round() as u32).max(2);
     let th = ((full.height as f64 * scale).round() as u32).max(2);
-    let mut pixels = vec![0u8; (tw as usize) * (th as usize) * 3];
-    for y in 0..th as usize {
-        let sy = (y * full.height as usize) / (th as usize);
-        for x in 0..tw as usize {
-            let sx = (x * full.width as usize) / (tw as usize);
-            let si = (sy * full.width as usize + sx) * 3;
-            let di = (y * tw as usize + x) * 3;
-            pixels[di..di + 3].copy_from_slice(&full.pixels[si..si + 3]);
+    let (sw, sh) = (full.width as usize, full.height as usize);
+    let (dw, dh) = (tw as usize, th as usize);
+    let mut pixels = vec![0u8; dw * dh * 3];
+    let max_x_fp = ((sw - 1) as i64) << 16;
+    let max_y_fp = ((sh - 1) as i64) << 16;
+    let two_dw = (dw as i64) * 2;
+    let two_dh = (dh as i64) * 2;
+    for y in 0..dh {
+        let y_fp = (((2 * y as i64 + 1) * (sh as i64) * 65536 - (dh as i64) * 65536) / two_dh)
+            .clamp(0, max_y_fp);
+        let y0 = (y_fp >> 16) as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = ((y_fp >> 8) & 0xFF) as u32;
+        let iy = 256 - fy;
+        let r0 = y0 * sw * 3;
+        let r1 = y1 * sw * 3;
+        for x in 0..dw {
+            let x_fp = (((2 * x as i64 + 1) * (sw as i64) * 65536 - (dw as i64) * 65536) / two_dw)
+                .clamp(0, max_x_fp);
+            let x0 = (x_fp >> 16) as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = ((x_fp >> 8) & 0xFF) as u32;
+            let ix = 256 - fx;
+            let (w00, w10, w01, w11) = (ix * iy, fx * iy, ix * fy, fx * fy);
+            let (i00, i10, i01, i11) = (r0 + x0 * 3, r0 + x1 * 3, r1 + x0 * 3, r1 + x1 * 3);
+            let di = (y * dw + x) * 3;
+            for c in 0..3 {
+                pixels[di + c] = ((full.pixels[i00 + c] as u32 * w00
+                    + full.pixels[i10 + c] as u32 * w10
+                    + full.pixels[i01 + c] as u32 * w01
+                    + full.pixels[i11 + c] as u32 * w11
+                    + 32768)
+                    >> 16) as u8;
+            }
         }
     }
     RgbFrame::new(tw, th, pixels).ok()
@@ -589,7 +615,7 @@ pub(crate) fn load_bounded_image_thumbnail(
         return None;
     }
     let ffmpeg = vcue_splice::find_ffmpeg_bin().ok()?;
-    let tw = max_dim.clamp(64, 960);
+    let tw = max_dim.clamp(64, vcue_splice::HD_PREVIEW_MAX_WIDTH);
     let th = ((tw * 9) / 16).max(36);
     let out = std::process::Command::new(ffmpeg)
         .args([

@@ -94,7 +94,7 @@ impl AsyncUiState {
 
 pub(crate) const MAX_ASYNC_FIRST_FRAME_THUMBS: usize = 8;
 pub(crate) const ASYNC_FIRST_FRAME_THUMB_DIM: u32 = 240;
-pub(crate) const ASYNC_FALLBACK_FIRST_FRAME_DIM: u32 = 672;
+pub(crate) const ASYNC_FALLBACK_FIRST_FRAME_DIM: u32 = vcue_splice::HD_PREVIEW_MAX_WIDTH;
 
 struct ImpactRequest {
     req_id: u64,

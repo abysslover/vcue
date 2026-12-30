@@ -1684,7 +1684,7 @@ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "vcue"
-version = "0.0.59"
+version = "0.0.60"
 dependencies = [
  "serde_json",
  "vcue-core",
@@ -1728,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-core"
-version = "0.0.59"
+version = "0.0.60"
 dependencies = [
  "serde",
  "serde_json",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-gui"
-version = "0.0.59"
+version = "0.0.60"
 dependencies = [
  "cosmic-text",
  "png",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-web"
-version = "0.0.59"
+version = "0.0.60"
 dependencies = [
  "serde",
  "serde_json",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-xtask"
-version = "0.0.59"
+version = "0.0.60"
 dependencies = [
  "serde_json",
 ]

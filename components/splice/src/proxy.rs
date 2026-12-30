@@ -10,10 +10,13 @@ use crate::proxy_decoder::stream_proxy_frames_cancellable;
 use crate::ring_buffer::FrameRingBuffer;
 use crate::seam::{RgbFrame, SpliceError};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 pub use crate::proxy_decoder::{
     kill_tracked_process_group, ProxyDecoder, ProxyFrame, StreamingProxyDecoder,
@@ -25,6 +28,115 @@ pub const PROXY_WIDTH: u32 = 672;
 
 /// Standard proxy preview height for lightweight GUI scrubbing/playback.
 pub const PROXY_HEIGHT: u32 = 384;
+
+/// Maximum HD preview width for crisp native playback (exact 1:1 match for 1344x768 takes).
+pub const HD_PREVIEW_MAX_WIDTH: u32 = 1344;
+
+/// Maximum HD preview height for crisp native playback (exact 1:1 match for 1344x768 takes).
+pub const HD_PREVIEW_MAX_HEIGHT: u32 = 768;
+
+/// Resolve optimal preview decode dimensions for a source video of `(src_w, src_h)`.
+/// - Sources `<= 672x384` (Draft / synthetic tests) keep `(PROXY_WIDTH, PROXY_HEIGHT)`.
+/// - Higher-resolution sources (e.g. `1344x768`, `1280x720`, `1920x1080`) preserve native
+///   aspect ratio up to `1344x768` (even dimensions `>= 2`), giving exact 1:1 decoding for
+///   `1344x768` takes with zero downscale blur.
+pub fn preview_dimensions_for_source(src_w: u32, src_h: u32) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 || (src_w <= PROXY_WIDTH && src_h <= PROXY_HEIGHT) {
+        return (PROXY_WIDTH, PROXY_HEIGHT);
+    }
+    let max_w = HD_PREVIEW_MAX_WIDTH as u64;
+    let max_h = HD_PREVIEW_MAX_HEIGHT as u64;
+    let sw = src_w as u64;
+    let sh = src_h as u64;
+    let (w, h) = if sw <= max_w && sh <= max_h {
+        (sw, sh)
+    } else if sw * max_h >= sh * max_w {
+        let h = ((sh * max_w) + (sw / 2)) / sw;
+        (max_w, h)
+    } else {
+        let w = ((sw * max_h) + (sh / 2)) / sh;
+        (w, max_h)
+    };
+    (((w as u32) & !1).max(2), ((h as u32) & !1).max(2))
+}
+
+fn video_dim_cache() -> &'static Mutex<HashMap<(PathBuf, u64, u64), (u32, u32)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, u64), (u32, u32)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_mtime_len(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
+/// Non-spawning cache lookup for a video's native `(width, height)`.
+/// Returns `Some((w, h))` only if `probe_video_dimensions_cached` already probed this
+/// `(path, mtime, len)` — never spawns `ffprobe` on a cache miss.
+pub(crate) fn cached_video_dimensions_only(video_path: &Path) -> Option<(u32, u32)> {
+    let (mtime, len) = file_mtime_len(video_path)?;
+    let key = (video_path.to_path_buf(), mtime, len);
+    video_dim_cache().lock().ok()?.get(&key).copied()
+}
+
+/// Fast cached probe of a video's native `(width, height)` via lightweight `ffprobe`.
+/// Cached by `(path, mtime_nanos, file_len)` so repeated calls take `< 0.01ms` with zero spawns.
+pub fn probe_video_dimensions_cached(video_path: &Path) -> Option<(u32, u32)> {
+    let (mtime, len) = file_mtime_len(video_path)?;
+    let key = (video_path.to_path_buf(), mtime, len);
+    if let Ok(guard) = video_dim_cache().lock() {
+        if let Some(&dims) = guard.get(&key) {
+            return Some(dims);
+        }
+    }
+    let ffmpeg = crate::pipeline::find_ffmpeg_bin().ok()?;
+    let ffprobe = find_sibling_ffprobe(&ffmpeg)?;
+    let out = Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+        ])
+        .arg(video_path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next()?.trim();
+    let (ws, hs) = line.split_once('x')?;
+    let w = ws.trim().parse::<u32>().ok()?;
+    let h = hs.trim().parse::<u32>().ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if let Ok(mut guard) = video_dim_cache().lock() {
+        if guard.len() >= 256 {
+            guard.clear();
+        }
+        guard.insert(key, (w, h));
+    }
+    Some((w, h))
+}
+
+/// Resolve optimal preview decode dimensions `(w, h)` for `video_path` using the cached probe.
+pub fn resolve_preview_dimensions_for_video(video_path: &Path) -> (u32, u32) {
+    probe_video_dimensions_cached(video_path)
+        .map(|(w, h)| preview_dimensions_for_source(w, h))
+        .unwrap_or((PROXY_WIDTH, PROXY_HEIGHT))
+}
 
 /// Default short ring buffer length for proxy playback (~18.6 MiB at 672x384 RGB24).
 pub const DEFAULT_PROXY_RING_FRAMES: usize = 24;

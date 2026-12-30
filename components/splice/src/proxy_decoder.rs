@@ -3,7 +3,8 @@
 use crate::ffmpeg_pipe::{check_cancelled, is_cancelled};
 use crate::pipeline::find_ffmpeg_bin;
 use crate::proxy::{
-    extract_anchor_candidates_with_in_frame, AnchorCandidateFrame, PROXY_HEIGHT, PROXY_WIDTH,
+    cached_video_dimensions_only, extract_anchor_candidates_with_in_frame, AnchorCandidateFrame,
+    PROXY_HEIGHT, PROXY_WIDTH,
 };
 use crate::seam::{RgbFrame, SpliceError};
 use crate::synth_media::SpliceResult;
@@ -206,16 +207,22 @@ impl StreamingProxyDecoder {
         self.kill_and_close();
 
         let src_start = in_frame.saturating_add(start_frame);
+        let native_match = cached_video_dimensions_only(video_path) == Some((w, h));
+        let scale_part = if native_match {
+            String::new()
+        } else if w <= PROXY_WIDTH && h <= PROXY_HEIGHT {
+            format!("scale={w}:{h}:flags=fast_bilinear,")
+        } else {
+            format!("scale={w}:{h}:flags=bicubic,")
+        };
         let vf = if src_start == 0 {
             format!(
-                "scale={w}:{h}:flags=fast_bilinear,\
-                 setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+                "{scale_part}setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
             )
         } else {
             format!(
                 "trim=start_frame={src_start},setpts=PTS-STARTPTS,\
-                 scale={w}:{h}:flags=fast_bilinear,\
-                 setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+                 {scale_part}setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
             )
         };
         let threads = proxy_decode_threads().to_string();
@@ -629,10 +636,17 @@ where
     let src_start = in_frame.saturating_add(start_frame);
     let src_end = src_start.saturating_add(count);
 
+    let native_match = cached_video_dimensions_only(video_path) == Some((w, h));
+    let scale_part = if native_match {
+        String::new()
+    } else if w <= PROXY_WIDTH && h <= PROXY_HEIGHT {
+        format!("scale={w}:{h}:flags=fast_bilinear,")
+    } else {
+        format!("scale={w}:{h}:flags=bicubic,")
+    };
     let vf = format!(
         "trim=start_frame={src_start}:end_frame={src_end},setpts=PTS-STARTPTS,\
-         scale={w}:{h}:flags=fast_bilinear,\
-         setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+         {scale_part}setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
     );
 
     let count_str = count.to_string();

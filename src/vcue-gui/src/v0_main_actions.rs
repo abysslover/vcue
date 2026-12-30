@@ -15,7 +15,7 @@ use vcue_core::{
 };
 use vcue_gui_primitives::controls::Action;
 use vcue_model::ScriptEntry;
-use vcue_splice::{RgbFrame, PROXY_WIDTH};
+use vcue_splice::{RgbFrame, HD_PREVIEW_MAX_WIDTH};
 
 const MANUAL_SCROLL_YIELD: Duration = Duration::from_secs(4);
 const V0_WAVEFORM_BUCKETS: usize = 640;
@@ -135,7 +135,7 @@ impl WorkbenchState {
             return;
         };
         let loaded = if !self.is_demo {
-            load_bounded_image_thumbnail(&self.workspace_dir, &vp_ref, PROXY_WIDTH)
+            load_bounded_image_thumbnail(&self.workspace_dir, &vp_ref, HD_PREVIEW_MAX_WIDTH)
         } else {
             None
         };

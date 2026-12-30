@@ -14,7 +14,7 @@ use vcue_core::{
     ReviewLoopMode,
 };
 use vcue_gui_primitives::controls::Action;
-use vcue_splice::{RgbFrame, PROXY_WIDTH};
+use vcue_splice::{RgbFrame, HD_PREVIEW_MAX_WIDTH};
 
 /// Dedicated review-player state owned by [`WorkbenchState`].
 #[derive(Clone, Debug, Default)]
@@ -212,7 +212,7 @@ impl WorkbenchState {
             return;
         };
         let loaded = if !self.is_demo {
-            load_bounded_png_thumbnail(&self.workspace_dir, &cand.image, PROXY_WIDTH)
+            load_bounded_png_thumbnail(&self.workspace_dir, &cand.image, HD_PREVIEW_MAX_WIDTH)
         } else {
             None
         };

@@ -2,8 +2,9 @@
 //! for `WorkbenchState` (split from `bg_worker.rs` to stay cleanly under the 800-line limit).
 
 use crate::bg_worker::{
-    ActiveBgJob, BgJobKind, BgJobResult, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES,
-    PROXY_RING_MAX_BYTES, SEAM_LOOP_RING_CAPACITY_FRAMES, SEAM_LOOP_RING_MAX_BYTES,
+    ActiveBgJob, BgJobKind, BgJobResult, CACHED_TAKE_MAX_BYTES, HD_PREFETCH_CHUNK_FRAMES,
+    PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES,
+    SEAM_LOOP_RING_CAPACITY_FRAMES, SEAM_LOOP_RING_MAX_BYTES,
 };
 use crate::state::{ExportSummary, SeamLoopMode, WorkbenchState};
 use crate::workspace::resolve_workspace_path;
@@ -11,12 +12,27 @@ use std::thread;
 use std::time::{Duration, Instant};
 use vcue_core::merge_detached_splice_in_memory;
 use vcue_model::{sha256_file, Take};
-use vcue_splice::{FrameRingBuffer, ProxyDecoder, ProxyFrameWindow, PROXY_HEIGHT, PROXY_WIDTH};
+use vcue_splice::{
+    resolve_preview_dimensions_for_video, FrameRingBuffer, ProxyDecoder, ProxyFrameWindow,
+    PROXY_HEIGHT, PROXY_WIDTH,
+};
 
 pub(crate) const TAMPERED_CANDIDATE_MSG: &str =
     "Candidate video file was modified on disk (SHA-256 mismatch)";
 
 const MAX_PROXY_CACHE_TAKES: usize = 2;
+
+fn rebuild_ring_with_budget(win: &mut ProxyFrameWindow, max_frames: usize, max_bytes: usize) {
+    let indices = win.ring.frame_indices();
+    let keep_start = indices.len().saturating_sub(max_frames);
+    let mut rebuilt = FrameRingBuffer::new(max_frames, max_bytes);
+    for idx in &indices[keep_start..] {
+        if let Some(frame) = win.ring.get(*idx) {
+            rebuilt.push(*idx, frame.clone());
+        }
+    }
+    win.ring = rebuilt;
+}
 
 fn trim_window_to_standard_budget(win: &mut ProxyFrameWindow) {
     if win.ring.max_frames() <= PROXY_RING_CAPACITY_FRAMES
@@ -24,15 +40,33 @@ fn trim_window_to_standard_budget(win: &mut ProxyFrameWindow) {
     {
         return;
     }
-    let indices = win.ring.frame_indices();
-    let keep_start = indices.len().saturating_sub(PROXY_RING_CAPACITY_FRAMES);
-    let mut trimmed = FrameRingBuffer::new(PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES);
-    for idx in &indices[keep_start..] {
-        if let Some(frame) = win.ring.get(*idx) {
-            trimmed.push(*idx, frame.clone());
-        }
+    rebuild_ring_with_budget(win, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES);
+}
+
+fn trim_window_to_cached_budget(win: &mut ProxyFrameWindow) {
+    if win.ring.max_frames() <= PROXY_RING_CAPACITY_FRAMES
+        && win.ring.max_bytes() <= CACHED_TAKE_MAX_BYTES
+    {
+        return;
     }
-    win.ring = trimmed;
+    rebuild_ring_with_budget(win, PROXY_RING_CAPACITY_FRAMES, CACHED_TAKE_MAX_BYTES);
+}
+
+fn expand_window_to_active_budget(win: &mut ProxyFrameWindow) {
+    if win.ring.max_frames() == PROXY_RING_CAPACITY_FRAMES
+        && win.ring.max_bytes() == PROXY_RING_MAX_BYTES
+    {
+        return;
+    }
+    rebuild_ring_with_budget(win, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES);
+}
+
+fn window_uses_hd_frames(win: &ProxyFrameWindow) -> bool {
+    win.ring
+        .frame_indices()
+        .first()
+        .and_then(|idx| win.ring.get(*idx))
+        .is_some_and(|f| f.width > PROXY_WIDTH || f.height > PROXY_HEIGHT)
 }
 
 impl WorkbenchState {
@@ -111,7 +145,7 @@ impl WorkbenchState {
         if !win.video_path.is_file() || win.ring.is_empty() {
             return;
         }
-        trim_window_to_standard_budget(&mut win);
+        trim_window_to_cached_budget(&mut win);
         let in_frame = self.proxy_in_frame;
         self.proxy_cache
             .retain(|(id, inf, _)| !(id == &tid && *inf == in_frame));
@@ -150,7 +184,8 @@ impl WorkbenchState {
         if let Some(pos) = self.proxy_cache.iter().position(|(id, inf, win)| {
             id == &take.id && *inf == take.in_frame && win.video_path == video_path
         }) {
-            let (tid, inf, win) = self.proxy_cache.remove(pos);
+            let (tid, inf, mut win) = self.proxy_cache.remove(pos);
+            expand_window_to_active_budget(&mut win);
             self.proxy_window = Some(win);
             self.proxy_take_id = Some(tid);
             self.proxy_in_frame = inf;
@@ -205,8 +240,18 @@ impl WorkbenchState {
             self.proxy_take_id = None;
             return;
         };
-        let decoder = decoder.with_dimensions(PROXY_WIDTH, PROXY_HEIGHT);
         let decode_count = span.min(SEAM_LOOP_RING_CAPACITY_FRAMES as u32);
+        let (hd_w, hd_h) = resolve_preview_dimensions_for_video(&video_path);
+        let hd_bytes = (decode_count as usize)
+            .saturating_mul(hd_w as usize)
+            .saturating_mul(hd_h as usize)
+            .saturating_mul(3);
+        let (dec_w, dec_h) = if hd_bytes <= SEAM_LOOP_RING_MAX_BYTES {
+            (hd_w, hd_h)
+        } else {
+            (PROXY_WIDTH, PROXY_HEIGHT)
+        };
+        let decoder = decoder.with_dimensions(dec_w, dec_h);
         match decoder.decode_window(lo, decode_count) {
             Ok(frames) if !frames.is_empty() => {
                 let mut ring = FrameRingBuffer::new(
@@ -279,10 +324,16 @@ impl WorkbenchState {
         let fps = self.project.chapter.fps.max(1);
         let total = take.frame_count.max(self.current_shot_frames()).max(1);
         let clamped = frame.min(total.saturating_sub(1));
-        let win_start = (clamped / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
+        let (pw, ph) = resolve_preview_dimensions_for_video(&video_path);
+        let chunk_frames = if pw > PROXY_WIDTH || ph > PROXY_HEIGHT {
+            HD_PREFETCH_CHUNK_FRAMES
+        } else {
+            PREFETCH_CHUNK_FRAMES
+        };
+        let win_start = (clamped / chunk_frames) * chunk_frames;
         let count = total
             .saturating_sub(win_start)
-            .min(PREFETCH_CHUNK_FRAMES)
+            .min(chunk_frames)
             .max(1);
 
         let Ok(decoder) = ProxyDecoder::open_with_in_frame(&video_path, total, take.in_frame)
@@ -291,7 +342,7 @@ impl WorkbenchState {
             self.proxy_take_id = None;
             return;
         };
-        let decoder = decoder.with_dimensions(PROXY_WIDTH, PROXY_HEIGHT);
+        let decoder = decoder.with_dimensions(pw, ph);
         if let Ok(frames) = decoder.decode_window(win_start, count) {
             let mut ring =
                 FrameRingBuffer::new(PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES);
@@ -344,10 +395,27 @@ impl WorkbenchState {
             })
         };
 
+        let known_chunk = self
+            .proxy_window
+            .as_ref()
+            .filter(|w| {
+                self.proxy_take_id.as_deref() == Some(take.id.as_str())
+                    && w.video_path == video_path
+                    && self.proxy_in_frame == take.in_frame
+            })
+            .map(|w| {
+                if window_uses_hd_frames(w) {
+                    HD_PREFETCH_CHUNK_FRAMES
+                } else {
+                    PREFETCH_CHUNK_FRAMES
+                }
+            });
+        let active_chunk = known_chunk.unwrap_or(PREFETCH_CHUNK_FRAMES);
+
         // Check current chunk first, then lookahead chunk (wrapping cleanly inside active range).
         let span = range_hi.saturating_sub(range_lo).saturating_add(1).max(1);
         let rel_cur = cur_frame.saturating_sub(range_lo) % span;
-        let next_rel = (rel_cur + PREFETCH_CHUNK_FRAMES) % span;
+        let next_rel = (rel_cur + active_chunk) % span;
         let lookahead_frame = range_lo + next_rel;
 
         let target_frame = if !ring_has(cur_frame) {
@@ -355,7 +423,7 @@ impl WorkbenchState {
         } else if !ring_has(lookahead_frame) {
             lookahead_frame
         } else {
-            let mid_rel = (rel_cur + (PREFETCH_CHUNK_FRAMES / 2).max(1)) % span;
+            let mid_rel = (rel_cur + (active_chunk / 2).max(1)) % span;
             let mid_frame = range_lo + mid_rel;
             if !ring_has(mid_frame) {
                 mid_frame
@@ -364,10 +432,13 @@ impl WorkbenchState {
             }
         };
 
-        let chunk_start = (target_frame / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
+        // When take resolution isn't known yet, align to HD_PREFETCH_CHUNK_FRAMES (4) so
+        // if the worker clamps an HD take from 8 -> 4 frames, `target_frame` is still covered.
+        let chunk_align = known_chunk.unwrap_or(HD_PREFETCH_CHUNK_FRAMES);
+        let chunk_start = (target_frame / chunk_align) * chunk_align;
         let count = total
             .saturating_sub(chunk_start)
-            .min(PREFETCH_CHUNK_FRAMES)
+            .min(active_chunk)
             .max(1);
         let verify_req = self
             .lookup_take_hash_cache(&take, &video_path)

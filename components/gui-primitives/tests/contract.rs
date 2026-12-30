@@ -545,3 +545,37 @@ fn v4_workflow_actions_hit_test_cleanly() {
     );
     assert_eq!(controls.hit_at(430.0, 25.0), Some(Action::ToggleAudioOutput));
 }
+
+#[test]
+fn blit_rgb_scaled_exact_1to1_and_smooth_bilinear_interpolation() {
+    // 1. Exact 1:1 copy preserves alternating pixels without blur.
+    let (w, h) = (8usize, 4usize);
+    let mut checker = vec![0u8; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y) % 2 == 0 { 240u8 } else { 20u8 };
+            let i = (y * w + x) * 3;
+            checker[i] = v;
+            checker[i + 1] = v;
+            checker[i + 2] = v;
+        }
+    }
+    let mut buf1 = vec![0u32; w * h];
+    blit_rgb_scaled(&mut buf1, w, h, [0.0, 0.0, w as f32, h as f32], &checker, w as u32, h as u32);
+    assert_eq!(buf1[0], 0xFFF0_F0F0);
+    assert_eq!(buf1[1], 0xFF14_1414);
+
+    // 2. Upscaling a 2x1 [0, 255] step to 8x4 produces smooth intermediate bilinear values
+    //    (unlike nearest-neighbor which would emit only 0 or 255).
+    let step_src: [u8; 6] = [0, 0, 0, 255, 255, 255];
+    let mut buf2 = vec![0u32; 8 * 4];
+    blit_rgb_scaled(&mut buf2, 8, 4, [0.0, 0.0, 8.0, 4.0], &step_src, 2, 1);
+    let row0: Vec<u8> = (0..8).map(|x| ((buf2[x] >> 16) & 0xFF) as u8).collect();
+    assert!(
+        row0.iter().any(|&v| v > 20 && v < 235),
+        "expected smooth bilinear intermediate values, got {row0:?}"
+    );
+    for pair in row0.windows(2) {
+        assert!(pair[0] <= pair[1], "bilinear ramp must be monotonic: {row0:?}");
+    }
+}

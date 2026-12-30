@@ -325,20 +325,91 @@ pub fn blit_rgb_scaled(
     let fit_w_u = fit_w as usize;
     let fit_h_u = fit_h as usize;
 
+    // Exact 1:1 native copy fast path (zero resampling blur when source matches viewport).
+    if fit_w_u == sw && fit_h_u == sh {
+        for row in draw_y0..draw_y1 {
+            let sy = (row - oy) as usize;
+            let src_row_off = sy * sw * 3;
+            let dst_row_off = row as usize * dst_w;
+            for col in draw_x0..draw_x1 {
+                let dst_idx = dst_row_off + col as usize;
+                if dst_idx >= buf.len() {
+                    break;
+                }
+                let si = src_row_off + (col - ox) as usize * 3;
+                let r = src_rgb[si] as u32;
+                let g = src_rgb[si + 1] as u32;
+                let b = src_rgb[si + 2] as u32;
+                buf[dst_idx] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+            }
+        }
+        return;
+    }
+
+    // Zero-allocation center-aligned fixed-point (16.16) bilinear scaler: eliminates
+    // nearest-neighbor staircasing on downscales and blockiness on upscales.
+    let max_x_fp = ((sw - 1) as i64) << 16;
+    let max_y_fp = ((sh - 1) as i64) << 16;
+    let two_fit_w = (fit_w_u as i64) * 2;
+    let two_fit_h = (fit_h_u as i64) * 2;
+    let x_step_fp = ((sw as i64) << 16) / (fit_w_u as i64);
+    let dx0 = (draw_x0 - ox) as i64;
+    let x_start_fp = ((2 * dx0 + 1) * (sw as i64) * 65536 - (fit_w_u as i64) * 65536) / two_fit_w;
+    let row_stride = sw * 3;
+
     for row in draw_y0..draw_y1 {
-        let sy = (((row - oy) as usize) * sh / fit_h_u).min(sh - 1);
-        let src_row_off = sy * sw * 3;
+        let dy = (row - oy) as i64;
+        let y_fp = (((2 * dy + 1) * (sh as i64) * 65536 - (fit_h_u as i64) * 65536) / two_fit_h)
+            .clamp(0, max_y_fp);
+        let y0 = (y_fp >> 16) as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = ((y_fp >> 8) & 0xFF) as u32;
+        let iy = 256 - fy;
+        let row0_off = y0 * row_stride;
+        let row1_off = y1 * row_stride;
         let dst_row_off = row as usize * dst_w;
+
+        let mut x_fp = x_start_fp;
         for col in draw_x0..draw_x1 {
             let dst_idx = dst_row_off + col as usize;
             if dst_idx >= buf.len() {
                 break;
             }
-            let sx = (((col - ox) as usize) * sw / fit_w_u).min(sw - 1);
-            let si = src_row_off + sx * 3;
-            let r = src_rgb[si] as u32;
-            let g = src_rgb[si + 1] as u32;
-            let b = src_rgb[si + 2] as u32;
+            let cx = x_fp.clamp(0, max_x_fp);
+            x_fp += x_step_fp;
+            let x0 = (cx >> 16) as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = ((cx >> 8) & 0xFF) as u32;
+            let ix = 256 - fx;
+
+            let w00 = ix * iy;
+            let w10 = fx * iy;
+            let w01 = ix * fy;
+            let w11 = fx * fy;
+
+            let i00 = row0_off + x0 * 3;
+            let i10 = row0_off + x1 * 3;
+            let i01 = row1_off + x0 * 3;
+            let i11 = row1_off + x1 * 3;
+
+            let r = (src_rgb[i00] as u32 * w00
+                + src_rgb[i10] as u32 * w10
+                + src_rgb[i01] as u32 * w01
+                + src_rgb[i11] as u32 * w11
+                + 32768)
+                >> 16;
+            let g = (src_rgb[i00 + 1] as u32 * w00
+                + src_rgb[i10 + 1] as u32 * w10
+                + src_rgb[i01 + 1] as u32 * w01
+                + src_rgb[i11 + 1] as u32 * w11
+                + 32768)
+                >> 16;
+            let b = (src_rgb[i00 + 2] as u32 * w00
+                + src_rgb[i10 + 2] as u32 * w10
+                + src_rgb[i01 + 2] as u32 * w01
+                + src_rgb[i11 + 2] as u32 * w11
+                + 32768)
+                >> 16;
             buf[dst_idx] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
         }
     }

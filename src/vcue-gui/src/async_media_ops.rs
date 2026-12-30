@@ -4,7 +4,8 @@
 use crate::async_media::ExternalDiskDiff;
 use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
 use crate::bg_worker::{
-    PrefetchDone, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES,
+    CACHED_TAKE_MAX_BYTES, PrefetchDone, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES,
+    PROXY_RING_MAX_BYTES,
 };
 use crate::disk_watch::{is_lock_busy_err, PersistOutcome, UndoRedoError, QUIT_FLUSH_LOCK_TIMEOUT};
 use crate::state::WorkbenchState;
@@ -697,7 +698,7 @@ impl WorkbenchState {
                         } else {
                             let mut ring = FrameRingBuffer::new(
                                 PROXY_RING_CAPACITY_FRAMES,
-                                PROXY_RING_MAX_BYTES,
+                                CACHED_TAKE_MAX_BYTES,
                             );
                             let mut end_f = start_frame;
                             for pf in frames {

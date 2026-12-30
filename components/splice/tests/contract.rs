@@ -347,3 +347,24 @@ fn engine_profile_overlap_supports_22f_h3_and_24f_max() {
     let err = blend_seam_overlap(&tail25, &head25, 25);
     assert!(matches!(err, Err(SpliceError::InvalidOverlap(25))));
 }
+
+#[test]
+fn preview_dimensions_for_source_preserves_hd_native_and_caps_4k() {
+    use vcue_splice::{
+        preview_dimensions_for_source, HD_PREVIEW_MAX_HEIGHT, HD_PREVIEW_MAX_WIDTH, PROXY_HEIGHT,
+        PROXY_WIDTH,
+    };
+    assert_eq!(preview_dimensions_for_source(0, 0), (PROXY_WIDTH, PROXY_HEIGHT));
+    assert_eq!(preview_dimensions_for_source(320, 180), (PROXY_WIDTH, PROXY_HEIGHT));
+    assert_eq!(preview_dimensions_for_source(672, 384), (PROXY_WIDTH, PROXY_HEIGHT));
+    assert_eq!(
+        preview_dimensions_for_source(1344, 768),
+        (HD_PREVIEW_MAX_WIDTH, HD_PREVIEW_MAX_HEIGHT)
+    );
+    assert_eq!(preview_dimensions_for_source(1280, 720), (1280, 720));
+    let (w1080, h1080) = preview_dimensions_for_source(1920, 1080);
+    assert_eq!(w1080, 1344);
+    assert_eq!(h1080, 756);
+    assert_eq!(w1080 % 2, 0);
+    assert_eq!(h1080 % 2, 0);
+}

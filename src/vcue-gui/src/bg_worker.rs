@@ -21,14 +21,16 @@ use vcue_core::{
 use vcue_model::{sha256_file, FileRef, ProjectV4, QualityTier, Recipe, RepairAfter, Take, TakeOrigin};
 use vcue_splice::{
     extract_anchor_candidates_with_in_frame, find_ffmpeg_bin, kill_tracked_process_group,
-    synthesize_repair_bridge_mp4, synthesize_shot_mp4, AnchorCandidateFrame, ProxyFrame,
-    SpliceError, StreamingProxyDecoder, SynthTierStyle, SynthVisualSpec, PROXY_HEIGHT,
-    PROXY_WIDTH, STREAM_MAX_FORWARD_DRAIN_FRAMES,
+    resolve_preview_dimensions_for_video, synthesize_repair_bridge_mp4, synthesize_shot_mp4,
+    AnchorCandidateFrame, ProxyFrame, SpliceError, StreamingProxyDecoder, SynthTierStyle,
+    SynthVisualSpec, PROXY_HEIGHT, PROXY_WIDTH, STREAM_MAX_FORWARD_DRAIN_FRAMES,
 };
 
 pub const PREFETCH_CHUNK_FRAMES: u32 = 8;
+pub const HD_PREFETCH_CHUNK_FRAMES: u32 = 4;
 pub const PROXY_RING_CAPACITY_FRAMES: usize = 16;
-pub const PROXY_RING_MAX_BYTES: usize = 12 * 1024 * 1024;
+pub const PROXY_RING_MAX_BYTES: usize = 24 * 1024 * 1024;
+pub const CACHED_TAKE_MAX_BYTES: usize = 12 * 1024 * 1024;
 pub const SEAM_LOOP_RING_CAPACITY_FRAMES: usize = 52;
 pub const SEAM_LOOP_RING_MAX_BYTES: usize = 42 * 1024 * 1024;
 
@@ -155,9 +157,15 @@ impl ProxyPrefetcher {
                             }
                         },
                     };
+                    let (pw, ph) = resolve_preview_dimensions_for_video(&req.video_path);
+                    let eff_count = if pw > PROXY_WIDTH || ph > PROXY_HEIGHT {
+                        req.count.min(HD_PREFETCH_CHUNK_FRAMES).max(1)
+                    } else {
+                        req.count
+                    };
                     match dec.decode_window_cancellable(
                         &req.video_path, req.total_frames, req.in_frame, req.start_frame,
-                        req.count, PROXY_WIDTH, PROXY_HEIGHT, Some(&req.cancel),
+                        eff_count, pw, ph, Some(&req.cancel),
                     ) {
                         Ok(frames) if !req.cancel.load(Ordering::SeqCst) && !frames.is_empty() => {
                             let _ = done_tx.send(PrefetchDone::Decoded {
