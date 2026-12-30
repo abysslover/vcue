@@ -268,6 +268,23 @@ impl WorkbenchState {
         base_key != self.current_chapter_mix_input_key()
     }
 
+    /// Play the currently loaded per-shot WAV (`shot_<id>_mix.wav`) respecting `review_loop_mode`:
+    /// in `CurrentShot` mode starting from frame 0, loops `[0, dur)` seamlessly without respawning
+    /// the audio sink; otherwise starts linearly from `start_local`.
+    pub(crate) fn play_loaded_shot_audio_for_loop_mode(&mut self, start_local: u32) {
+        if !self.audio_player.has_loaded_audio() {
+            return;
+        }
+        self.audio_player.set_muted(self.audio_muted);
+        if matches!(self.review.review_loop_mode, ReviewLoopMode::CurrentShot) && start_local == 0 {
+            let dur = self.current_shot_frames().max(1);
+            if self.audio_player.play_loop_frames(0, dur).is_ok() {
+                return;
+            }
+        }
+        let _ = self.audio_player.play_from_frame(start_local);
+    }
+
     /// Ensure the active review audio (full chapter mix in Watch continuous mode, or per-shot
     /// mix in single-shot/Video mode) is loaded and playing from the current frame whenever
     /// playback is active, real-time, and unmuted.
@@ -290,10 +307,7 @@ impl WorkbenchState {
         self.bgm_ui.is_chapter_mix = false;
         self.async_ui.chapter_mix_worker.cancel();
         self.ensure_current_shot_audio_loaded();
-        if self.audio_player.has_loaded_audio() {
-            self.audio_player.set_muted(self.audio_muted);
-            let _ = self.audio_player.play_from_frame(self.playhead_frame);
-        }
+        self.play_loaded_shot_audio_for_loop_mode(self.playhead_frame);
     }
 
     /// Start or resume full-chapter continuous audio for Watch mode at `start_global`:

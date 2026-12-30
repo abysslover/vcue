@@ -20,6 +20,9 @@ use vcue_splice::{RgbFrame, PROXY_WIDTH};
 #[derive(Clone, Debug, Default)]
 pub struct ReviewPlayerState {
     pub review_loop_mode: ReviewLoopMode,
+    /// Saved loop mode for `0. Watch` (`WorkbenchTab::Main`), restored when leaving `5. Video`.
+    pub watch_loop_mode: ReviewLoopMode,
+    pub(crate) explicit_loop_mode_in_video: bool,
     pub review_speed: PlaybackSpeed,
     pub review_range_start: Option<u32>,
     pub review_range_end: Option<u32>,
@@ -41,6 +44,8 @@ impl ReviewPlayerState {
 
     pub fn reset_for_workspace(&mut self) {
         self.review_loop_mode = ReviewLoopMode::Chapter;
+        self.watch_loop_mode = ReviewLoopMode::Chapter;
+        self.explicit_loop_mode_in_video = false;
         self.review_speed = PlaybackSpeed::X1;
         self.review_range_start = None;
         self.review_range_end = None;
@@ -487,6 +492,7 @@ impl WorkbenchState {
             && self.audio_player.state().backend != AudioSinkBackend::NullHeadless;
 
         let stop_at_chapter_end = matches!(self.review.review_loop_mode, ReviewLoopMode::Chapter);
+        let mut audio_hit_bound = false;
         let (next_global, reached_chapter_end) = if audio_master {
             if let Some(af) = self.audio_player.audio_clock_frame() {
                 let candidate = if self.v0.chapter_audio_loaded {
@@ -500,6 +506,7 @@ impl WorkbenchState {
                         self.sync_clock.seek_frame(bounds.1 as u64);
                         (bounds.1, true)
                     } else {
+                        audio_hit_bound = true;
                         self.sync_clock.seek_frame(bounds.0 as u64);
                         (bounds.0, false)
                     }
@@ -553,13 +560,24 @@ impl WorkbenchState {
                         && self.review.review_speed.is_realtime()
                         && !self.audio_muted
                         && self.audio_player.has_loaded_audio()
+                        && (!audio_master || audio_hit_bound)
                     {
-                        let target = if self.v0.chapter_audio_loaded {
-                            next_global
+                        if !self.v0.chapter_audio_loaded
+                            && matches!(self.review.review_loop_mode, ReviewLoopMode::CurrentShot)
+                        {
+                            self.play_loaded_shot_audio_for_loop_mode(next_local);
                         } else {
-                            next_local
-                        };
-                        self.audio_player.seek_frame(target);
+                            let target = if self.v0.chapter_audio_loaded {
+                                next_global
+                            } else {
+                                next_local
+                            };
+                            if !self.audio_player.state().is_playing {
+                                let _ = self.audio_player.play_from_frame(target);
+                            } else {
+                                self.audio_player.seek_frame(target);
+                            }
+                        }
                     }
                 }
                 self.record_review_position();
@@ -641,60 +659,6 @@ impl WorkbenchState {
         self.proxy_prefetcher.request(&next_take.id, &video_path, verify_req, total, next_take.in_frame, chunk_start, count);
     }
 
-    fn action_set_review_loop_mode(&mut self, code: u8) {
-        let tl = self.chapter_timeline();
-        let mode = match code {
-            0 => ReviewLoopMode::Chapter,
-            1 => ReviewLoopMode::CurrentShot,
-            _ => {
-                let (s, e) = match (
-                    self.review.review_range_start,
-                    self.review.review_range_end,
-                ) {
-                    (Some(a), Some(b)) => (tl.clamp_global(a.min(b)), tl.clamp_global(a.max(b))),
-                    (Some(a), None) => {
-                        let g = self.current_global_frame();
-                        (tl.clamp_global(a.min(g)), tl.clamp_global(a.max(g)))
-                    }
-                    _ => {
-                        let g = self.current_global_frame();
-                        let fps = self.project.chapter.fps.max(1);
-                        let end = tl.clamp_global(g.saturating_add(fps));
-                        (g, end)
-                    }
-                };
-                self.review.review_range_start = Some(s);
-                self.review.review_range_end = Some(e);
-                ReviewLoopMode::Range {
-                    start_global: s,
-                    end_global: e,
-                }
-            }
-        };
-        self.clear_seam_loop();
-        self.review.review_loop_mode = mode;
-        self.review.review_frame_accum = 0.0;
-        if self.playing {
-            self.ensure_and_play_active_review_audio();
-        } else if !self.wants_continuous_chapter_audio() && self.v0.chapter_audio_loaded {
-            self.audio_player.clear_source();
-            self.v0.chapter_audio_loaded = false;
-            self.async_ui.audio_player_dirty = true;
-        }
-        let mode_lbl = match mode {
-            ReviewLoopMode::Chapter => self.i18n.t("video.review.full_chapter").to_string(),
-            ReviewLoopMode::CurrentShot => self.i18n.t("video.review.loop_shot").to_string(),
-            ReviewLoopMode::Range {
-                start_global,
-                end_global,
-            } => format!(
-                "{} ({start_global}~{end_global})",
-                self.i18n.t("video.review.loop_range")
-            ),
-        };
-        self.status_line = self.i18n.tf("video.review.loop_set", &[("mode", &mode_lbl)]);
-    }
-
     fn action_set_review_speed(&mut self, code: u8) {
         let speed = PlaybackSpeed::from_code(code);
         self.review.review_speed = speed;
@@ -720,6 +684,7 @@ impl WorkbenchState {
                 start_global: lo,
                 end_global: hi,
             };
+            self.note_explicit_loop_mode_change();
         }
         let gs = g.to_string();
         self.status_line = self
@@ -737,6 +702,7 @@ impl WorkbenchState {
             start_global: lo,
             end_global: hi,
         };
+        self.note_explicit_loop_mode_change();
         self.clear_seam_loop();
         let ss = lo.to_string();
         let es = hi.to_string();
@@ -749,7 +715,8 @@ impl WorkbenchState {
         self.review.review_range_start = None;
         self.review.review_range_end = None;
         if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
-            self.review.review_loop_mode = ReviewLoopMode::Chapter;
+            self.review.review_loop_mode = self.default_loop_mode_for_active_tab();
+            self.note_explicit_loop_mode_change();
         }
         self.status_line = self.i18n.t("video.review.range_cleared").to_string();
     }
@@ -777,6 +744,7 @@ impl WorkbenchState {
                 start_global: s,
                 end_global: e,
             };
+            self.note_explicit_loop_mode_change();
         }
         self.seek_review_global(parsed.global_frame, true);
         let formatted = format_review_ref(&tl, parsed.global_frame, parsed.range);

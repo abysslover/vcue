@@ -250,6 +250,7 @@ impl WorkbenchState {
         self.async_ui.impact_worker.cancel();
         self.async_ui.first_frame_worker.cancel();
         self.file_picker = None;
+        self.v0.initial_launch_tab = None;
         self.v0.startup_loading = true;
         self.status_line = self.i18n.t("status.loading_workspace").to_string();
         self.async_ui
@@ -321,6 +322,10 @@ impl WorkbenchState {
     pub(crate) fn apply_workspace_load_done(&mut self, mut done: WorkspaceLoadDone) {
         self.v0.startup_loading = false;
         let keep_async = self.v0.async_io_enabled;
+        let launch_tab = self.v0.initial_launch_tab.take().or_else(|| {
+            (!self.project_loaded && self.active_tab != WorkbenchTab::Main)
+                .then_some(self.active_tab)
+        });
 
         self.cancel_active_bg_job();
         self.async_ui.lico_verify_worker.cancel();
@@ -431,7 +436,9 @@ impl WorkbenchState {
                 self.remarks.lico_session_input = sess.unwrap_or_default();
             }
             self.record_recent_project(&done.dir);
-            self.active_tab = WorkbenchTab::Main;
+            let target_tab = launch_tab.unwrap_or(WorkbenchTab::Main);
+            self.active_tab = target_tab;
+            self.apply_initial_tab_defaults(target_tab);
             self.auto_saved_note = self.i18n.t("status.autosaved").to_string();
             let shots_s = self.project.chapter.shot_ids.len().to_string();
             let takes_s = self.project.takes.len().to_string();
@@ -462,6 +469,16 @@ impl WorkbenchState {
             self.record_persisted_watch_position();
             if self.active_tab == WorkbenchTab::Characters {
                 self.refresh_selected_sheet_views();
+            } else if self.active_tab == WorkbenchTab::Blocking {
+                self.refresh_blocking_eval();
+                self.ensure_blender_probed();
+            } else if self.active_tab == WorkbenchTab::Chapter {
+                self.sync_plan_scroll_to_selected();
+            } else if self.active_tab == WorkbenchTab::Video {
+                self.refresh_review_fallback_first_frame();
+                self.refresh_v0_blocking_fallback();
+            } else if matches!(self.active_tab, WorkbenchTab::Sound | WorkbenchTab::Export) {
+                self.ensure_audio_caches_loaded();
             }
             self.request_v0_waveform_async();
             self.sync_v0_script_autoscroll();

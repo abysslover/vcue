@@ -41,6 +41,8 @@ mod r66_blocking_spatial_set_2d_refs;
 mod r68_speaker_voice_track_colors;
 #[path = "fast/r69_watch_last_position_autosave.rs"]
 mod r69_watch_last_position_autosave;
+#[path = "fast/r70_video_tab_current_shot_loop.rs"]
+mod r70_video_tab_current_shot_loop;
 #[path = "fast/v13_v14_v15_ui.rs"]
 mod v13_v14_v15_ui;
 #[path = "fast/v16_native_version_remarks.rs"]

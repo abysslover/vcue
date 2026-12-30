@@ -681,7 +681,11 @@ impl WorkbenchState {
         self.clear_seam_loop();
         self.review.review_frame_accum = 0.0;
 
+        let prev_tab = self.active_tab;
         self.active_tab = WorkbenchTab::Main;
+        if prev_tab != WorkbenchTab::Main {
+            self.restore_watch_loop_mode(prev_tab);
+        }
         self.on_select_main_tab();
 
         let tl = self.chapter_timeline();
@@ -723,6 +727,7 @@ impl WorkbenchState {
                 start_global: lo,
                 end_global: hi,
             };
+            self.review.watch_loop_mode = self.review.review_loop_mode;
             self.seek_review_global(lo, true);
             let formatted = format_review_ref(&tl, lo, Some((lo, hi)));
             self.status_line = self
@@ -734,6 +739,7 @@ impl WorkbenchState {
             if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
                 self.review.review_loop_mode = ReviewLoopMode::Chapter;
             }
+            self.review.watch_loop_mode = self.review.review_loop_mode;
             let target_g = if let Some(si) = shot_idx {
                 let lf = entry.context.local_frame.unwrap_or(0);
                 tl.clamp_global(tl.global_of(si, lf))

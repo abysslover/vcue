@@ -8,6 +8,7 @@
 use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
 use crate::workspace::scan_candidate_videos;
 use vcue_audio::AudioSinkBackend;
+use vcue_core::ReviewLoopMode;
 
 /// Fallback visible shot-card count used before `paint_chapter_tab` measures the viewport.
 pub(crate) const DEFAULT_PLAN_VISIBLE_SLOTS: usize = 6;
@@ -33,6 +34,148 @@ pub(crate) fn compute_plan_shot_scroll(
 }
 
 impl WorkbenchState {
+    /// Default review loop mode for the currently active tab: `CurrentShot` on `5. Video`,
+    /// `Chapter` on `0. Watch` and all other tabs.
+    pub(crate) fn default_loop_mode_for_active_tab(&self) -> ReviewLoopMode {
+        if self.active_tab == WorkbenchTab::Video {
+            ReviewLoopMode::CurrentShot
+        } else {
+            ReviewLoopMode::Chapter
+        }
+    }
+
+    /// Record an explicit loop-mode mutation on the active tab so `0. Watch` persists its
+    /// preferred loop mode (`watch_loop_mode`) and `5. Video` respects explicit user overrides.
+    pub(crate) fn note_explicit_loop_mode_change(&mut self) {
+        if self.active_tab == WorkbenchTab::Main {
+            self.review.watch_loop_mode = self.review.review_loop_mode;
+        } else if self.active_tab == WorkbenchTab::Video {
+            self.review.explicit_loop_mode_in_video = true;
+        }
+    }
+
+    /// Configure the initial workbench tab at launch (`--tab <idx>`), activating `CurrentShot`
+    /// loop by default for `5. Video` across both synchronous and async workspace loads.
+    pub fn set_initial_tab(&mut self, tab: WorkbenchTab) {
+        self.active_tab = tab;
+        self.v0.initial_launch_tab = self.v0.startup_loading.then_some(tab);
+        self.apply_initial_tab_defaults(tab);
+    }
+
+    /// Apply per-tab default loop mode and media fallbacks when landing directly on `tab`
+    /// (initial launch or completion of async workspace load).
+    pub(crate) fn apply_initial_tab_defaults(&mut self, tab: WorkbenchTab) {
+        if tab == WorkbenchTab::Video {
+            self.review.watch_loop_mode = ReviewLoopMode::Chapter;
+            self.review.review_loop_mode = ReviewLoopMode::CurrentShot;
+            self.review.review_range_start = None;
+            self.review.review_range_end = None;
+            self.review.explicit_loop_mode_in_video = false;
+            self.review.review_frame_accum = 0.0;
+            if self.project_loaded {
+                self.seek_sync_clock_for_local_frame(self.playhead_frame);
+                self.refresh_review_fallback_first_frame();
+                self.refresh_v0_blocking_fallback();
+            }
+        } else if tab == WorkbenchTab::Main {
+            self.review.explicit_loop_mode_in_video = false;
+        }
+    }
+
+    /// Restore `0. Watch`'s saved loop mode (`watch_loop_mode`, defaulting to `Chapter`, or
+    /// its clamped `Range`) when returning to `WorkbenchTab::Main`.
+    pub(crate) fn restore_watch_loop_mode(&mut self, prev_tab: WorkbenchTab) {
+        let tl = self.chapter_timeline();
+        match self.review.watch_loop_mode {
+            ReviewLoopMode::Range {
+                start_global,
+                end_global,
+            } if !tl.is_empty() => {
+                let lo = tl.clamp_global(start_global.min(end_global));
+                let hi = tl.clamp_global(start_global.max(end_global));
+                self.review.review_range_start = Some(lo);
+                self.review.review_range_end = Some(hi);
+                self.review.review_loop_mode = ReviewLoopMode::Range {
+                    start_global: lo,
+                    end_global: hi,
+                };
+            }
+            ReviewLoopMode::Range { .. } => {
+                self.review.review_range_start = None;
+                self.review.review_range_end = None;
+                self.review.review_loop_mode = ReviewLoopMode::Chapter;
+                self.review.watch_loop_mode = ReviewLoopMode::Chapter;
+            }
+            other => {
+                if prev_tab == WorkbenchTab::Video
+                    || matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. })
+                {
+                    self.review.review_range_start = None;
+                    self.review.review_range_end = None;
+                }
+                self.review.review_loop_mode = other;
+            }
+        }
+        self.review.explicit_loop_mode_in_video = false;
+        self.review.review_frame_accum = 0.0;
+    }
+
+    /// Explicit user loop-mode override (`0` = Chapter, `1` = CurrentShot, `2` = Range).
+    pub(crate) fn action_set_review_loop_mode(&mut self, code: u8) {
+        let tl = self.chapter_timeline();
+        let mode = match code {
+            0 => ReviewLoopMode::Chapter,
+            1 => ReviewLoopMode::CurrentShot,
+            _ => {
+                let (s, e) = match (
+                    self.review.review_range_start,
+                    self.review.review_range_end,
+                ) {
+                    (Some(a), Some(b)) => (tl.clamp_global(a.min(b)), tl.clamp_global(a.max(b))),
+                    (Some(a), None) => {
+                        let g = self.current_global_frame();
+                        (tl.clamp_global(a.min(g)), tl.clamp_global(a.max(g)))
+                    }
+                    _ => {
+                        let g = self.current_global_frame();
+                        let fps = self.project.chapter.fps.max(1);
+                        let end = tl.clamp_global(g.saturating_add(fps));
+                        (g, end)
+                    }
+                };
+                self.review.review_range_start = Some(s);
+                self.review.review_range_end = Some(e);
+                ReviewLoopMode::Range {
+                    start_global: s,
+                    end_global: e,
+                }
+            }
+        };
+        self.clear_seam_loop();
+        self.review.review_loop_mode = mode;
+        self.note_explicit_loop_mode_change();
+        self.review.review_frame_accum = 0.0;
+        if self.playing {
+            self.ensure_and_play_active_review_audio();
+        } else if !self.wants_continuous_chapter_audio() && self.v0.chapter_audio_loaded {
+            self.audio_player.clear_source();
+            self.v0.chapter_audio_loaded = false;
+            self.async_ui.audio_player_dirty = true;
+        }
+        let mode_lbl = match mode {
+            ReviewLoopMode::Chapter => self.i18n.t("video.review.full_chapter").to_string(),
+            ReviewLoopMode::CurrentShot => self.i18n.t("video.review.loop_shot").to_string(),
+            ReviewLoopMode::Range {
+                start_global,
+                end_global,
+            } => format!(
+                "{} ({start_global}~{end_global})",
+                self.i18n.t("video.review.loop_range")
+            ),
+        };
+        self.status_line = self.i18n.tf("video.review.loop_set", &[("mode", &mode_lbl)]);
+    }
+
     /// Switch active workbench tab, syncing Watch -> Plan shot position and scroll cleanly.
     pub(crate) fn action_select_tab(&mut self, idx: usize) {
         let prev_tab = self.active_tab;
@@ -56,6 +199,21 @@ impl WorkbenchState {
             self.persist_watch_position_async();
         }
 
+        if prev_tab != next_tab {
+            if prev_tab == WorkbenchTab::Main {
+                self.review.watch_loop_mode = self.review.review_loop_mode;
+            }
+            if next_tab == WorkbenchTab::Video {
+                self.review.review_loop_mode = ReviewLoopMode::CurrentShot;
+                self.review.review_range_start = None;
+                self.review.review_range_end = None;
+                self.review.explicit_loop_mode_in_video = false;
+                self.review.review_frame_accum = 0.0;
+            } else if next_tab == WorkbenchTab::Main {
+                self.restore_watch_loop_mode(prev_tab);
+            }
+        }
+
         self.active_tab = next_tab;
         if self.active_tab != WorkbenchTab::Blocking {
             self.action_close_blocking_set_ref_lightbox();
@@ -66,12 +224,14 @@ impl WorkbenchState {
         if self.active_tab != WorkbenchTab::Main && !self.bgm_preview_playing {
             self.async_ui.chapter_mix_worker.cancel();
         }
+        let mut refreshed_review_audio = false;
         if self.active_tab != WorkbenchTab::Main && self.v0.chapter_audio_loaded {
             self.audio_player.clear_source();
             self.v0.chapter_audio_loaded = false;
             self.async_ui.audio_player_dirty = true;
             if self.playing {
                 self.ensure_and_play_active_review_audio();
+                refreshed_review_audio = true;
             }
         }
 
@@ -90,6 +250,10 @@ impl WorkbenchState {
             self.ensure_blender_probed();
         } else if self.active_tab == WorkbenchTab::Video {
             self.candidate_files = scan_candidate_videos(&self.workspace_dir);
+            self.seek_sync_clock_for_local_frame(self.playhead_frame);
+            if self.playing && !refreshed_review_audio {
+                self.ensure_and_play_active_review_audio();
+            }
             self.request_proxy_frame_async(self.playhead_frame);
             self.request_selected_shot_first_frames_async();
             self.refresh_review_fallback_first_frame();

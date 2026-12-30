@@ -57,6 +57,9 @@ struct VcueApp {
 impl VcueApp {
     fn new(mut state: WorkbenchState) -> Self {
         state.set_async_io_enabled(true);
+        if state.active_tab != WorkbenchTab::Main && !state.review.explicit_loop_mode_in_video {
+            state.set_initial_tab(state.active_tab);
+        }
         Self {
             state,
             window: None,

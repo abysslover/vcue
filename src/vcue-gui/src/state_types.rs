@@ -345,6 +345,8 @@ pub struct V0MainState {
     pub startup_loading: bool,
     pub async_io_enabled: bool,
     pub cached_large_ws: Option<bool>,
+    /// Optional initial tab requested at cold launch (`--tab <idx>`), applied once async load completes.
+    pub initial_launch_tab: Option<WorkbenchTab>,
     /// Latest mouse pointer position `(x, y)` in window pixels for Watch voice clip tooltips.
     pub hover_pos: Option<(f32, f32)>,
     /// Last painted Watch voice lane bounding box for low-overhead hover redraw gating.
@@ -391,6 +393,7 @@ impl V0MainState {
         self.last_audio_error = None;
         self.startup_loading = false;
         self.cached_large_ws = None;
+        self.initial_launch_tab = None;
         self.hover_pos = None;
         self.voice_lane_rect.set(None);
     }

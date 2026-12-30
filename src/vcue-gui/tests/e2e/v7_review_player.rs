@@ -312,7 +312,8 @@ fn v7_burned_in_exact_frame_1x_slowmo_cross_shot_range_copy_jump_and_persistence
     assert!(state.project_loaded);
     assert_eq!(state.chapter_timeline().total_frames(), 48);
 
-    // 1. 1x single-step through all 48 frames (Shot A 0..23 -> Shot B 0..23)
+    // 1. 1x single-step through all 48 frames (Shot A 0..23 -> Shot B 0..23) in full-chapter mode
+    state.apply_action(Action::SetReviewLoopMode(0)); // Chapter
     state.seek_review_global(0, true);
     for expected_global in 0u32..48 {
         let expected_shot = (expected_global / 24) as usize;
@@ -632,6 +633,7 @@ fn v7_three_shot_fallback_continuity_mp4_first_frame_and_slate() {
     let tl = state.chapter_timeline();
     assert_eq!(tl.total_frames(), 48, "24 + 12 + 12 = 48 frames");
 
+    state.apply_action(Action::SetReviewLoopMode(0)); // explicit full-chapter review mode
     state.seek_review_global(0, true);
     state.apply_action(Action::TogglePlay);
     let dt_ms = 1000.0 / 24.0;

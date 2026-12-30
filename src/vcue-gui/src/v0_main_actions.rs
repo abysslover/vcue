@@ -433,7 +433,10 @@ impl WorkbenchState {
             self.review.review_range_start = None;
             self.review.review_range_end = None;
             if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
-                self.review.review_loop_mode = ReviewLoopMode::Chapter;
+                self.review.review_loop_mode = self.default_loop_mode_for_active_tab();
+                if self.active_tab == WorkbenchTab::Main {
+                    self.review.watch_loop_mode = self.review.review_loop_mode;
+                }
             }
         }
     }
@@ -452,7 +455,10 @@ impl WorkbenchState {
             self.review.review_range_start = None;
             self.review.review_range_end = None;
             if matches!(self.review.review_loop_mode, ReviewLoopMode::Range { .. }) {
-                self.review.review_loop_mode = ReviewLoopMode::Chapter;
+                self.review.review_loop_mode = self.default_loop_mode_for_active_tab();
+                if self.active_tab == WorkbenchTab::Main {
+                    self.review.watch_loop_mode = self.review.review_loop_mode;
+                }
             }
         }
     }
@@ -554,6 +560,7 @@ impl WorkbenchState {
                         start_global: lo,
                         end_global: hi,
                     };
+                    self.note_explicit_loop_mode_change();
                     self.seek_review_global(lo, false);
                     let ss = lo.to_string();
                     let es = hi.to_string();

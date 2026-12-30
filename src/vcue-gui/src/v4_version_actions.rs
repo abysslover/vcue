@@ -217,8 +217,7 @@ impl WorkbenchState {
                 self.refresh_shot_audio_player();
             }
             if self.audio_player.has_loaded_audio() {
-                self.audio_player.set_muted(self.audio_muted);
-                let _ = self.audio_player.play_from_frame(keep_frame);
+                self.play_loaded_shot_audio_for_loop_mode(keep_frame);
             } else {
                 self.audio_player.pause();
             }
