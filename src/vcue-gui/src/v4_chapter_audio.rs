@@ -6,7 +6,8 @@
 use crate::async_media::{write_chapter_mix_atomic, ChapterMixRequest};
 use crate::state::{SeamLoopMode, WorkbenchState, WorkbenchTab};
 use crate::v4_shot_audio_mix::{
-    current_shot_audio_mix_input_key, prepare_shot_audio_preview_wav_cached,
+    current_shot_audio_mix_input_key, is_shot_audio_mix_on_disk_fresh,
+    prepare_shot_audio_preview_wav_cached, purge_stale_shot_mix_files,
 };
 use std::fmt::Write as _;
 use std::fs;
@@ -119,7 +120,7 @@ pub(crate) fn cleanup_dead_pid_chapter_mix_temps(dir: &Path) {
     }
 }
 
-fn is_process_alive(pid: u32) -> bool {
+pub(crate) fn is_process_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         let proc_dir = PathBuf::from(format!("/proc/{pid}"));
@@ -199,11 +200,72 @@ impl WorkbenchState {
         self.v0.chapter_audio_checked_gen = self.project_mutation_gen;
         let live_key = self.current_chapter_mix_input_key();
         let active_key = self.bgm_ui.chapter_mix_input_key.as_deref();
-        if self.v0.chapter_audio_loaded && live_key.as_deref() != active_key {
-            self.start_watch_chapter_audio(self.current_global_frame());
-        } else if !self.v0.chapter_audio_loaded && self.async_ui.chapter_mix_worker.is_busy() {
+        let need_restart = live_key.as_deref() != active_key
+            || (!self.v0.chapter_audio_loaded
+                && (self.async_ui.chapter_mix_worker.is_busy()
+                    || !self.audio_player.state().is_playing));
+        if need_restart {
             self.start_watch_chapter_audio(self.current_global_frame());
         }
+    }
+
+    /// Returns `true` when `audio_player` currently holds `shot_<current_shot>_mix.wav`.
+    pub(crate) fn is_loaded_audio_matching_current_shot(&self) -> bool {
+        let Some(expected_fname) = self.current_shot().map(|s| format!("shot_{}_mix.wav", s.id))
+        else {
+            return false;
+        };
+        self.audio_player
+            .loaded_wav_path()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some(expected_fname.as_str())
+    }
+
+    /// Guarantee `audio_player` holds an up-to-date `shot_<id>_mix.wav` for the active shot
+    /// (verifying both in-memory and on-disk content-key freshness).
+    pub(crate) fn ensure_current_shot_audio_loaded(&mut self) {
+        let need_reload = self.v0.chapter_audio_loaded
+            || self.async_ui.audio_player_dirty
+            || !self.audio_player.has_loaded_audio()
+            || !self.is_loaded_audio_matching_current_shot()
+            || self.is_current_shot_audio_cache_stale();
+        if need_reload {
+            self.refresh_shot_audio_player();
+        }
+    }
+
+    /// Invalidate in-memory and on-disk per-shot / chapter audio caches after an external or
+    /// merged audio/timeline change (`shots[].lines`, offsets, WAVs, duration, BGM, speakers).
+    pub(crate) fn invalidate_audio_caches_after_external_change(&mut self) {
+        self.review.audio_wav_cache_key.clear();
+        self.v0.waveform_cache_gen = None;
+        self.bgm_ui.chapter_mix_input_key = None;
+        self.v0.chapter_audio_loaded = false;
+        self.async_ui.audio_player_dirty = true;
+        if !self.is_demo {
+            let preview_dir = self.workspace_dir.join("work").join("preview_audio");
+            purge_stale_shot_mix_files(&preview_dir, None);
+        }
+    }
+
+    /// Returns `true` if a 3-way external disk merge changed any audio mix input compared to
+    /// `merge_base` (catching external `shots[].lines`, offsets, speakers, WAVs, or BGM edits).
+    pub(crate) fn did_merged_project_change_audio(
+        &self,
+        merge_base: Option<&vcue_model::ProjectV4>,
+    ) -> bool {
+        let (vg, bg) = self.v0_track_linear_gains();
+        let base_key = merge_base.and_then(|b| {
+            crate::v4_shot_audio_mix::compute_project_chapter_mix_input_key(
+                &self.workspace_dir,
+                b,
+                vg,
+                bg,
+            )
+            .map(|(k, _)| k)
+        });
+        base_key != self.current_chapter_mix_input_key()
     }
 
     /// Ensure the active review audio (full chapter mix in Watch continuous mode, or per-shot
@@ -227,22 +289,7 @@ impl WorkbenchState {
         self.bgm_preview_playing = false;
         self.bgm_ui.is_chapter_mix = false;
         self.async_ui.chapter_mix_worker.cancel();
-        let expected_shot = self.current_shot().map(|s| format!("shot_{}_mix.wav", s.id));
-        let loaded_matches_shot = expected_shot.as_deref().is_some_and(|fname| {
-            self.audio_player
-                .loaded_wav_path()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                == Some(fname)
-        });
-        let need_reload = self.v0.chapter_audio_loaded
-            || self.async_ui.audio_player_dirty
-            || !self.audio_player.has_loaded_audio()
-            || !loaded_matches_shot
-            || self.is_current_shot_audio_cache_stale();
-        if need_reload {
-            self.refresh_shot_audio_player();
-        }
+        self.ensure_current_shot_audio_loaded();
         if self.audio_player.has_loaded_audio() {
             self.audio_player.set_muted(self.audio_muted);
             let _ = self.audio_player.play_from_frame(self.playhead_frame);
@@ -292,11 +339,10 @@ impl WorkbenchState {
         if in_mem_hit || on_disk_hit {
             self.async_ui.chapter_mix_worker.cancel();
             if on_disk_hit {
-                self.bgm_ui.chapter_mix_input_key = Some(input_key);
+                self.bgm_ui.chapter_mix_input_key = Some(input_key.clone());
                 self.bgm_ui.chapter_mix_track_key = Some(track_key);
                 self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
             }
-            Self::cleanup_stale_chapter_mix_files(&mix_path);
             let already_loaded = self.v0.chapter_audio_loaded
                 && self
                     .audio_player
@@ -314,6 +360,7 @@ impl WorkbenchState {
                 self.audio_player.set_muted(self.audio_muted);
                 let _ = self.audio_player.play_from_frame(start_global);
             }
+            Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&input_key));
             return;
         }
 
@@ -355,16 +402,16 @@ impl WorkbenchState {
         )
         .unwrap_or(false)
         {
-            self.bgm_ui.chapter_mix_input_key = Some(input_key);
+            self.bgm_ui.chapter_mix_input_key = Some(input_key.clone());
             self.bgm_ui.chapter_mix_track_key = Some(track_key);
             self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
-            Self::cleanup_stale_chapter_mix_files(&mix_path);
             if self.audio_player.load_wav(&mix_path).is_ok() {
                 self.v0.chapter_audio_loaded = true;
                 self.async_ui.audio_player_dirty = false;
                 self.audio_player.set_muted(self.audio_muted);
                 let _ = self.audio_player.play_from_frame(start_global);
             }
+            Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&input_key));
         }
     }
 
@@ -425,8 +472,8 @@ impl WorkbenchState {
         }
     }
 
-    /// Returns `true` when the currently selected shot's cached `shot_<id>_mix.wav` key no
-    /// longer matches live project audio/BGM/God-speech/track inputs.
+    /// Returns `true` when the currently selected shot's cached `shot_<id>_mix.wav` key or
+    /// on-disk sidecar/WAV no longer matches live project audio/BGM/God-speech/track inputs.
     pub(crate) fn is_current_shot_audio_cache_stale(&self) -> bool {
         let Some(shot_id) = self.current_shot().map(|s| s.id.as_str()) else {
             return false;
@@ -439,6 +486,14 @@ impl WorkbenchState {
             vg,
             bg,
         );
-        self.review.audio_wav_cache_key.get(shot_id).map(String::as_str) != live_key.as_deref()
+        if self.review.audio_wav_cache_key.get(shot_id).map(String::as_str) != live_key.as_deref() {
+            return true;
+        }
+        !is_shot_audio_mix_on_disk_fresh(
+            &self.workspace_dir,
+            &self.project,
+            shot_id,
+            live_key.as_deref(),
+        )
     }
 }

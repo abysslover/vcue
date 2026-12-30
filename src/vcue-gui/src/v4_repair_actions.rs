@@ -545,8 +545,8 @@ impl WorkbenchState {
         self.bgm_preview_playing = false;
         self.bgm_ui.is_chapter_mix = false;
         self.async_ui.chapter_mix_worker.cancel();
-        if (self.v0.chapter_audio_loaded || self.async_ui.audio_player_dirty) && !self.is_demo {
-            self.refresh_shot_audio_player();
+        if !self.is_demo {
+            self.ensure_current_shot_audio_loaded();
         }
         self.playing = true;
         let _ = self

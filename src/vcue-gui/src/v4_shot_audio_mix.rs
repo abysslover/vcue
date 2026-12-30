@@ -6,7 +6,10 @@
 //!   also match export accurately.
 
 use crate::async_media::write_chapter_mix_atomic;
-use crate::v4_chapter_audio::{compute_audio_mix_input_key, is_valid_cached_chapter_mix_wav};
+use crate::async_media_ops::file_mtime_and_len;
+use crate::v4_chapter_audio::{
+    compute_audio_mix_input_key, is_process_alive, is_valid_cached_chapter_mix_wav,
+};
 use crate::workspace::resolve_workspace_path;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -21,6 +24,178 @@ use vcue_core::{
 use vcue_model::ProjectV4;
 
 static SLICE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const SHOT_MIX_SIDECAR_VERSION: &str = "v1";
+
+pub(crate) fn shot_mix_wav_path(workspace_dir: &Path, shot_id: &str) -> PathBuf {
+    workspace_dir
+        .join("work")
+        .join("preview_audio")
+        .join(format!("shot_{shot_id}_mix.wav"))
+}
+
+pub(crate) fn shot_mix_key_sidecar_path(mix_path: &Path) -> PathBuf {
+    let fname = mix_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("shot_mix.wav");
+    mix_path.with_file_name(format!(".{fname}.key"))
+}
+
+fn read_shot_mix_sidecar(mix_path: &Path) -> Option<(String, u64, u64)> {
+    let raw = fs::read_to_string(shot_mix_key_sidecar_path(mix_path)).ok()?;
+    let mut lines = raw.lines();
+    if lines.next()? != SHOT_MIX_SIDECAR_VERSION {
+        return None;
+    }
+    let key = lines.next()?.to_string();
+    let mtime_nanos = lines.next()?.parse::<u64>().ok()?;
+    let file_len = lines.next()?.parse::<u64>().ok()?;
+    if key.is_empty() || lines.next().is_some() {
+        return None;
+    }
+    Some((key, mtime_nanos, file_len))
+}
+
+fn write_shot_mix_key_sidecar_atomic(mix_path: &Path, key: &str) {
+    let Some((mtime_nanos, file_len)) = file_mtime_and_len(mix_path) else {
+        return;
+    };
+    let sidecar = shot_mix_key_sidecar_path(mix_path);
+    let seq = SLICE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let sname = sidecar
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(".shot_mix.wav.key");
+    let tmp = sidecar.with_file_name(format!("{sname}.tmp.{}.{seq}", std::process::id()));
+    let body = format!("{SHOT_MIX_SIDECAR_VERSION}\n{key}\n{mtime_nanos}\n{file_len}\n");
+    if fs::write(&tmp, body).is_ok() {
+        if fs::rename(&tmp, &sidecar).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+pub(crate) fn remove_shot_mix_and_sidecar(mix_path: &Path) {
+    let _ = fs::remove_file(mix_path);
+    let _ = fs::remove_file(shot_mix_key_sidecar_path(mix_path));
+}
+
+/// Validate that an on-disk `shot_<id>_mix.wav` matches `expected_key`, its sidecar `(mtime, len)`
+/// stamp, and a valid 48 kHz WAV header with `expected_frames_48k` frames. Rejects any stale file
+/// from an earlier session, prior `shots[].lines` layout, or external overwrite.
+pub(crate) fn is_valid_cached_shot_mix_wav(
+    mix_path: &Path,
+    expected_key: &str,
+    expected_frames_48k: usize,
+) -> bool {
+    if !mix_path.is_file() {
+        return false;
+    }
+    let Some((stored_key, stored_mtime, stored_len)) = read_shot_mix_sidecar(mix_path) else {
+        return false;
+    };
+    if stored_key != expected_key {
+        return false;
+    }
+    let Some((actual_mtime, actual_len)) = file_mtime_and_len(mix_path) else {
+        return false;
+    };
+    if actual_mtime != stored_mtime || actual_len != stored_len {
+        return false;
+    }
+    let expected = (expected_frames_48k as u64).max(1);
+    read_wav_header(mix_path)
+        .is_ok_and(|h| h.sample_rate == 48_000 && h.total_frames.abs_diff(expected) <= 2)
+}
+
+/// Returns `true` when `shot_<id>_mix.wav` on disk is verified fresh for `live_key` (or when
+/// the shot has no audible source and no stale file exists).
+pub(crate) fn is_shot_audio_mix_on_disk_fresh(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    shot_id: &str,
+    live_key: Option<&str>,
+) -> bool {
+    let mix_path = shot_mix_wav_path(workspace_dir, shot_id);
+    let Some(key) = live_key else {
+        return !mix_path.exists();
+    };
+    let Some(span) = project
+        .computed_shot_spans()
+        .into_iter()
+        .find(|s| s.shot_id == shot_id)
+    else {
+        return false;
+    };
+    let fps = project.chapter.fps.max(1) as f64;
+    let frames_48k =
+        (((span.duration_frames.max(1) as f64) / fps).max(0.2) * 48_000.0).round() as usize;
+    is_valid_cached_shot_mix_wav(&mix_path, key, frames_48k.max(1))
+}
+
+fn parse_dead_pid_from_shot_tmp(name: &str) -> Option<u32> {
+    if !name.starts_with(".shot_") {
+        return None;
+    }
+    let suffix = if let Some((_, s)) = name.split_once(".wav.tmp.") {
+        s
+    } else if let Some((_, s)) = name.split_once(".key.tmp.") {
+        s
+    } else if let Some((_, s)) = name.split_once(".tmp.") {
+        s.strip_suffix(".wav").unwrap_or(s)
+    } else {
+        return None;
+    };
+    let mut parts = suffix.split('.');
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let _seq = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() || pid == 0 {
+        return None;
+    }
+    Some(pid)
+}
+
+/// Purge stale `shot_*_mix.wav` files (and orphaned sidecars / dead-PID shot temp files) from
+/// `work/preview_audio/`. When `valid_chap_key` is `Some(k)`, keeps only shot mixes whose on-disk
+/// sidecar is verified fresh for `chap:{k}:`; when `None`, purges all cached `shot_*_mix.wav`.
+pub(crate) fn purge_stale_shot_mix_files(preview_dir: &Path, valid_chap_key: Option<&str>) {
+    let Ok(entries) = fs::read_dir(preview_dir) else {
+        return;
+    };
+    let my_pid = std::process::id();
+    let keep_prefix = valid_chap_key.map(|k| format!("chap:{k}:"));
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with("shot_") && name.ends_with("_mix.wav") {
+            let keep = keep_prefix.as_deref().is_some_and(|prefix| {
+                read_shot_mix_sidecar(&path).is_some_and(|(k, mt, len)| {
+                    k.starts_with(prefix) && file_mtime_and_len(&path) == Some((mt, len))
+                })
+            });
+            if !keep {
+                remove_shot_mix_and_sidecar(&path);
+            }
+            continue;
+        }
+        if name.starts_with(".shot_") && name.ends_with("_mix.wav.key") {
+            let wav_name = name.trim_start_matches('.').trim_end_matches(".key");
+            if !preview_dir.join(wav_name).is_file() {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if let Some(pid) = parse_dead_pid_from_shot_tmp(name) {
+            if pid != my_pid && !is_process_alive(pid) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
 
 /// Shift chapter-timeline God-speech / dip `BgmMuteWindow`s into window-local milliseconds
 /// `[0, win_dur_ms]`, preserving fade-out/fade-in ramps cleanly across window boundaries.
@@ -173,12 +348,12 @@ fn shot_has_any_audible_source(
     false
 }
 
-fn find_valid_chapter_mix_on_disk(
+pub(crate) fn compute_project_chapter_mix_input_key(
     workspace_dir: &Path,
     project: &ProjectV4,
     voice_gain: f32,
     bgm_gain: f32,
-) -> Option<(String, PathBuf)> {
+) -> Option<(String, f64)> {
     let spans = project.computed_shot_spans();
     if spans.is_empty() {
         return None;
@@ -251,6 +426,17 @@ fn find_valid_chapter_mix_on_disk(
         return None;
     }
     let key = compute_audio_mix_input_key(total_sec, &voice_spans, &bgm_spans, voice_gain, bgm_gain);
+    Some((key, total_sec))
+}
+
+fn find_valid_chapter_mix_on_disk(
+    workspace_dir: &Path,
+    project: &ProjectV4,
+    voice_gain: f32,
+    bgm_gain: f32,
+) -> Option<(String, PathBuf)> {
+    let (key, total_sec) =
+        compute_project_chapter_mix_input_key(workspace_dir, project, voice_gain, bgm_gain)?;
     let path = workspace_dir
         .join("work")
         .join("preview_audio")
@@ -489,6 +675,7 @@ pub(crate) fn prepare_shot_audio_preview_wav_cached(
 ) -> Option<PathBuf> {
     let all_spans = project.computed_shot_spans();
     let span = all_spans.iter().find(|s| s.shot_id == shot_id)?;
+    let mix_path = shot_mix_wav_path(workspace_dir, shot_id);
     if !shot_has_any_audible_source(
         workspace_dir,
         project,
@@ -496,13 +683,10 @@ pub(crate) fn prepare_shot_audio_preview_wav_cached(
         span.start_frame,
         span.end_frame,
     ) {
+        cache_keys.remove(shot_id);
+        remove_shot_mix_and_sidecar(&mix_path);
         return None;
     }
-
-    let mix_path = workspace_dir
-        .join("work")
-        .join("preview_audio")
-        .join(format!("shot_{shot_id}_mix.wav"));
     let fps = project.chapter.fps.max(1) as f64;
 
     if let Some((chap_key, chap_wav)) =
@@ -511,13 +695,16 @@ pub(crate) fn prepare_shot_audio_preview_wav_cached(
         let start_48k = ((span.start_frame as f64) * 48_000.0 / fps).round() as u64;
         let frames_48k =
             (((span.duration_frames.max(1) as f64) / fps).max(0.2) * 48_000.0).round() as usize;
+        let expected_frames = frames_48k.max(1);
         let key = format!("chap:{chap_key}:{shot_id}:{start_48k}:{frames_48k}");
-        if cache_keys.get(shot_id).map(String::as_str) == Some(key.as_str()) && mix_path.is_file() {
+        if is_valid_cached_shot_mix_wav(&mix_path, &key, expected_frames) {
+            cache_keys.insert(shot_id.to_string(), key);
             return Some(mix_path);
         }
-        if slice_wav_range_atomic(&chap_wav, start_48k, frames_48k.max(1), &mix_path)
+        if slice_wav_range_atomic(&chap_wav, start_48k, expected_frames, &mix_path)
             .unwrap_or(false)
         {
+            write_shot_mix_key_sidecar_atomic(&mix_path, &key);
             cache_keys.insert(shot_id.to_string(), key);
             return Some(mix_path);
         }
@@ -525,9 +712,8 @@ pub(crate) fn prepare_shot_audio_preview_wav_cached(
 
     let padded =
         collect_padded_shot_window_inputs(workspace_dir, project, shot_id, voice_gain, bgm_gain)?;
-    if cache_keys.get(shot_id).map(String::as_str) == Some(padded.key.as_str())
-        && mix_path.is_file()
-    {
+    if is_valid_cached_shot_mix_wav(&mix_path, &padded.key, padded.shot_frames_48k) {
+        cache_keys.insert(shot_id.to_string(), padded.key);
         return Some(mix_path);
     }
 
@@ -543,6 +729,7 @@ pub(crate) fn prepare_shot_audio_preview_wav_cached(
         )
         .ok()?;
         if wrote {
+            write_shot_mix_key_sidecar_atomic(&mix_path, &padded.key);
             cache_keys.insert(shot_id.to_string(), padded.key);
             return Some(mix_path);
         }
@@ -577,6 +764,7 @@ pub(crate) fn prepare_shot_audio_preview_wav_cached(
     .unwrap_or(false);
     let _ = fs::remove_file(&pad_tmp);
     if sliced {
+        write_shot_mix_key_sidecar_atomic(&mix_path, &padded.key);
         cache_keys.insert(shot_id.to_string(), padded.key);
         Some(mix_path)
     } else {

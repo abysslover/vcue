@@ -477,12 +477,7 @@ impl WorkbenchState {
             match self.seam_loop {
                 crate::state::SeamLoopMode::Before { start, end }
                 | crate::state::SeamLoopMode::After { start, end } => {
-                    if self.async_ui.audio_player_dirty
-                        || !self.audio_player.has_loaded_audio()
-                        || self.v0.chapter_audio_loaded
-                    {
-                        self.refresh_shot_audio_player();
-                    }
+                    self.ensure_current_shot_audio_loaded();
                     let _ = self
                         .audio_player
                         .play_loop_frames(start, end.saturating_add(1));

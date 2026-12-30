@@ -500,6 +500,8 @@ impl WorkbenchState {
             }
         };
         self.async_ui.fsync_worker.request(sync_paths);
+        let merged_audio_changed = merged_disk_proj.is_some()
+            && self.did_merged_project_change_audio(merge_base.as_ref());
         if let (Some(base), Some(disk_proj)) = (merge_base, merged_disk_proj) {
             if base != disk_proj {
                 self.record_external_diff_for_history(base, disk_proj);
@@ -527,11 +529,11 @@ impl WorkbenchState {
             self.retain_valid_take_hash_cache();
             self.retain_valid_proxy_caches();
             self.proxy_prefetcher.reset();
-            self.review.audio_wav_cache_key.clear();
-            self.v0.waveform_cache_gen = None;
-            self.bgm_ui.chapter_mix_input_key = None;
             self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
             self.candidate_files = scan_candidate_videos(&self.workspace_dir);
+        }
+        if merged_audio_changed || shot_order_changed || shot_changed {
+            self.invalidate_audio_caches_after_external_change();
         }
         if shot_order_changed || shot_changed {
             let preserved_frame = prev_playhead.min(self.current_shot_frames().saturating_sub(1));
@@ -701,9 +703,7 @@ impl WorkbenchState {
         self.proxy_prefetcher.reset();
         let audio_changed = prev_mix_key != self.current_chapter_mix_input_key();
         if audio_changed {
-            self.review.audio_wav_cache_key.clear();
-            self.v0.waveform_cache_gen = None;
-            self.bgm_ui.chapter_mix_input_key = None;
+            self.invalidate_audio_caches_after_external_change();
         }
         self.v0.fallback_blocking_shot_id = None;
         self.v0.fallback_blocking_frame = None;

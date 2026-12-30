@@ -8,7 +8,9 @@ use crate::v4_chapter_audio::{
     cleanup_dead_pid_chapter_mix_temps, compute_audio_mix_input_key,
     is_valid_cached_chapter_mix_wav,
 };
-use crate::v4_shot_audio_mix::prepare_shot_audio_preview_wav_cached;
+use crate::v4_shot_audio_mix::{
+    prepare_shot_audio_preview_wav_cached, purge_stale_shot_mix_files,
+};
 use crate::workspace::resolve_workspace_path;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -340,7 +342,7 @@ impl WorkbenchState {
             .join(format!("chapter_bgm_preview_mix_{prefix}.wav"))
     }
 
-    pub(crate) fn cleanup_stale_chapter_mix_files(keep_path: &Path) {
+    pub(crate) fn cleanup_stale_chapter_mix_files(keep_path: &Path, valid_chap_key: Option<&str>) {
         let Some(parent) = keep_path.parent() else {
             return;
         };
@@ -360,6 +362,7 @@ impl WorkbenchState {
             }
         }
         cleanup_dead_pid_chapter_mix_temps(parent);
+        purge_stale_shot_mix_files(parent, valid_chap_key);
     }
 
     pub(crate) fn collect_chapter_audio_mix_inputs(
@@ -487,10 +490,10 @@ impl WorkbenchState {
             return false;
         };
         if self.current_chapter_mix_input_key().as_deref() == Some(done.input_key.as_str()) {
+            let done_key = done.input_key.clone();
             self.bgm_ui.chapter_mix_input_key = Some(done.input_key);
             self.bgm_ui.chapter_mix_track_key = Some(done.track_key);
             self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
-            Self::cleanup_stale_chapter_mix_files(&mix_path);
             if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
                 self.async_ui.audio_player_dirty = true;
                 self.v0.chapter_audio_loaded = false;
@@ -503,6 +506,7 @@ impl WorkbenchState {
                         &[("piece", &self.bgm_ui.preview_label), ("pos", &pos)],
                     );
                 }
+                Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&done_key));
                 return true;
             }
             if self.playing
@@ -527,8 +531,10 @@ impl WorkbenchState {
                         ],
                     );
                 }
+                Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&done_key));
                 return true;
             }
+            Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&done_key));
             return false;
         }
         if self.bgm_ui.chapter_mix_path.as_deref() != Some(mix_path.as_path()) {
@@ -559,6 +565,10 @@ impl WorkbenchState {
         self.bgm_ui.chapter_mix_track_key = None;
         self.v0.chapter_audio_loaded = false;
         self.review.audio_wav_cache_key.clear();
+        if !self.is_demo {
+            let preview_dir = self.workspace_dir.join("work").join("preview_audio");
+            purge_stale_shot_mix_files(&preview_dir, None);
+        }
         if self.bgm_preview_playing && self.bgm_ui.is_chapter_mix {
             let ratio = if self.bgm_preview_dur_sec > 0.0 {
                 (self.bgm_preview_pos_sec / self.bgm_preview_dur_sec).clamp(0.0, 1.0) as f32
@@ -643,11 +653,10 @@ impl WorkbenchState {
             if cache_hit {
                 self.async_ui.chapter_mix_worker.cancel();
                 if on_disk_hit {
-                    self.bgm_ui.chapter_mix_input_key = Some(input_key);
+                    self.bgm_ui.chapter_mix_input_key = Some(input_key.clone());
                     self.bgm_ui.chapter_mix_track_key = Some(track_key);
                     self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
                 }
-                Self::cleanup_stale_chapter_mix_files(&mix_path);
                 let already_loaded_mix = self.bgm_ui.is_chapter_mix
                     && self
                         .audio_player
@@ -663,6 +672,7 @@ impl WorkbenchState {
                 } else {
                     let _ = self.audio_player.play_from_frame(target_frame);
                 }
+                Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&input_key));
             } else {
                 let heavy_mix = mix_total_sec > 30.0 || (voice_spans.len() + bgm_spans.len()) > 8;
                 if heavy_mix {
@@ -694,14 +704,14 @@ impl WorkbenchState {
                     )
                     .unwrap_or(false)
                     {
-                        self.bgm_ui.chapter_mix_input_key = Some(input_key);
+                        self.bgm_ui.chapter_mix_input_key = Some(input_key.clone());
                         self.bgm_ui.chapter_mix_track_key = Some(track_key);
                         self.bgm_ui.chapter_mix_path = Some(mix_path.clone());
-                        Self::cleanup_stale_chapter_mix_files(&mix_path);
                         if self.audio_player.load_wav(&mix_path).is_ok() {
                             self.audio_player.set_muted(self.audio_muted);
                             let _ = self.audio_player.play_from_frame(target_frame);
                         }
+                        Self::cleanup_stale_chapter_mix_files(&mix_path, Some(&input_key));
                     }
                 }
             }

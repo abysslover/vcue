@@ -504,12 +504,8 @@ impl WorkbenchState {
             match self.seam_loop {
                 SeamLoopMode::Before { start, end } | SeamLoopMode::After { start, end } => {
                     self.async_ui.chapter_mix_worker.cancel();
-                    if (self.async_ui.audio_player_dirty
-                        || !self.audio_player.has_loaded_audio()
-                        || self.v0.chapter_audio_loaded)
-                        && !self.is_demo
-                    {
-                        self.refresh_shot_audio_player();
+                    if !self.is_demo {
+                        self.ensure_current_shot_audio_loaded();
                     }
                     let _ = self
                         .audio_player

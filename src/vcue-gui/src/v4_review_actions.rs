@@ -400,7 +400,11 @@ impl WorkbenchState {
             self.sync_repair_bounds_for_current_shot();
             self.refresh_selected_shot_first_frames();
             if self.wants_continuous_chapter_audio() {
-                if self.v0.chapter_audio_loaded && self.audio_player.has_loaded_audio() {
+                let chapter_fresh = self.v0.chapter_audio_loaded
+                    && self.audio_player.has_loaded_audio()
+                    && self.bgm_ui.chapter_mix_input_key.as_deref()
+                        == self.current_chapter_mix_input_key().as_deref();
+                if chapter_fresh {
                     self.audio_player.seek_frame(g);
                 } else {
                     self.audio_player.clear_source();
