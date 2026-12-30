@@ -126,6 +126,7 @@ fn walk_component_files(dir: &Path, base: &Path, out: &mut Vec<String>) {
 /// Key contract-isolation rule:
 /// - `surface_hash` hashes `Cargo.toml`, `SPEC.md`, `pub` surfaces of `src/**/*.rs`, and dependency `surface_hash`es.
 /// - `content_hash` hashes ALL files in the component plus dependency **`surface_hash`es** (NOT dependency `content_hash`es!).
+///
 /// Therefore, editing a private implementation inside dependency `A` changes `A.content_hash`, keeps `A.surface_hash`
 /// identical, and keeps dependent `B.content_hash` identical so `B` is skipped by `cargo xtask test --stale`!
 pub fn hash_component(root: &Path, name: &str, toolchain: &str) -> Result<ComponentHash, String> {
@@ -401,45 +402,97 @@ pub fn parse_test_counts(stdout: &str) -> (u64, u64, u64) {
     (passed, failed, ignored)
 }
 
-/// Compile tests separately (so compiler RSS is excluded), then execute each test binary
-/// measuring peak RSS and wall time against component budget.
-pub fn run_component_tests(root: &Path, c: &Component) -> Result<RunResult, String> {
+/// Compile test binaries for one or more components in a single Cargo invocation
+/// (eliminating Cargo lock contention and enabling parallel compilation across stale components).
+pub fn compile_components_tests_batch(
+    root: &Path,
+    components: &[&Component],
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    if components.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let manifest = root.join("Cargo.toml");
-    // Step 1: compile tests (`--no-run --message-format=json`)
-    let build_out = Command::new("cargo")
-        .arg("test")
-        .arg("--manifest-path")
-        .arg(&manifest)
-        .arg("-p")
-        .arg(&c.name)
-        .arg("--no-run")
+    let mut cmd = Command::new("cargo");
+    cmd.arg("test").arg("--manifest-path").arg(&manifest);
+    if root.join("Cargo.lock").is_file() {
+        cmd.arg("--locked");
+    }
+    for c in components {
+        cmd.arg("-p").arg(&c.name);
+    }
+    cmd.arg("--no-run")
         .arg("--message-format=json")
+        .current_dir(root);
+
+    let build_out = cmd
         .output()
-        .map_err(|e| format!("{}: cargo test --no-run failed: {e}", c.name))?;
+        .map_err(|e| format!("cargo test --no-run failed: {e}"))?;
     if !build_out.status.success() {
         return Err(format!(
-            "{}: test compile failed:\n{}",
-            c.name,
+            "component test compile failed:\n{}",
             String::from_utf8_lossy(&build_out.stderr)
         ));
     }
 
-    let mut executables = Vec::new();
+    let mut manifest_to_name: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
+    let mut by_component: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in components {
+        let m = c.dir.join("Cargo.toml");
+        let canon = std::fs::canonicalize(&m).unwrap_or(m);
+        manifest_to_name.insert(canon, c.name.clone());
+        by_component.insert(c.name.clone(), Vec::new());
+    }
+
     for line in String::from_utf8_lossy(&build_out.stdout).lines() {
-        if let Ok(msg) = serde_json::from_str::<Value>(line) {
-            if msg["reason"].as_str() == Some("compiler-artifact")
-                && msg["profile"]["test"].as_bool() == Some(true)
-            {
-                if let Some(exe) = msg["executable"].as_str() {
-                    executables.push(exe.to_string());
-                }
-            }
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if msg["reason"].as_str() != Some("compiler-artifact")
+            || msg["profile"]["test"].as_bool() != Some(true)
+        {
+            continue;
+        }
+        let Some(exe) = msg["executable"].as_str() else {
+            continue;
+        };
+        let matched = msg["manifest_path"]
+            .as_str()
+            .and_then(|mp| {
+                let p = Path::new(mp);
+                let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                manifest_to_name.get(&canon).cloned()
+            })
+            .or_else(|| {
+                let pkg_id = msg["package_id"].as_str().unwrap_or("");
+                components
+                    .iter()
+                    .find(|c| {
+                        pkg_id.contains(&format!("#{}@", c.name))
+                            || pkg_id.starts_with(&format!("{} ", c.name))
+                    })
+                    .map(|c| c.name.clone())
+            });
+        if let Some(comp_name) = matched {
+            by_component
+                .entry(comp_name)
+                .or_default()
+                .push(exe.to_string());
         }
     }
 
+    Ok(by_component)
+}
+
+/// Execute pre-compiled test binaries for a single component, measuring peak RSS and wall time
+/// against the component's declared budget.
+pub fn run_compiled_component_tests(
+    root: &Path,
+    c: &Component,
+    executables: &[String],
+) -> Result<RunResult, String> {
     let mut run = RunResult::default();
     for exe in executables {
-        let mut cmd = Command::new(&exe);
+        let mut cmd = Command::new(exe);
         cmd.current_dir(root);
         let (out, wall_s, peak_mib) = run_and_measure(&mut cmd)?;
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -475,4 +528,12 @@ pub fn run_component_tests(root: &Path, c: &Component) -> Result<RunResult, Stri
         ));
     }
     Ok(run)
+}
+
+/// Compile tests separately (so compiler RSS is excluded), then execute each test binary
+/// measuring peak RSS and wall time against component budget.
+pub fn run_component_tests(root: &Path, c: &Component) -> Result<RunResult, String> {
+    let compiled = compile_components_tests_batch(root, &[c])?;
+    let executables = compiled.get(&c.name).map(Vec::as_slice).unwrap_or(&[]);
+    run_compiled_component_tests(root, c, executables)
 }
