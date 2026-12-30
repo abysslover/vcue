@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
-pub use crate::proxy_decoder::{ProxyDecoder, ProxyFrame};
+pub use crate::proxy_decoder::{
+    kill_tracked_process_group, ProxyDecoder, ProxyFrame, StreamingProxyDecoder,
+    STREAM_MAX_FORWARD_DRAIN_FRAMES,
+};
 
 /// Standard proxy preview width for lightweight GUI scrubbing/playback.
 pub const PROXY_WIDTH: u32 = 672;
@@ -602,8 +605,9 @@ pub fn extract_anchor_candidates_with_in_frame(
     Ok((before_out, after_out))
 }
 
-/// Stream continuously through `0..total_frames` in rolling 24-frame `672x384` proxy windows,
-/// measuring core process `VmRSS` / `VmHWM` and peak ring-buffer bytes to confirm `<= 100 MiB`.
+/// Stream continuously through `0..total_frames` in rolling 24-frame `672x384` proxy windows
+/// using a single persistent [`StreamingProxyDecoder`], measuring core process `VmRSS` / `VmHWM`
+/// and peak ring-buffer bytes to confirm `<= 100 MiB`.
 pub fn measure_playback_rss_profile(
     ffmpeg_bin: &Path,
     video_path: &Path,
@@ -611,6 +615,7 @@ pub fn measure_playback_rss_profile(
     total_frames: u32,
 ) -> Result<PlaybackRssReport, SpliceError> {
     let chunk = DEFAULT_PROXY_RING_FRAMES as u32;
+    let mut streamer = StreamingProxyDecoder::new(ffmpeg_bin);
     let mut cursor = 0u32;
     let mut windows_decoded = 0usize;
     let mut frames_decoded = 0u32;
@@ -620,17 +625,27 @@ pub fn measure_playback_rss_profile(
 
     while cursor < total_frames {
         let count = (total_frames - cursor).min(chunk);
-        let win = decode_proxy_window(
-            ffmpeg_bin,
+        let frames = streamer.decode_window(
             video_path,
-            fps,
+            total_frames,
+            0,
             cursor,
             count,
             PROXY_WIDTH,
             PROXY_HEIGHT,
-            DEFAULT_PROXY_RING_MAX_BYTES,
         )?;
-        let got = win.end_frame.saturating_sub(win.start_frame);
+        let mut ring = FrameRingBuffer::new(DEFAULT_PROXY_RING_FRAMES, DEFAULT_PROXY_RING_MAX_BYTES);
+        let got = frames.len() as u32;
+        for pf in frames {
+            ring.push(pf.frame_index, pf.into_rgb_frame());
+        }
+        let win = ProxyFrameWindow {
+            ring,
+            start_frame: cursor,
+            end_frame: cursor.saturating_add(got),
+            video_path: video_path.to_path_buf(),
+            fps: fps.max(1),
+        };
         peak_ring_bytes = peak_ring_bytes.max(win.ring.peak_bytes());
         peak_rss_kib = peak_rss_kib.max(read_process_rss_kib());
         hwm_rss_kib = hwm_rss_kib.max(read_process_hwm_kib());
@@ -642,6 +657,7 @@ pub fn measure_playback_rss_profile(
         }
         cursor = cursor.saturating_add(count);
     }
+    streamer.kill_and_close();
 
     Ok(PlaybackRssReport {
         video_path: video_path.to_path_buf(),

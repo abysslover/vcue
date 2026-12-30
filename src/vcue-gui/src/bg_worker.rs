@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use vcue_core::{
@@ -20,9 +20,10 @@ use vcue_core::{
 };
 use vcue_model::{sha256_file, FileRef, ProjectV4, QualityTier, Recipe, RepairAfter, Take, TakeOrigin};
 use vcue_splice::{
-    extract_anchor_candidates_with_in_frame, find_ffmpeg_bin, synthesize_repair_bridge_mp4,
-    synthesize_shot_mp4, AnchorCandidateFrame, ProxyDecoder, ProxyFrame, SpliceError,
-    SynthTierStyle, SynthVisualSpec, PROXY_HEIGHT, PROXY_WIDTH,
+    extract_anchor_candidates_with_in_frame, find_ffmpeg_bin, kill_tracked_process_group,
+    synthesize_repair_bridge_mp4, synthesize_shot_mp4, AnchorCandidateFrame, ProxyFrame,
+    SpliceError, StreamingProxyDecoder, SynthTierStyle, SynthVisualSpec, PROXY_HEIGHT,
+    PROXY_WIDTH, STREAM_MAX_FORWARD_DRAIN_FRAMES,
 };
 
 pub const PREFETCH_CHUNK_FRAMES: u32 = 8;
@@ -46,6 +47,7 @@ struct PrefetchRequest {
 
 enum PrefetchCmd {
     Decode(PrefetchRequest),
+    Reset,
     Shutdown,
 }
 
@@ -69,8 +71,8 @@ impl PrefetchDone {
     }
 }
 
-/// Dedicated single-thread proxy window prefetcher with instant generation cancellation
-/// and background SHA-256 verification (never hashing or decoding on the UI thread).
+/// Dedicated single-thread persistent streaming proxy prefetcher with instant generation
+/// cancellation and background SHA-256 verification (never hashing or decoding on UI thread).
 pub(crate) struct ProxyPrefetcher {
     tx: Option<Sender<PrefetchCmd>>,
     rx: Receiver<PrefetchDone>,
@@ -78,6 +80,7 @@ pub(crate) struct ProxyPrefetcher {
     gen_id: u64,
     req_id: u64,
     active_cancel: Option<Arc<AtomicBool>>,
+    active_decode_pid: Arc<Mutex<Option<u32>>>,
     in_flight: Option<(u64, String, PathBuf, u32, u32)>,
     test_delay_ms: Arc<AtomicU64>,
 }
@@ -88,28 +91,39 @@ impl ProxyPrefetcher {
         let (done_tx, done_rx) = mpsc::channel::<PrefetchDone>();
         let test_delay_ms = Arc::new(AtomicU64::new(0));
         let delay_worker = Arc::clone(&test_delay_ms);
+        let active_decode_pid = Arc::new(Mutex::new(None));
+        let pid_worker = Arc::clone(&active_decode_pid);
 
         let handle = thread::Builder::new()
             .name("vcue-proxy-prefetch".to_string())
             .spawn(move || {
+                let mut streamer: Option<StreamingProxyDecoder> = None;
                 while let Ok(cmd) = cmd_rx.recv() {
-                    let PrefetchCmd::Decode(mut req) = cmd else {
-                        break;
+                    let (mut pending_req, mut saw_reset, mut shutdown) = match cmd {
+                        PrefetchCmd::Decode(r) => (Some(r), false, false),
+                        PrefetchCmd::Reset => (None, true, false),
+                        PrefetchCmd::Shutdown => (None, false, true),
                     };
-                    // Coalesce queued requests: keep only the latest non-shutdown request.
-                    let mut shutdown = false;
-                    while let Ok(next_cmd) = cmd_rx.try_recv() {
-                        match next_cmd {
-                            PrefetchCmd::Decode(newer) => req = newer,
-                            PrefetchCmd::Shutdown => {
-                                shutdown = true;
-                                break;
+                    while !shutdown {
+                        match cmd_rx.try_recv() {
+                            Ok(PrefetchCmd::Decode(newer)) => pending_req = Some(newer),
+                            Ok(PrefetchCmd::Reset) => {
+                                saw_reset = true;
+                                pending_req = None;
                             }
+                            Ok(PrefetchCmd::Shutdown) => shutdown = true,
+                            Err(_) => break,
                         }
                     }
                     if shutdown {
                         break;
                     }
+                    if saw_reset {
+                        if let Some(s) = streamer.as_mut() {
+                            s.kill_and_close();
+                        }
+                    }
+                    let Some(req) = pending_req else { continue };
                     let dms = delay_worker.load(Ordering::Relaxed);
                     if dms > 0 {
                         sleep_with_cancel(Duration::from_millis(dms), &req.cancel);
@@ -118,134 +132,113 @@ impl ProxyPrefetcher {
                         continue;
                     }
                     if let Some((mtime_nanos, file_len, ref expected_sha)) = req.expected_sha256 {
-                        let hash_ok = sha256_file(&req.video_path)
-                            .map(|h| h == *expected_sha)
-                            .unwrap_or(false);
+                        let hash_ok = sha256_file(&req.video_path).map(|h| h == *expected_sha).unwrap_or(false);
                         if req.cancel.load(Ordering::SeqCst) {
                             continue;
                         }
                         if !hash_ok {
+                            if let Some(s) = streamer.as_mut() { s.kill_and_close(); }
                             let _ = done_tx.send(PrefetchDone::Tampered {
-                                gen_id: req.gen_id,
-                                req_id: req.req_id,
-                                take_id: req.take_id,
-                                video_path: req.video_path,
-                                mtime_nanos,
-                                file_len,
-                                expected_sha256: expected_sha.clone(),
+                                gen_id: req.gen_id, req_id: req.req_id, take_id: req.take_id,
+                                video_path: req.video_path, mtime_nanos, file_len, expected_sha256: expected_sha.clone(),
                             });
                             continue;
                         }
                     }
-                    let Ok(decoder) = ProxyDecoder::open_with_in_frame(
-                        &req.video_path,
-                        req.total_frames,
-                        req.in_frame,
-                    ) else {
-                        let _ = done_tx.send(PrefetchDone::Failed {
-                            gen_id: req.gen_id,
-                            req_id: req.req_id,
-                            take_id: req.take_id,
-                        });
-                        continue;
+                    let dec = match streamer.as_mut() {
+                        Some(s) => s,
+                        None => match StreamingProxyDecoder::open_default() {
+                            Ok(s) => streamer.insert(s.with_active_pid_slot(Arc::clone(&pid_worker))),
+                            Err(_) => {
+                                let _ = done_tx.send(PrefetchDone::Failed { gen_id: req.gen_id, req_id: req.req_id, take_id: req.take_id });
+                                continue;
+                            }
+                        },
                     };
-                    let decoder = decoder.with_dimensions(PROXY_WIDTH, PROXY_HEIGHT);
-                    match decoder.decode_window_cancellable(
-                        req.start_frame,
-                        req.count,
-                        Some(&req.cancel),
+                    match dec.decode_window_cancellable(
+                        &req.video_path, req.total_frames, req.in_frame, req.start_frame,
+                        req.count, PROXY_WIDTH, PROXY_HEIGHT, Some(&req.cancel),
                     ) {
                         Ok(frames) if !req.cancel.load(Ordering::SeqCst) && !frames.is_empty() => {
                             let _ = done_tx.send(PrefetchDone::Decoded {
-                                gen_id: req.gen_id,
-                                req_id: req.req_id,
-                                take_id: req.take_id,
-                                video_path: req.video_path,
-                                verified_hash: req.expected_sha256,
-                                in_frame: req.in_frame,
-                                start_frame: req.start_frame,
-                                frames,
+                                gen_id: req.gen_id, req_id: req.req_id, take_id: req.take_id,
+                                video_path: req.video_path, verified_hash: req.expected_sha256,
+                                in_frame: req.in_frame, start_frame: req.start_frame, frames,
                             });
                         }
                         _ if !req.cancel.load(Ordering::SeqCst) => {
-                            let _ = done_tx.send(PrefetchDone::Failed {
-                                gen_id: req.gen_id,
-                                req_id: req.req_id,
-                                take_id: req.take_id,
-                            });
+                            let _ = done_tx.send(PrefetchDone::Failed { gen_id: req.gen_id, req_id: req.req_id, take_id: req.take_id });
                         }
                         _ => {}
                     }
                 }
+                if let Some(mut s) = streamer.take() { s.kill_and_close(); }
             })
             .ok();
 
         Self {
-            tx: Some(cmd_tx),
-            rx: done_rx,
-            handle,
-            gen_id: 0,
-            req_id: 0,
-            active_cancel: None,
-            in_flight: None,
-            test_delay_ms,
+            tx: Some(cmd_tx), rx: done_rx, handle, gen_id: 0, req_id: 0,
+            active_cancel: None, active_decode_pid, in_flight: None, test_delay_ms,
         }
     }
 
     pub fn set_test_delay(&self, delay: Duration) {
-        self.test_delay_ms
-            .store(delay.as_millis() as u64, Ordering::Relaxed);
+        self.test_delay_ms.store(delay.as_millis() as u64, Ordering::Relaxed);
     }
 
-    pub fn current_gen_id(&self) -> u64 {
-        self.gen_id
+    pub fn current_gen_id(&self) -> u64 { self.gen_id }
+    pub fn current_req_id(&self) -> u64 { self.req_id }
+    pub fn is_busy(&self) -> bool { self.in_flight.is_some() }
+
+    fn cancel_active_decode_child(&self) {
+        kill_tracked_process_group(&self.active_decode_pid);
     }
 
-    pub fn current_req_id(&self) -> u64 {
-        self.req_id
-    }
-
-    pub fn is_busy(&self) -> bool {
-        self.in_flight.is_some()
-    }
-
-    /// Cancel any in-flight prefetch and bump generation (e.g., on shot/take change or scrub).
-    pub fn reset(&mut self) {
+    /// Bump generation and discard stale replies without tearing down an idle reusable stream.
+    pub fn bump_generation(&mut self) {
         self.gen_id = self.gen_id.saturating_add(1);
         self.req_id = self.req_id.saturating_add(1);
-        if let Some(ref c) = self.active_cancel {
-            c.store(true, Ordering::SeqCst);
+        if self.in_flight.is_some() {
+            if let Some(ref c) = self.active_cancel { c.store(true, Ordering::SeqCst); }
+            self.cancel_active_decode_child();
         }
         self.active_cancel = None;
         self.in_flight = None;
         while self.rx.try_recv().is_ok() {}
     }
 
+    /// Cancel any in-flight prefetch, kill any active/parked streaming `ffmpeg` child, and bump generation.
+    pub fn reset(&mut self) {
+        self.gen_id = self.gen_id.saturating_add(1);
+        self.req_id = self.req_id.saturating_add(1);
+        if let Some(ref c) = self.active_cancel { c.store(true, Ordering::SeqCst); }
+        self.cancel_active_decode_child();
+        self.active_cancel = None;
+        self.in_flight = None;
+        if let Some(ref tx) = self.tx { let _ = tx.send(PrefetchCmd::Reset); }
+        while self.rx.try_recv().is_ok() {}
+    }
+
     /// Request background hash verification (optional) + decode of `[start_frame, start_frame + count)`.
     #[allow(clippy::too_many_arguments)]
     pub fn request(
-        &mut self,
-        take_id: &str,
-        video_path: &Path,
-        expected_sha256: Option<(u64, u64, String)>,
-        total_frames: u32,
-        in_frame: u32,
-        start_frame: u32,
-        count: u32,
+        &mut self, take_id: &str, video_path: &Path, expected_sha256: Option<(u64, u64, String)>,
+        total_frames: u32, in_frame: u32, start_frame: u32, count: u32,
     ) {
-        if count == 0 {
-            return;
-        }
+        if count == 0 { return; }
+        let mut keep_streaming_in_flight = false;
         if let Some((_, ref tid, ref p, inf, sf)) = self.in_flight {
-            if tid == take_id && p == video_path && inf == in_frame && sf == start_frame {
-                return;
+            if tid == take_id && p == video_path && inf == in_frame {
+                if sf == start_frame { return; }
+                if start_frame > sf && start_frame - sf <= STREAM_MAX_FORWARD_DRAIN_FRAMES {
+                    keep_streaming_in_flight = true;
+                }
             }
         }
-        let Some(ref tx) = self.tx else {
-            return;
-        };
-        if let Some(ref prev_cancel) = self.active_cancel {
-            prev_cancel.store(true, Ordering::SeqCst);
+        let Some(ref tx) = self.tx else { return };
+        if self.in_flight.is_some() && !keep_streaming_in_flight {
+            if let Some(ref prev_cancel) = self.active_cancel { prev_cancel.store(true, Ordering::SeqCst); }
+            self.cancel_active_decode_child();
         }
         self.req_id = self.req_id.saturating_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -265,6 +258,7 @@ impl ProxyPrefetcher {
                 && self.in_flight.as_ref().is_some_and(|(rid, ..)| *rid == done.req_id())
             {
                 self.in_flight = None;
+                self.active_cancel = None;
             }
             out.push(done);
         }
@@ -274,15 +268,10 @@ impl ProxyPrefetcher {
 
 impl Drop for ProxyPrefetcher {
     fn drop(&mut self) {
-        if let Some(ref c) = self.active_cancel {
-            c.store(true, Ordering::SeqCst);
-        }
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(PrefetchCmd::Shutdown);
-        }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        if let Some(ref c) = self.active_cancel { c.store(true, Ordering::SeqCst); }
+        self.cancel_active_decode_child();
+        if let Some(tx) = self.tx.take() { let _ = tx.send(PrefetchCmd::Shutdown); }
+        if let Some(h) = self.handle.take() { let _ = h.join(); }
     }
 }
 

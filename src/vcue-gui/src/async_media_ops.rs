@@ -523,6 +523,10 @@ impl WorkbenchState {
         if self.status_line == TAMPERED_CANDIDATE_MSG {
             self.status_line.clear();
         }
+        let same_active_verified = cached_hash == Some(true)
+            && self.proxy_take_id.as_deref() == Some(take.id.as_str())
+            && self.proxy_in_frame == take.in_frame
+            && self.proxy_window.as_ref().is_some_and(|w| w.video_path == video_path);
         if cached_hash == Some(true) {
             if self.proxy_take_id.as_deref() != Some(take.id.as_str()) {
                 self.save_current_proxy_to_cache();
@@ -569,7 +573,11 @@ impl WorkbenchState {
         let chunk_start = (clamped / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
         let count = total.saturating_sub(chunk_start).min(PREFETCH_CHUNK_FRAMES).max(1);
         self.async_ui.proxy_loading_take_id = Some(take.id.clone());
-        self.proxy_prefetcher.reset();
+        if same_active_verified {
+            self.proxy_prefetcher.bump_generation();
+        } else {
+            self.proxy_prefetcher.reset();
+        }
         self.proxy_prefetcher.request(&take.id, &video_path, verify_req, total, take.in_frame, chunk_start, count);
         false
     }
