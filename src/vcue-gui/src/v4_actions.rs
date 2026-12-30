@@ -2,7 +2,7 @@
 //! and 1-revolution seam-loop verification, atomic pair persistence (`vcue_core`), persistent
 //! undo/redo, demo-only change-impact simulation, and `Q` quit protection.
 
-use crate::disk_watch::INTERACTIVE_SAVE_LOCK_TIMEOUT;
+use crate::disk_watch::{is_lock_busy_err, INTERACTIVE_SAVE_LOCK_TIMEOUT};
 use crate::state::{SeamLoopMode, WorkbenchState};
 use crate::workspace::{load_real_jobs, scan_candidate_videos};
 use vcue_core::{
@@ -36,26 +36,47 @@ impl WorkbenchState {
         Ok(())
     }
 
-    pub(crate) fn persist_history_only(&mut self) {
+    fn persist_history_inline(&mut self, timeout: std::time::Duration) {
         if self.is_demo || !self.project_loaded || self.v0.startup_loading {
             return;
         }
         let cur_pos = self.current_watch_position();
         self.history.selected_shot_id = cur_pos.0.clone();
         self.history.playhead_frame = cur_pos.1;
-        self.async_ui.history_save_worker.cancel_pending_and_wait();
-        let update = HistoryDiskUpdate::from_history(&self.history, true);
-        if let Ok(sync_paths) = save_v4_history_merging_disk_no_fsync(
-            &self.workspace_dir,
-            &update,
-            std::time::Duration::from_millis(250),
-        ) {
-            if !sync_paths.is_empty() {
-                self.async_ui.fsync_worker.request(sync_paths);
+        let queued = self
+            .async_ui
+            .history_save_worker
+            .drain_coalesced_and_wait(&self.workspace_dir);
+        let latest = HistoryDiskUpdate::from_history(&self.history, true);
+        let combined = match queued {
+            Some(mut prev) => {
+                prev.merge_newer(latest);
+                prev
             }
-            self.v0.last_persisted_watch_pos = Some(cur_pos);
-            self.refresh_auto_saved_note();
+            None => latest,
+        };
+        match save_v4_history_merging_disk_no_fsync(&self.workspace_dir, &combined, timeout) {
+            Ok(sync_paths) => {
+                if !sync_paths.is_empty() {
+                    self.async_ui.fsync_worker.request(sync_paths);
+                }
+                self.v0.last_persisted_watch_pos = Some(cur_pos);
+                self.refresh_auto_saved_note();
+            }
+            Err(e) if is_lock_busy_err(&e) => {
+                self.async_ui
+                    .history_save_worker
+                    .defer_update(self.workspace_dir.clone(), combined);
+                self.v0.last_persisted_watch_pos = None;
+            }
+            Err(_) => {
+                self.v0.last_persisted_watch_pos = None;
+            }
         }
+    }
+
+    pub(crate) fn persist_history_only(&mut self) {
+        self.persist_history_inline(std::time::Duration::from_millis(250));
     }
 
     /// Non-blocking coalesced `vcue_history.json` save off the UI thread (0 `fsync` stalls on
@@ -78,24 +99,7 @@ impl WorkbenchState {
     /// Fast atomic-rename history write (no blocking `fsync` on the UI thread) used when
     /// recording `interrupted_job_note` during non-blocking background job dispatch.
     pub(crate) fn persist_history_fast(&mut self) {
-        if self.is_demo || !self.project_loaded || self.v0.startup_loading {
-            return;
-        }
-        let cur_pos = self.current_watch_position();
-        self.history.selected_shot_id = cur_pos.0.clone();
-        self.history.playhead_frame = cur_pos.1;
-        self.async_ui.history_save_worker.cancel_pending_and_wait();
-        let update = HistoryDiskUpdate::from_history(&self.history, true);
-        if save_v4_history_merging_disk_no_fsync(
-            &self.workspace_dir,
-            &update,
-            INTERACTIVE_SAVE_LOCK_TIMEOUT,
-        )
-        .is_ok()
-        {
-            self.v0.last_persisted_watch_pos = Some(cur_pos);
-            self.refresh_auto_saved_note();
-        }
+        self.persist_history_inline(INTERACTIVE_SAVE_LOCK_TIMEOUT);
     }
 
     /// Advance playback by `delta_ms` strictly WITHOUT blocking on `ffmpeg`.

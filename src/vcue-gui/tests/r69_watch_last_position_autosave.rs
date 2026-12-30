@@ -17,6 +17,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -498,4 +499,165 @@ fn r69_test4_demo_mode_and_errored_workspaces_never_write_history() {
     let _ = fs::remove_dir_all(&demo_empty);
     let _ = fs::remove_dir_all(&demo_seeded);
     let _ = fs::remove_dir_all(&broken_ws);
+}
+
+struct OsFlockHolder {
+    child: Child,
+    release_flag: PathBuf,
+}
+
+impl OsFlockHolder {
+    fn release(mut self) {
+        let _ = fs::write(&self.release_flag, b"1");
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_os_flock_holder(ws: &Path, tag: &str) -> OsFlockHolder {
+    let lock_path = ws.join("work/.vcue_workspace.lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).expect("mkdir work");
+    let ready_flag = ws.join(format!("work/.r69_lock_ready_{tag}"));
+    let release_flag = ws.join(format!("work/.r69_lock_release_{tag}"));
+    let _ = fs::remove_file(&ready_flag);
+    let _ = fs::remove_file(&release_flag);
+    let script = format!(
+        "touch '{}' && while [ ! -f '{}' ]; do sleep 0.02; done",
+        ready_flag.display(),
+        release_flag.display()
+    );
+    let child = Command::new("flock")
+        .arg(&lock_path)
+        .args(["sh", "-c", &script])
+        .spawn()
+        .expect("spawn flock");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !ready_flag.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ready_flag.exists(), "flock holder failed to acquire lock");
+    OsFlockHolder {
+        child,
+        release_flag,
+    }
+}
+
+#[test]
+fn r69_test5_inflight_seam_review_lock_busy_coalesces_with_newer_watch_position() {
+    let ws = temp_ws("inflight_seam_coalesce");
+    seed_watch_workspace(&ws, 5, 48);
+
+    let mut gui = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    gui.use_null_audio_backend();
+
+    // Hold workspace lock while queueing update_1 (seam_reviews + seam_failed + next_asset_seq)
+    // followed immediately by position-only update_2 (ScrubGlobalFrame) while update_1 is in flight!
+    let holder = spawn_os_flock_holder(&ws, "coalesce");
+
+    gui.history
+        .record_seam_verification_for_hash("rep_001", "tk_001", "sha_abc", false, "psnr=22.1dB");
+    gui.history
+        .mark_before_checked_for_hash("rep_001", "tk_001", "sha_abc");
+    gui.history.next_asset_seq = 7;
+    gui.apply_action(Action::SelectShot(1)); // dispatches update_1 into worker (blocks up to 50ms on lock)
+
+    // Immediately queue newer position-only update_2 while update_1 is still waiting on lock
+    thread::sleep(Duration::from_millis(10));
+    gui.apply_action(Action::ScrubGlobalFrame(3 * 48 + 19)); // gen09.s04 / frame 19
+
+    // Let update_1 hit its 50ms lock timeout and coalesce update_2 into g.deferred
+    thread::sleep(Duration::from_millis(80));
+    holder.release();
+
+    // Poll until background retry flushes the coalesced update cleanly (no false disk_save_error!)
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        gui.poll_background_tasks();
+        gui.flush_background_fsync();
+        let disk = load_disk_history(&ws);
+        if disk.selected_shot_id.as_deref() == Some("gen09.s04") && disk.playhead_frame == 19 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    assert!(
+        gui.disk_save_error().is_none(),
+        "transient lock-busy on Watch/history auto-save must NOT raise disk_save_error: {:?}",
+        gui.disk_save_error()
+    );
+    let final_disk = load_disk_history(&ws);
+    assert_eq!(final_disk.selected_shot_id.as_deref(), Some("gen09.s04"));
+    assert_eq!(final_disk.playhead_frame, 19);
+    let prog = final_disk.seam_progress_for_hash("rep_001", "tk_001", "sha_abc");
+    assert!(
+        prog.before_checked,
+        "deferred update_1 seam_reviews.before_checked MUST survive newer watch_position coalescing"
+    );
+    assert!(
+        prog.seam_failed,
+        "deferred update_1 seam_reviews.seam_failed MUST survive monotonic merge"
+    );
+    assert_eq!(
+        final_disk.next_asset_seq, 7,
+        "deferred update_1 next_asset_seq MUST survive newer watch_position coalescing"
+    );
+
+    drop(gui);
+    let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn r69_test6_lock_busy_quit_flush_failure_recovers_and_persists_on_retry_close() {
+    let ws = temp_ws("quit_lock_retry");
+    seed_watch_workspace(&ws, 5, 48);
+
+    let mut gui = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    gui.use_null_audio_backend();
+    assert_eq!(gui.current_shot().map(|s| s.id.as_str()), Some("gen09.s01"));
+
+    // Hold workspace lock longer than worker timeout + first quit flush timeout (5s)
+    let holder = spawn_os_flock_holder(&ws, "quit_retry");
+
+    // Scrub Watch timeline to gen09.s04 / frame 29 (optimistically queued, deferred on 50ms lock timeout)
+    gui.apply_action(Action::ScrubGlobalFrame(3 * 48 + 29));
+    thread::sleep(Duration::from_millis(90));
+
+    // First CloseRequested hits 5s lock timeout -> must NOT exit and must keep deferred Watch position!
+    let first_close = handle_close_requested(&mut gui);
+    assert!(
+        !first_close,
+        "first CloseRequested under held workspace lock must keep window open"
+    );
+    assert!(gui.pending_quit_confirm);
+    assert!(gui.disk_save_error().is_some());
+
+    // Release workspace lock and retry CloseRequested -> MUST persist gen09.s04 / frame 29 and exit!
+    holder.release();
+    let second_close = handle_close_requested(&mut gui);
+    assert!(
+        second_close,
+        "retry CloseRequested after lock release must persist Watch position and exit cleanly"
+    );
+    drop(gui);
+
+    let disk = load_disk_history(&ws);
+    assert_eq!(
+        disk.selected_shot_id.as_deref(),
+        Some("gen09.s04"),
+        "retry close after lock release MUST persist deferred Watch shot_id"
+    );
+    assert_eq!(
+        disk.playhead_frame, 29,
+        "retry close after lock release MUST persist deferred Watch playhead_frame"
+    );
+
+    let reopened = WorkbenchState::load_workspace_with_lang(Some(&ws), Some("ko"));
+    assert_eq!(
+        reopened.current_shot().map(|s| s.id.as_str()),
+        Some("gen09.s04")
+    );
+    assert_eq!(reopened.playhead_frame, 29);
+
+    drop(reopened);
+    let _ = fs::remove_dir_all(&ws);
 }

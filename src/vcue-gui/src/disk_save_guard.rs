@@ -415,12 +415,11 @@ impl WorkbenchState {
         let cur_pos = self.current_watch_position();
         self.history.selected_shot_id = cur_pos.0.clone();
         self.history.playhead_frame = cur_pos.1;
-        let deferred = self
+        let queued = self
             .async_ui
             .history_save_worker
-            .take_deferred_update(&self.workspace_dir);
-        self.async_ui.history_save_worker.cancel_pending_and_wait();
-        let mut update = deferred.unwrap_or_else(|| {
+            .drain_coalesced_and_wait(&self.workspace_dir);
+        let mut update = queued.unwrap_or_else(|| {
             HistoryDiskUpdate::watch_position(cur_pos.0.clone(), cur_pos.1)
         });
         update.merge_newer(HistoryDiskUpdate::watch_position(cur_pos.0.clone(), cur_pos.1));
@@ -434,9 +433,23 @@ impl WorkbenchState {
                     self.async_ui.fsync_worker.request(sync_paths);
                 }
                 self.v0.last_persisted_watch_pos = Some(cur_pos);
+                if self
+                    .v0
+                    .disk_save_error
+                    .as_deref()
+                    .is_some_and(|err| is_lock_busy_err(err) || err.contains("history"))
+                {
+                    self.clear_disk_save_error();
+                }
                 Ok(())
             }
             Err(e) => {
+                // Re-defer the coalesced update and invalidate `last_persisted_watch_pos` so
+                // background retry and any subsequent CloseRequested reliably persist it!
+                self.async_ui
+                    .history_save_worker
+                    .defer_update(self.workspace_dir.clone(), update);
+                self.v0.last_persisted_watch_pos = None;
                 self.record_disk_save_error(e.clone(), false);
                 Err(e)
             }

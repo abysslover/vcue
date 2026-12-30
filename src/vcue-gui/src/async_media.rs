@@ -495,9 +495,15 @@ impl HistorySaveWorker {
                         };
                         g = ng;
                     }
-                    if let Some(t) = g.pending.take() {
+                    if let Some((ws_dir, mut pending_upd)) = g.pending.take() {
+                        if let Some((def_dir, mut def_upd, _)) = g.deferred.take() {
+                            if def_dir == ws_dir {
+                                def_upd.merge_newer(pending_upd);
+                                pending_upd = def_upd;
+                            }
+                        }
                         g.writing = true;
-                        Some(t)
+                        Some((ws_dir, pending_upd))
                     } else if g.shutdown {
                         break;
                     } else {
@@ -527,22 +533,26 @@ impl HistorySaveWorker {
                     let (lock, cv) = &*st2;
                     if let Ok(mut g) = lock.lock() {
                         if lock_deferred {
+                            let mut combined = update;
+                            if g.pending.as_ref().is_some_and(|(p_dir, _)| *p_dir == ws_dir) {
+                                if let Some((_, newer_pending)) = g.pending.take() {
+                                    combined.merge_newer(newer_pending);
+                                }
+                            }
                             let next_at = Instant::now() + SAVE_RETRY_INTERVAL;
                             match g.deferred {
                                 Some((ref prev_dir, ref mut prev_upd, ref mut prev_at))
                                     if *prev_dir == ws_dir =>
                                 {
-                                    prev_upd.merge_newer(update);
+                                    prev_upd.merge_newer(combined);
                                     *prev_at = next_at;
                                 }
                                 _ => {
-                                    g.deferred = Some((ws_dir, update, next_at));
+                                    g.deferred = Some((ws_dir, combined, next_at));
                                 }
                             }
                         } else if let Some(e) = err_msg {
                             g.last_error = Some(e);
-                        } else if g.deferred.as_ref().is_some_and(|(d, _, _)| *d == ws_dir) {
-                            g.deferred = None;
                         }
                         g.writing = false;
                         cv.notify_all();
@@ -572,6 +582,26 @@ impl HistorySaveWorker {
                 }
             }
             cv.notify_all();
+        }
+    }
+
+    /// Re-defer an update for non-blocking background retry and quit flush (preserving any
+    /// already-deferred fields for the same workspace).
+    pub fn defer_update(&self, workspace_dir: PathBuf, update: HistoryDiskUpdate) {
+        let (lock, _) = &*self.state;
+        if let Ok(mut g) = lock.lock() {
+            let next_at = Instant::now() + SAVE_RETRY_INTERVAL;
+            match g.deferred {
+                Some((ref prev_dir, ref mut prev_upd, ref mut prev_at))
+                    if *prev_dir == workspace_dir =>
+                {
+                    prev_upd.merge_newer(update);
+                    *prev_at = next_at;
+                }
+                _ => {
+                    g.deferred = Some((workspace_dir, update, next_at));
+                }
+            }
         }
     }
 
@@ -611,11 +641,39 @@ impl HistorySaveWorker {
         false
     }
 
-    pub fn take_deferred_update(&self, workspace_dir: &std::path::Path) -> Option<HistoryDiskUpdate> {
-        let (lock, _) = &*self.state;
-        let mut g = lock.lock().ok()?;
-        let matches = g.deferred.as_ref().is_some_and(|(d, _, _)| d == workspace_dir);
-        matches.then(|| g.deferred.take().map(|(_, u, _)| u)).flatten()
+    /// Wait for any in-flight write to finish, then atomically drain and coalesce any
+    /// deferred + pending updates for `workspace_dir` so inline/quit saves never drop them.
+    pub fn drain_coalesced_and_wait(
+        &self,
+        workspace_dir: &std::path::Path,
+    ) -> Option<HistoryDiskUpdate> {
+        let (lock, cv) = &*self.state;
+        let Ok(mut g) = lock.lock() else {
+            return None;
+        };
+        while g.writing {
+            let Ok(ng) = cv.wait(g) else {
+                return None;
+            };
+            g = ng;
+        }
+        let mut out = if g.deferred.as_ref().is_some_and(|(d, _, _)| d == workspace_dir) {
+            g.deferred.take().map(|(_, u, _)| u)
+        } else {
+            g.deferred = None;
+            None
+        };
+        if g.pending.as_ref().is_some_and(|(d, _)| d == workspace_dir) {
+            if let Some((_, p)) = g.pending.take() {
+                match out {
+                    Some(ref mut prev) => prev.merge_newer(p),
+                    None => out = Some(p),
+                }
+            }
+        } else {
+            g.pending = None;
+        }
+        out
     }
 
     pub fn take_last_error(&self) -> Option<String> {

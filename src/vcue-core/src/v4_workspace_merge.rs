@@ -323,6 +323,7 @@ fn merge_seam_reviews_monotonic(
             .and_modify(|cur| {
                 cur.before_checked |= local_prog.before_checked;
                 cur.after_checked |= local_prog.after_checked;
+                cur.seam_failed |= local_prog.seam_failed;
                 cur.warning_acknowledged |= local_prog.warning_acknowledged;
                 if cur.seam_detail.is_none() {
                     cur.seam_detail = local_prog.seam_detail.clone();
