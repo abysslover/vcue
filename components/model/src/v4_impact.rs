@@ -4,7 +4,7 @@
 use crate::v4::{FileRef, ProjectV4, RepairAfter, Shot, Take, TakeOrigin, SCHEMA_PROJECT_V4};
 use crate::v4_impact_check::{
     check_recorded_first_frame_sha_stale, check_shot_first_frame_stale, validate_shot_first_frames,
-    DiskCheck, DiskVerifyContext,
+    validate_spatial_sets, DiskCheck, DiskVerifyContext,
 };
 use crate::ModelError;
 use serde::{Deserialize, Serialize};
@@ -270,6 +270,8 @@ impl ProjectV4 {
                 )));
             }
         }
+
+        validate_spatial_sets(&self.sets)?;
 
         Ok(())
     }

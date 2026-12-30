@@ -514,19 +514,36 @@ pub fn default_cluster() -> ComputeClusterConfig {
 /// Flags explicitly permitted to appear multiple times on the CLI (accumulated into a JSON array).
 const REPEATABLE_CLI_FLAGS: &[&str] = &["ref", "image", "spec", "jobs"];
 
-/// Parses CLI flags after the subcommand name into `(DispatchOptions, args_json)`, rejecting
-/// duplicate occurrences of any non-repeatable flag (including `--root`) and rejecting stray
-/// positional or single-hyphen tokens (such as `-dry-run`, `-steps`, or `--jobs a.json b.json`).
-pub(crate) fn parse_cli_flags(raw_flags: &[String]) -> Result<(DispatchOptions, Value), String> {
+/// Command-aware CLI flag parser that allows a leading positional `<workspace>` directory for
+/// `add-set-ref` (in addition to `--root <dir>`) while preserving strict flag checks everywhere.
+pub(crate) fn parse_cli_flags_for_command(
+    cmd_id: &str,
+    raw_flags: &[String],
+) -> Result<(DispatchOptions, Value), String> {
     let mut opts = DispatchOptions::default();
     let mut kv: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     let mut i = 0usize;
+    let mut positional_root = false;
+    if cmd_id == "add-set-ref" {
+        if let Some(first) = raw_flags.first() {
+            if !first.starts_with('-') {
+                opts.root = Some(PathBuf::from(first));
+                positional_root = true;
+                i = 1;
+            }
+        }
+    }
     while i < raw_flags.len() {
         let tok = raw_flags[i].as_str();
         match tok {
             "--json" => opts.json = true,
             "--dry-run" => opts.dry_run = true,
             "--root" => {
+                if positional_root {
+                    return Err(
+                        "cannot specify both positional <workspace> and '--root <dir>'".to_string(),
+                    );
+                }
                 if opts.root.is_some() {
                     return Err("duplicate flag '--root' is not allowed".to_string());
                 }

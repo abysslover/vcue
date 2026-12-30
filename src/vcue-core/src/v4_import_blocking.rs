@@ -403,6 +403,7 @@ fn dir_place_to_spatial_set(place: &DirPlace) -> Option<SpatialSet> {
             .unwrap_or_default(),
         ground_y,
         elements,
+        reference_images: Vec::new(),
     })
 }
 
@@ -498,6 +499,7 @@ fn fallback_spatial_set(place_id: &str, place_meta: Option<&DirPlace>) -> Spatia
         description: desc,
         ground_y: 0.0,
         elements,
+        reference_images: Vec::new(),
     }
 }
 

@@ -52,6 +52,12 @@ impl WorkbenchState {
         match action {
             Action::SetBlockingMode(code) => self.action_set_blocking_mode(code),
             Action::AssignBlockingSet(set_id) => self.action_assign_blocking_set(set_id),
+            Action::SelectBlockingSetRef(idx) => self.action_select_blocking_set_ref(idx),
+            Action::StepBlockingSetRef(delta) => self.action_step_blocking_set_ref(delta),
+            Action::OpenBlockingSetRefLightbox(idx) => {
+                self.action_open_blocking_set_ref_lightbox(idx)
+            }
+            Action::CloseBlockingSetRefLightbox => self.action_close_blocking_set_ref_lightbox(),
             Action::SetBlockingEditEnd(end) => self.blocking_ui.edit_end = end,
             Action::SelectBlockingChar(idx) => {
                 self.blocking_ui.selected_char = idx;
@@ -111,6 +117,7 @@ impl WorkbenchState {
         } else {
             self.blocking_ui.selected_char = self.blocking_ui.selected_char.min(char_len - 1);
         }
+        self.ensure_active_set_ref_thumb_loaded();
     }
 
     /// Lazily probe local Blender binary once (or when explicitly refreshed).

@@ -36,10 +36,19 @@ pub(crate) fn paint_blocking_tab(
     height: usize,
     bounds: Rect,
 ) {
-    let gap = 12.0;
     let total_w = bounds[2] - bounds[0];
-    let left_w = (total_w * 0.22).clamp(245.0, 300.0);
-    let right_w = (total_w * 0.30).clamp(330.0, 410.0);
+    let compact = total_w < 960.0;
+    let gap = if compact { 8.0 } else { 12.0 };
+    let left_w = if compact {
+        (total_w * 0.24).clamp(146.0, 210.0)
+    } else {
+        (total_w * 0.21).clamp(224.0, 285.0)
+    };
+    let right_w = if compact {
+        (total_w * 0.35).clamp(210.0, 270.0)
+    } else {
+        (total_w * 0.30).clamp(320.0, 410.0)
+    };
     let left: Rect = [bounds[0], bounds[1], bounds[0] + left_w, bounds[3]];
     let center: Rect = [left[2] + gap, bounds[1], bounds[2] - right_w - gap, bounds[3]];
     let right: Rect = [center[2] + gap, bounds[1], bounds[2], bounds[3]];
@@ -65,10 +74,11 @@ fn paint_left_column(
     bounds: Rect,
 ) {
     let i18n = &state.i18n;
-    let x = bounds[0] + 10.0;
-    let w = (bounds[2] - bounds[0] - 20.0).max(120.0);
+    let pad = if (bounds[2] - bounds[0]) < 190.0 { 7.0 } else { 10.0 };
+    let x = bounds[0] + pad;
+    let w = (bounds[2] - bounds[0] - pad * 2.0).max(80.0);
     let total_h = bounds[3] - bounds[1];
-    let shots_bottom = bounds[1] + (total_h * 0.56).clamp(210.0, 400.0);
+    let shots_bottom = bounds[1] + (total_h * 0.52).clamp(112.0, 390.0).min((total_h - 90.0).max(76.0));
 
     let shots = state.ordered_shots();
     let cnt_s = shots.len().to_string();
@@ -315,7 +325,16 @@ fn paint_left_column(
             80,
             color_from_argb(TEXT_PRIMARY),
         );
-        let sub = format!("{} ({} el)", st.id, st.elements.len());
+        let sub = if st.reference_images.is_empty() {
+            format!("{} ({} el)", st.id, st.elements.len())
+        } else {
+            format!(
+                "{} ({} el | {} 2D)",
+                st.id,
+                st.elements.len(),
+                st.reference_images.len()
+            )
+        };
         controls.text_styled(
             fs,
             swash,
@@ -347,8 +366,10 @@ fn paint_center_column(
     bounds: Rect,
 ) {
     let i18n = &state.i18n;
-    let x = bounds[0] + 12.0;
-    let w = (bounds[2] - bounds[0] - 24.0).max(200.0);
+    let col_w = bounds[2] - bounds[0];
+    let pad = if col_w < 320.0 { 8.0 } else { 12.0 };
+    let x = bounds[0] + pad;
+    let w = (col_w - pad * 2.0).max(80.0);
     let mut y = bounds[1] + 10.0;
 
     let Some(shot) = state.current_shot() else {
@@ -370,7 +391,7 @@ fn paint_center_column(
         return;
     };
 
-    let next_w = 132.0;
+    let next_w = if w < 300.0 { 92.0 } else { 132.0 };
     controls.text_styled(
         fs,
         swash,
@@ -404,7 +425,8 @@ fn paint_center_column(
         .unwrap_or_else(ShotBlocking::default);
     let set = blk.set_id.as_deref().and_then(|id| state.project.set(id));
 
-    let mode_w = ((w - 18.0) / 4.0).max(70.0);
+    let mode_gap = if w < 300.0 { 4.0 } else { 6.0 };
+    let mode_w = ((w - mode_gap * 3.0) / 4.0).max(36.0);
     let modes: [(GuidanceMode, u8, u32); 4] = [
         (GuidanceMode::None, 0, 0xFF33_4155),
         (GuidanceMode::Animatic2D, 1, ACCENT_AMBER),
@@ -412,7 +434,7 @@ fn paint_center_column(
         (GuidanceMode::Blender3D, 3, ACCENT_PURPLE),
     ];
     for (i, (m, code, col)) in modes.into_iter().enumerate() {
-        let mx = x + (i as f32) * (mode_w + 6.0);
+        let mx = x + (i as f32) * (mode_w + mode_gap);
         let active = blk.mode == m;
         let ink = if active && m == GuidanceMode::Animatic2D {
             0xFF0A_0D12
@@ -425,7 +447,7 @@ fn paint_center_column(
             buf,
             width,
             height,
-            [mx, y, mx + mode_w, y + 26.0],
+            [mx, y, (mx + mode_w).min(x + w), y + 26.0],
             i18n.t(m.label_key()),
             if active { col } else { SURFACE_ALT },
             color_from_argb(ink),
@@ -490,14 +512,14 @@ fn paint_none_mode_body(
         color_from_argb(TEXT_PRIMARY),
     );
     let by = y + box_h - 32.0;
-    let bw = ((w - 28.0) / 2.0).max(120.0);
+    let bw = ((w - 28.0) / 2.0).max(60.0);
     controls.button(
         fs,
         swash,
         buf,
         width,
         height,
-        [x + 10.0, by, x + 10.0 + bw, by + 24.0],
+        [x + 10.0, by, (x + 10.0 + bw).min(x + w - 10.0), by + 24.0],
         i18n.t("blocking.quick_start_2d"),
         ACCENT_AMBER,
         color_from_argb(0xFF0A_0D12),
@@ -509,14 +531,14 @@ fn paint_none_mode_body(
         buf,
         width,
         height,
-        [x + 18.0 + bw, by, x + w - 10.0, by + 24.0],
+        [(x + 18.0 + bw).min(x + w - 60.0), by, x + w - 10.0, by + 24.0],
         i18n.t("blocking.mode.stage_3d"),
         ACCENT_BLUE,
         color_from_argb(TEXT_PRIMARY),
         Action::SetBlockingMode(2),
     );
     y += box_h + 10.0;
-    if bottom - y >= 150.0 {
+    if bottom - y >= 96.0 {
         let stage_rect: Rect = [x, y, x + w, bottom - 10.0];
         paint_topdown_stage(state, controls, fs, swash, buf, width, height, stage_rect, blk, set);
     }

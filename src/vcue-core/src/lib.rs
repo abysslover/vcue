@@ -63,6 +63,7 @@ pub mod v4_review_timeline;
 pub mod v4_sample;
 pub mod v4_script;
 pub mod v4_select_take;
+pub mod v4_spatial_set_refs;
 pub mod v4_subtitles;
 pub mod v4_take_import;
 pub mod v4_voice_import;
@@ -185,6 +186,10 @@ pub use v4_add_shot::{
     ShiftedShotSpan, ShotInsertPosition,
 };
 pub use v4_select_take::{select_shot_take, SelectTakeReport};
+pub use v4_spatial_set_refs::{
+    add_set_refs_in_workspace, dry_run_add_set_refs_in_workspace, AddSetRefsReport,
+    AddSetRefsRequest, RegisteredSetRefItem, SpatialSetRefInput,
+};
 pub use v4_take_import::{
     import_take_for_shot, import_take_for_shot_with_config, import_take_for_shot_with_options,
     import_takes_from_dir, import_takes_from_dir_with_config, import_takes_from_dir_with_options,

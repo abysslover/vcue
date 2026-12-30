@@ -226,6 +226,7 @@ fn set_crud_mode_escalation_spatial_failures_and_undo_redo() {
                 notes: String::new(),
             },
         ],
+        reference_images: Vec::new(),
     };
     upsert_spatial_set(&mut project, &mut history, set).expect("upsert set");
     assert_eq!(project.sets.len(), 1);

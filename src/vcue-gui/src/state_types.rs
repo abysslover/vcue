@@ -1,6 +1,7 @@
 //! Public lightweight view/state value types for `WorkbenchState` (split from `state.rs`
 //! to keep every Rust source file well under the 800-line limit).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
@@ -83,6 +84,11 @@ pub struct BlockingUiState {
     pub blender_info: BlenderDiscoveryInfo,
     pub eval_cache: SpatialEvalReport,
     pub all_evals: Vec<SpatialEvalReport>,
+    pub active_set_ref_set_id: Option<String>,
+    pub selected_set_ref_idx: usize,
+    pub set_ref_lightbox: Option<(String, usize)>,
+    pub set_ref_lightbox_frame: Option<((String, usize), RgbFrame)>,
+    pub set_ref_thumb_cache: BTreeMap<(String, String), Option<RgbFrame>>,
 }
 
 impl BlockingUiState {
@@ -113,7 +119,20 @@ impl BlockingUiState {
                 prompt_spatial_hint: String::new(),
             },
             all_evals: Vec::new(),
+            active_set_ref_set_id: None,
+            selected_set_ref_idx: 0,
+            set_ref_lightbox: None,
+            set_ref_lightbox_frame: None,
+            set_ref_thumb_cache: BTreeMap::new(),
         }
+    }
+
+    pub fn reset_set_ref_viewer(&mut self) {
+        self.active_set_ref_set_id = None;
+        self.selected_set_ref_idx = 0;
+        self.set_ref_lightbox = None;
+        self.set_ref_lightbox_frame = None;
+        self.set_ref_thumb_cache.clear();
     }
 }
 

@@ -49,6 +49,9 @@ impl WorkbenchState {
         }
 
         self.active_tab = next_tab;
+        if self.active_tab != WorkbenchTab::Blocking {
+            self.action_close_blocking_set_ref_lightbox();
+        }
         if !self.supports_video_expand() {
             self.v0.video_expanded = false;
         }

@@ -3,6 +3,7 @@
 //! banner, bottom status bar, and Diagnostics drawer dispatch.
 
 use crate::paint_blocking::paint_blocking_tab;
+use crate::paint_blocking_refs::paint_blocking_set_ref_lightbox_overlay;
 use crate::paint_chapter::paint_chapter_tab;
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_export::paint_export_tab;
@@ -196,6 +197,10 @@ pub fn render_to_buffer(
 
     if state.v0.sheet_lightbox.is_some() {
         paint_sheet_lightbox_overlay(state, controls, fs, swash, buf, width, height);
+    }
+
+    if state.blocking_ui.set_ref_lightbox.is_some() {
+        paint_blocking_set_ref_lightbox_overlay(state, controls, fs, swash, buf, width, height);
     }
 
     if state.show_diagnostics {

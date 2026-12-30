@@ -136,6 +136,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model"],
         ),
         spec(
+            "add-set-ref",
+            "Register one or batch 2D reference ground-truth images onto a SpatialSet with SHA-256 verification and undo history",
+            "vcue add-set-ref [<workspace> | --root <dir>] --set <set_id> (--label <label> --image <path> [--id <ref_id>] [--notes <text>] | --from-json <manifest.json>) [--replace] [--dry-run] [--json]",
+            &["vcue-model"],
+        ),
+        spec(
             "import-voice",
             "Import one voice WAV or a directory of line/shot WAVs non-destructively with undo history",
             "vcue import-voice --root <dir> (--line <id> --audio <file.wav> | --dir <folder>) [--changed-only] [--json] [--dry-run]",
@@ -273,6 +279,18 @@ pub fn format_command_help_text(spec: &CommandSpec) -> String {
         out.push_str("  --no-first-frame         Mark shot as requiring no first-frame keyframe\n");
         out.push_str("  --dry-run                Preview insertion index and shifted subsequent shots without writing to disk\n");
         out.push_str("  --json                   Print structured JSON output\n");
+    } else if spec.id == "add-set-ref" {
+        out.push_str("\nOptions:\n");
+        out.push_str("  <workspace> | --root <dir>  Target v4 workspace directory (defaults to cwd)\n");
+        out.push_str("  --set <set_id>              Target SpatialSet ID in vcue_project.json\n");
+        out.push_str("  --label <label>             Display label (e.g. 'F-동-낮') for single image mode\n");
+        out.push_str("  --image <path>              PNG/JPG/WebP file path for single image mode\n");
+        out.push_str("  --id <ref_id>               Optional unique reference ID (auto-derived if omitted)\n");
+        out.push_str("  --notes <text>              Optional notes for single image mode\n");
+        out.push_str("  --from-json <manifest.json> Batch import JSON array of {id?, label, image|path, notes?}\n");
+        out.push_str("  --replace                   Update existing reference image(s) matching the same id\n");
+        out.push_str("  --dry-run                   Validate and preview planned additions without writing to disk\n");
+        out.push_str("  --json                      Print structured JSON output\n");
     }
     out
 }

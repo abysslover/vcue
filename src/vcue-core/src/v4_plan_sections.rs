@@ -719,6 +719,7 @@ pub(crate) fn parse_sets_from_section(
             description,
             ground_y: 0.0,
             elements,
+            reference_images: Vec::new(),
         });
     }
     out

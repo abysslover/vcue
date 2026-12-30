@@ -68,6 +68,7 @@ pub(crate) fn empty_project() -> ProjectV4 {
                         notes: "Distant horizon landmark".to_string(),
                     },
                 ],
+                reference_images: Vec::new(),
             },
             SpatialSet {
                 id: "set_era1_F_noah_vineyard".to_string(),
@@ -116,6 +117,7 @@ pub(crate) fn empty_project() -> ProjectV4 {
                         notes: "Grapevines and vessels".to_string(),
                     },
                 ],
+                reference_images: Vec::new(),
             },
         ],
     }
@@ -672,6 +674,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         notes: "Distant horizon landmark".to_string(),
                     },
                 ],
+                reference_images: Vec::new(),
             },
             SpatialSet {
                 id: "set_era1_F_noah_vineyard".to_string(),
@@ -720,6 +723,7 @@ pub(crate) fn demo_project() -> ProjectV4 {
                         notes: "Grapevines and vessels".to_string(),
                     },
                 ],
+                reference_images: Vec::new(),
             },
         ],
     }

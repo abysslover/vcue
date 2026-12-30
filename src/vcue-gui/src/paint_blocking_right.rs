@@ -4,6 +4,7 @@
 //! - Blender 5.2.6 / 4.x bridge (detected version, editable binary path, build/open/re-import,
 //!   and viewport/depth/pose pass status cards)
 
+use crate::paint_blocking_refs::paint_spatial_set_2d_ref_card;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_gui_primitives::{
@@ -42,9 +43,35 @@ pub(crate) fn paint_blocking_right_column(
     bounds: Rect,
 ) {
     let i18n = &state.i18n;
-    let x = bounds[0] + 12.0;
-    let w = (bounds[2] - bounds[0] - 24.0).max(180.0);
-    let mut y = bounds[1] + 10.0;
+    let col_w = bounds[2] - bounds[0];
+    let pad = if col_w < 260.0 { 8.0 } else { 12.0 };
+    let x = bounds[0] + pad;
+    let w = (col_w - pad * 2.0).max(120.0);
+    let mut y = bounds[1] + 8.0;
+    let total_h = (bounds[3] - bounds[1]).max(120.0);
+
+    // 0. Canonical SpatialSet 2D Reference Ground-Truth Viewer Card
+    let has_refs = state
+        .active_blocking_spatial_set()
+        .is_some_and(|st| !st.reference_images.is_empty());
+    let ref_h = if total_h < 420.0 {
+        if has_refs {
+            (total_h * 0.62).clamp(150.0, 196.0)
+        } else {
+            (total_h * 0.36).clamp(84.0, 118.0)
+        }
+    } else if has_refs {
+        (total_h * 0.42).clamp(192.0, 268.0)
+    } else {
+        (total_h * 0.19).clamp(96.0, 128.0)
+    };
+    let ref_rect: Rect = [x, y, x + w, (y + ref_h).min(bounds[3] - 8.0)];
+    paint_spatial_set_2d_ref_card(state, controls, fs, swash, buf, width, height, ref_rect);
+    y = ref_rect[3] + 8.0;
+
+    if y + 28.0 > bounds[3] - 6.0 {
+        return;
+    }
 
     // 1. Live Spatial Constraint Gate
     let ev = &state.blocking_ui.eval_cache;
@@ -54,6 +81,7 @@ pub(crate) fn paint_blocking_right_column(
     let t_s = total_cnt.to_string();
     let summary = i18n.tf("blocking.gate.summary", &[("passed", &p_s), ("total", &t_s)]);
 
+    let badge_w = (controls.width(fs, &summary) + 18.0).min(110.0);
     controls.text_styled(
         fs,
         swash,
@@ -62,13 +90,12 @@ pub(crate) fn paint_blocking_right_column(
         height,
         x,
         y,
-        (x + w - 104.0) as i32,
+        (x + w - badge_w - 6.0).max(x + 40.0) as i32,
         i18n.t("blocking.gate.title"),
         true,
-        88,
+        if col_w < 260.0 { 78 } else { 86 },
         color_from_argb(TEXT_PRIMARY),
     );
-    let badge_w = (controls.width(fs, &summary) + 18.0).min(110.0);
     controls.pill(
         fs,
         swash,
@@ -81,10 +108,16 @@ pub(crate) fn paint_blocking_right_column(
         if ev.all_passed { STATUS_PASS } else { STATUS_FAIL },
         color_from_argb(if ev.all_passed { 0xFF0A_0D12 } else { TEXT_PRIMARY }),
     );
-    y += 26.0;
+    y += 24.0;
 
-    let blender_top = (bounds[3] - 242.0).max(y + 130.0);
-    let gate_limit = blender_top - 10.0;
+    let show_blender = bounds[3] - y >= 198.0;
+    let blender_h = if bounds[3] - y >= 330.0 { 228.0 } else { 188.0 };
+    let blender_top = (bounds[3] - blender_h - 6.0).max(y + 42.0);
+    let gate_limit = if show_blender {
+        blender_top - 8.0
+    } else {
+        bounds[3] - 8.0
+    };
 
     for check in &ev.checks {
         if y + 26.0 > gate_limit {
@@ -226,19 +259,21 @@ pub(crate) fn paint_blocking_right_column(
     }
 
     // 3. Blender 5.2 / 4.x Precision Bridge Section
-    paint_blender_bridge_panel(
-        state,
-        controls,
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        x,
-        blender_top,
-        w,
-        bounds[3],
-    );
+    if show_blender {
+        paint_blender_bridge_panel(
+            state,
+            controls,
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            x,
+            blender_top,
+            w,
+            bounds[3],
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -256,7 +291,10 @@ fn paint_blender_bridge_panel(
     bottom: f32,
 ) {
     let i18n = &state.i18n;
-    let h = (bottom - top - 8.0).max(160.0);
+    let h = (bottom - top - 6.0).max(0.0);
+    if h < 120.0 {
+        return;
+    }
     rect(buf, width, height, x as i32, top as i32, w as i32, h as i32, SURFACE_ALT);
     rect_border(buf, width, height, x as i32, top as i32, w as i32, h as i32, 1, BORDER);
 
@@ -399,45 +437,49 @@ fn paint_blender_bridge_panel(
     );
     y += 32.0;
 
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [ix, y, ix + iw, y + 28.0],
-        i18n.t("blocking.blender.render"),
-        ACCENT_PURPLE,
-        color_from_argb(TEXT_PRIMARY),
-        Action::RenderBlenderPasses,
-    );
-    y += 33.0;
+    if y + 26.0 <= bottom - 8.0 {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [ix, y, ix + iw, y + 26.0],
+            i18n.t("blocking.blender.render"),
+            ACCENT_PURPLE,
+            color_from_argb(TEXT_PRIMARY),
+            Action::RenderBlenderPasses,
+        );
+        y += 30.0;
+    }
     let half_w = (iw - 6.0) * 0.5;
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [ix, y, ix + half_w, y + 26.0],
-        i18n.t("blocking.blender.open"),
-        ACCENT_BLUE,
-        color_from_argb(TEXT_PRIMARY),
-        Action::OpenInBlender,
-    );
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [ix + half_w + 6.0, y, ix + iw, y + 26.0],
-        i18n.t("blocking.blender.reimport"),
-        0xFF23_2E42,
-        color_from_argb(TEXT_PRIMARY),
-        Action::ReimportBlenderPasses,
-    );
-    y += 34.0;
+    if y + 24.0 <= bottom - 8.0 {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [ix, y, ix + half_w, y + 24.0],
+            i18n.t("blocking.blender.open"),
+            ACCENT_BLUE,
+            color_from_argb(TEXT_PRIMARY),
+            Action::OpenInBlender,
+        );
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [ix + half_w + 6.0, y, ix + iw, y + 24.0],
+            i18n.t("blocking.blender.reimport"),
+            0xFF23_2E42,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ReimportBlenderPasses,
+        );
+        y += 30.0;
+    }
 
     let passes = state
         .current_shot()

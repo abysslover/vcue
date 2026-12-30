@@ -3,6 +3,7 @@
 
 use crate::io::{sha256_file, sha256_file_cancellable};
 use crate::v4::{FileRef, Recipe, Shot, FIRST_FRAME_NONE_SENTINEL};
+use crate::v4_blocking::SpatialSet;
 use crate::v4_tiers::QualityTier;
 use crate::ModelError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,6 +115,51 @@ impl<'a> DiskVerifyContext<'a> {
             DiskReadResult::IoError(err) => DiskCheck::ReadError(err),
         }
     }
+}
+
+pub(crate) fn validate_spatial_sets(sets: &[SpatialSet]) -> Result<(), ModelError> {
+    let mut set_ids = BTreeSet::new();
+    for set in sets {
+        if set.id.trim().is_empty() {
+            return Err(ModelError::Validation(
+                "spatial set id must not be empty".to_string(),
+            ));
+        }
+        if !set_ids.insert(set.id.as_str()) {
+            return Err(ModelError::Validation(format!(
+                "duplicate spatial set id '{}'",
+                set.id
+            )));
+        }
+        let mut ref_ids = BTreeSet::new();
+        for r in &set.reference_images {
+            if r.id.trim().is_empty() {
+                return Err(ModelError::Validation(format!(
+                    "set '{}' reference_images entry id must not be empty",
+                    set.id
+                )));
+            }
+            if !ref_ids.insert(r.id.as_str()) {
+                return Err(ModelError::Validation(format!(
+                    "set '{}' has duplicate reference_image id '{}'",
+                    set.id, r.id
+                )));
+            }
+            if r.path.trim().is_empty() {
+                return Err(ModelError::Validation(format!(
+                    "set '{}' reference_image '{}' path must not be empty",
+                    set.id, r.id
+                )));
+            }
+            if r.label.trim().is_empty() {
+                return Err(ModelError::Validation(format!(
+                    "set '{}' reference_image '{}' label must not be empty",
+                    set.id, r.id
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_shot_first_frames(shot: &Shot) -> Result<(), ModelError> {

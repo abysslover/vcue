@@ -204,6 +204,20 @@ impl Default for SpatialElement {
     }
 }
 
+/// Canonical 2D reference ground-truth image (e.g., direction/time-of-day view) attached to
+/// a shared `SpatialSet`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpatialSetReferenceImage {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
 /// Reusable 3D spatial set shared across one or more shots in `ProjectV4::sets`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -213,12 +227,19 @@ pub struct SpatialSet {
     pub description: String,
     pub ground_y: f32,
     pub elements: Vec<SpatialElement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<SpatialSetReferenceImage>,
 }
 
 impl SpatialSet {
     /// Looks up a spatial element by its ID within this set.
     pub fn element(&self, id: &str) -> Option<&SpatialElement> {
         self.elements.iter().find(|e| e.id == id)
+    }
+
+    /// Looks up a canonical 2D reference image by its ID within this set.
+    pub fn reference_image(&self, id: &str) -> Option<&SpatialSetReferenceImage> {
+        self.reference_images.iter().find(|r| r.id == id)
     }
 }
 

@@ -409,6 +409,7 @@ impl WorkbenchState {
         self.candidate_scroll = 0;
         self.blocking_ui.shot_scroll = 0;
         self.blocking_ui.blender_probed = false;
+        self.blocking_ui.reset_set_ref_viewer();
         self.dirty = false;
         self.note_non_text_mutation();
 

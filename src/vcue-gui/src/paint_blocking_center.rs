@@ -47,7 +47,7 @@ pub(crate) fn paint_2d_animatic_body(
     );
     y += 24.0;
 
-    let bw = ((w - 18.0) / 4.0).max(86.0);
+    let bw = ((w - 18.0) / 4.0).max(40.0);
     let pz_lbl = if a2d.motion_pan_zoom {
         format!("[ON] {}", i18n.t("blocking.animatic.pan_zoom"))
     } else {
@@ -120,7 +120,7 @@ pub(crate) fn paint_2d_animatic_body(
     );
     y += 22.0;
 
-    let kf_bottom = (bottom - 120.0).max(y + 80.0);
+    let kf_bottom = (bottom - 88.0).clamp(y + 24.0, (bottom - 48.0).max(y + 24.0));
     if a2d.keyframes.is_empty() {
         controls.text_wrapped(
             fs,
@@ -174,8 +174,11 @@ pub(crate) fn paint_2d_animatic_body(
         }
     }
 
-    let card_y = kf_bottom + 8.0;
-    let card_h = (bottom - card_y - 10.0).max(76.0);
+    let card_y = kf_bottom + 6.0;
+    let card_h = (bottom - card_y - 8.0).max(0.0);
+    if card_h < 32.0 {
+        return;
+    }
     rect(buf, width, height, x as i32, card_y as i32, w as i32, card_h as i32, 0xFF10_1622);
     rect_border(buf, width, height, x as i32, card_y as i32, w as i32, card_h as i32, 1, BORDER);
     if let Some(ref vid) = a2d.rendered_animatic.as_ref().or(a2d.external_clip.as_ref()) {
@@ -252,8 +255,17 @@ pub(crate) fn paint_3d_stage_body(
     let mut tx = x;
     let start_lbl = i18n.t("blocking.stage.edit_start");
     let end_lbl = i18n.t("blocking.stage.edit_end");
-    let b_start = (controls.width(fs, start_lbl) + 14.0).clamp(72.0, 96.0);
-    let b_end = (controls.width(fs, end_lbl) + 14.0).clamp(72.0, 96.0);
+    let compact_stage = w < 320.0 || (bottom - y) < 230.0;
+    let b_start = if compact_stage {
+        (controls.width(fs, start_lbl) + 8.0).clamp(42.0, 62.0)
+    } else {
+        (controls.width(fs, start_lbl) + 14.0).clamp(72.0, 96.0)
+    };
+    let b_end = if compact_stage {
+        (controls.width(fs, end_lbl) + 8.0).clamp(42.0, 62.0)
+    } else {
+        (controls.width(fs, end_lbl) + 14.0).clamp(72.0, 96.0)
+    };
     controls.button(
         fs,
         swash,
@@ -280,49 +292,57 @@ pub(crate) fn paint_3d_stage_body(
         Action::SetBlockingEditEnd(true),
     );
     tx += b_end + 6.0;
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [tx, y, tx + 32.0, y + 24.0],
-        "-5",
-        SURFACE_ALT,
-        color_from_argb(TEXT_PRIMARY),
-        Action::NudgeBlockingFocal(-5),
-    );
-    tx += 35.0;
-    let focal_pw = controls.pill(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        tx,
-        y + 2.0,
-        &format!("{:.0}mm", blk.camera.focal_mm),
-        0xFF1A_2230,
-        color_from_argb(TEXT_PRIMARY),
-    );
-    tx += focal_pw + 4.0;
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [tx, y, tx + 32.0, y + 24.0],
-        "+5",
-        SURFACE_ALT,
-        color_from_argb(TEXT_PRIMARY),
-        Action::NudgeBlockingFocal(5),
-    );
-    tx += 37.0;
-
     let add_lbl = i18n.t("blocking.chars.add");
-    let add_w = (controls.width(fs, add_lbl) + 18.0).clamp(96.0, 136.0);
-    let add_x = x + w - add_w;
+    let add_w = if compact_stage {
+        (controls.width(fs, add_lbl) + 10.0).clamp(54.0, 84.0)
+    } else {
+        (controls.width(fs, add_lbl) + 18.0).clamp(96.0, 136.0)
+    };
+    let add_x = (x + w - add_w).max(x);
+    if tx + 32.0 <= add_x - 4.0 {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [tx, y, tx + 32.0, y + 24.0],
+            "-5",
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::NudgeBlockingFocal(-5),
+        );
+        tx += 35.0;
+        let focal_pw = controls.pill(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            tx,
+            y + 2.0,
+            &format!("{:.0}mm", blk.camera.focal_mm),
+            0xFF1A_2230,
+            color_from_argb(TEXT_PRIMARY),
+        );
+        tx += focal_pw + 4.0;
+        if tx + 32.0 <= add_x - 4.0 {
+            controls.button(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                [tx, y, tx + 32.0, y + 24.0],
+                "+5",
+                SURFACE_ALT,
+                color_from_argb(TEXT_PRIMARY),
+                Action::NudgeBlockingFocal(5),
+            );
+            tx += 37.0;
+        }
+    }
+
     let rb_lbl = i18n.t("blocking.camera.rainbow_short");
     let rb_needed = (controls.width(fs, rb_lbl) + 14.0).clamp(76.0, 108.0);
     if tx + rb_needed + 4.0 <= add_x {
@@ -353,13 +373,27 @@ pub(crate) fn paint_3d_stage_body(
     );
     y += 30.0;
 
-    let footer_controls_h = 104.0;
-    let stage_bottom = (bottom - footer_controls_h - 10.0).max(y + 180.0);
+    let avail_after_bar = (bottom - y - 8.0).max(40.0);
+    let show_char_footer = avail_after_bar >= 176.0;
+    let footer_controls_h = if show_char_footer {
+        if avail_after_bar < 240.0 { 88.0 } else { 104.0 }
+    } else {
+        0.0
+    };
+    let stage_bottom = if show_char_footer {
+        (bottom - footer_controls_h - 10.0).max(y + 80.0)
+    } else {
+        (bottom - 8.0).max(y + 40.0)
+    };
     let stage_rect: Rect = [x, y, x + w, stage_bottom];
     paint_topdown_stage(state, controls, fs, swash, buf, width, height, stage_rect, blk, set);
 
+    if !show_char_footer {
+        return;
+    }
+
     let cy = stage_bottom + 8.0;
-    let ch_h = (bottom - cy - 8.0).max(86.0);
+    let ch_h = (bottom - cy - 8.0).max(60.0);
     rect(buf, width, height, x as i32, cy as i32, w as i32, ch_h as i32, SURFACE_ALT);
     rect_border(buf, width, height, x as i32, cy as i32, w as i32, ch_h as i32, 1, BORDER);
 
@@ -453,8 +487,14 @@ pub(crate) fn paint_3d_stage_body(
     );
 
     let row3_y = cy + 62.0;
+    if row3_y + 24.0 > cy + ch_h - 2.0 {
+        return;
+    }
     let mut bx = x + 8.0;
     for (lbl, delta) in [("-45", -45), ("-15", -15), ("+15", 15), ("+45", 45)] {
+        if bx + 42.0 > x + w - 8.0 {
+            break;
+        }
         controls.button(
             fs,
             swash,

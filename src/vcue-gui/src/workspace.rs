@@ -589,7 +589,7 @@ pub(crate) fn load_bounded_image_thumbnail(
         return None;
     }
     let ffmpeg = vcue_splice::find_ffmpeg_bin().ok()?;
-    let tw = max_dim.clamp(64, 672);
+    let tw = max_dim.clamp(64, 960);
     let th = ((tw * 9) / 16).max(36);
     let out = std::process::Command::new(ffmpeg)
         .args([

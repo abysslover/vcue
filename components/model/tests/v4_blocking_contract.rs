@@ -55,6 +55,7 @@ fn altar_and_tent_sets() -> Vec<SpatialSet> {
                     notes: "Horizon continuity anchor".to_string(),
                 },
             ],
+            reference_images: Vec::new(),
         },
         SpatialSet {
             id: "set_vineyard_tent".to_string(),
@@ -94,6 +95,7 @@ fn altar_and_tent_sets() -> Vec<SpatialSet> {
                     notes: "Zero-exposure interior volume behind doorway".to_string(),
                 },
             ],
+            reference_images: Vec::new(),
         },
     ]
 }

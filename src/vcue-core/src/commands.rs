@@ -1,8 +1,9 @@
 //! Command dispatcher and CLI argument runner wiring all VCUE Layer-0 and Layer-1 components.
 
 use crate::cmd_helpers::{
-    default_cluster, is_flag_true, parse_cli_flags, resolve_input_path, resolve_splice_span,
-    run_audio_from_timeline, run_audio_self_test, run_audio_wav, sample_timeline,
+    default_cluster, is_flag_true, parse_cli_flags_for_command, resolve_input_path,
+    resolve_splice_span, run_audio_from_timeline, run_audio_self_test, run_audio_wav,
+    sample_timeline,
 };
 use crate::import_director::{import_director_episode, validate_episode_id};
 use crate::registry::{all_commands, find_command, format_command_help_text, format_help_text};
@@ -21,6 +22,7 @@ use crate::v4_cli_pipeline::{
 use crate::v4_add_shot::cmd_add_shot;
 use crate::v4_remarks_cli::cmd_remarks;
 use crate::v4_select_take::cmd_select_take;
+use crate::v4_spatial_set_refs::cmd_add_set_ref;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -132,6 +134,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "import-take" => cmd_import_take(&root, args, opts),
         "select-take" => cmd_select_take(&root, args, opts),
         "add-shot" => cmd_add_shot(&root, args, opts),
+        "add-set-ref" => cmd_add_set_ref(&root, args, opts),
         "import-voice" => cmd_import_voice(&root, args, opts),
         "import-bgm-plan" => cmd_import_bgm_plan(&root, args, opts),
         "bgm-label" => cmd_bgm_label(&root, args, opts),
@@ -730,7 +733,7 @@ pub fn run_cli_outcome(raw_args: &[String]) -> CommandOutcome {
     let Some(cmd_id) = raw_args.first().map(String::as_str) else {
         return CommandOutcome::err("", 2, false, "missing command");
     };
-    let (opts, args_val) = match parse_cli_flags(&raw_args[1..]) {
+    let (opts, args_val) = match parse_cli_flags_for_command(cmd_id, &raw_args[1..]) {
         Ok(parsed) => parsed,
         Err(msg) => {
             let dry = raw_args.iter().any(|a| a == "--dry-run");

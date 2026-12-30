@@ -137,6 +137,7 @@ fn blocking_stage_interactions_spatial_eval_undo_redo_and_blender_prefs_persist(
                 notes: String::new(),
             },
         ],
+        reference_images: Vec::new(),
     });
 
     s.apply_action(A::SelectTab(WorkbenchTab::Blocking as usize));

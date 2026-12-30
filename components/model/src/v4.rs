@@ -3,7 +3,7 @@
 
 pub use crate::io::{sha256_bytes, sha256_file};
 pub use crate::v4_bgm::{BgmDip, BgmMixConfig};
-pub use crate::v4_blocking::{ShotBlocking, SpatialSet};
+pub use crate::v4_blocking::{ShotBlocking, SpatialSet, SpatialSetReferenceImage};
 pub use crate::v4_impact::{ChangeImpactReport, StaleStatus};
 pub use crate::v4_parts::{effective_part_label, effective_shot_part_label, part_label_matches};
 pub use crate::v4_tiers::QualityTier;

@@ -601,6 +601,20 @@ mod tests {
             ])),
             None
         );
+        assert_eq!(
+            parse_launch_mode(&sv(&[
+                "add-set-ref",
+                "dir",
+                "--set",
+                "set_era1_F_noah_vineyard",
+                "--label",
+                "F-동-낮",
+                "--image",
+                "ref.png",
+                "--dry-run"
+            ])),
+            None
+        );
         assert_eq!(parse_launch_mode(&sv(&["--help"])), None);
         assert_eq!(parse_launch_mode(&sv(&["--version"])), None);
         assert_eq!(
