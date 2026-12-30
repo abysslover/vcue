@@ -324,6 +324,7 @@ impl WorkbenchState {
 
         self.cancel_active_bg_job();
         self.async_ui.lico_verify_worker.cancel();
+        self.async_ui.lico_sessions_worker.cancel();
         self.async_ui.chapter_mix_worker.cancel();
         self.async_ui.impact_worker.cancel();
         self.async_ui.first_frame_worker.cancel();

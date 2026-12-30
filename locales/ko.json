@@ -745,5 +745,22 @@
   "status.external_picker_open": "시스템 파일 선택 창을 여는 중...",
   "v0.wave.loading": "파형을 뒤에서 계산하는 중...",
   "loading.title": "VCUE 작업 공간 여는 중",
-  "loading.subtitle": "프로젝트 데이터를 뒤에서 읽고 있습니다. 그동안에도 창이 정상 응답합니다."
+  "loading.subtitle": "프로젝트 데이터를 뒤에서 읽고 있습니다. 그동안에도 창이 정상 응답합니다.",
+  "remarks.lico_picker.select_btn": "Lico 세션 선택",
+  "remarks.lico_picker.title": "Lico 영상 세션 선택",
+  "remarks.lico_picker.refresh": "새로고침",
+  "remarks.lico_picker.close": "닫기",
+  "remarks.lico_picker.manual_input": "직접 입력",
+  "remarks.lico_picker.loading": "Lico 세션 목록 불러오는 중...",
+  "remarks.lico_picker.empty": "일치하는 영상 관련 Lico 세션이 없습니다",
+  "remarks.lico_picker.source_project": "설정: .lico/vcue_sessions.json",
+  "remarks.lico_picker.source_global": "설정: 전역 ~/.config/lico",
+  "remarks.lico_picker.source_merged": "설정: 프로젝트 + 전역",
+  "remarks.lico_picker.source_none": "설정 없음 (전체 활성 세션)",
+  "remarks.lico_picker.no_config_hint": "~/.config/lico/vcue_sessions.json 또는 .lico/vcue_sessions.json으로 영상 세션만 필터링할 수 있습니다",
+  "remarks.lico_picker.state_idle": "대기",
+  "remarks.lico_picker.state_busy": "작업중",
+  "remarks.lico_picker.state_disconnected": "끊김",
+  "remarks.lico_picker.scroll_up": "위로",
+  "remarks.lico_picker.scroll_down": "아래"
 }

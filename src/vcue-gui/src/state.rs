@@ -131,6 +131,7 @@ impl Drop for WorkbenchState {
         self.proxy_prefetcher.reset();
         self.async_ui.impact_worker.cancel();
         self.async_ui.first_frame_worker.cancel();
+        self.async_ui.lico_sessions_worker.cancel();
         self.async_ui.startup_workers.cancel_all();
         if let Some(ref job) = self.bg_job {
             job.request_cancel();

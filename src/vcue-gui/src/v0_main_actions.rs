@@ -678,7 +678,12 @@ impl WorkbenchState {
         if !self.is_video_expanded() {
             return false;
         }
-        if self.remarks.show_drawer {
+        if self.remarks.show_lico_picker {
+            self.remarks.show_lico_picker = false;
+            if !self.should_preserve_status_line() {
+                self.status_line = self.i18n.t("status.ready").to_string();
+            }
+        } else if self.remarks.show_drawer {
             self.remarks.show_drawer = false;
             if !self.should_preserve_status_line() {
                 self.status_line = self.i18n.t("status.ready").to_string();

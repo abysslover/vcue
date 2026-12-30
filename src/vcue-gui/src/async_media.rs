@@ -4,6 +4,7 @@ pub(crate) use crate::chapter_mix_worker::{
     write_chapter_mix_atomic, ChapterMixDone, ChapterMixRequest, ChapterMixWorker,
 };
 use crate::disk_save_guard::{FsyncQueue, WorkspaceFsyncWorker};
+use crate::lico_sessions_worker::LicoSessionsWorker;
 use crate::lico_verify_worker::LicoVerifyWorker;
 use crate::state_types::DiskFileStamp;
 use crate::workspace::load_bounded_png_thumbnail;
@@ -36,6 +37,7 @@ pub(crate) struct AsyncUiState {
     pub fsync_worker: WorkspaceFsyncWorker,
     pub chapter_mix_worker: ChapterMixWorker,
     pub lico_verify_worker: LicoVerifyWorker,
+    pub lico_sessions_worker: LicoSessionsWorker,
     pub startup_workers: StartupWorkers,
     pub proxy_loading_take_id: Option<String>,
     pub pending_project_reload_stamp: Option<DiskFileStamp>,
@@ -59,6 +61,7 @@ impl AsyncUiState {
             fsync_worker,
             chapter_mix_worker: ChapterMixWorker::new(),
             lico_verify_worker: LicoVerifyWorker::new(),
+            lico_sessions_worker: LicoSessionsWorker::new(),
             startup_workers: StartupWorkers::new(),
             proxy_loading_take_id: None,
             pending_project_reload_stamp: None,
@@ -79,6 +82,7 @@ impl AsyncUiState {
             || self.fsync_worker.needs_poll()
             || self.chapter_mix_worker.is_busy()
             || self.lico_verify_worker.is_busy()
+            || self.lico_sessions_worker.is_busy()
             || self.startup_workers.is_busy()
             || self.pending_project_reload_stamp.is_some()
             || self.pending_workspace_save

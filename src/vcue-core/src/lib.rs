@@ -40,6 +40,7 @@ pub mod v4_import;
 mod v4_import_blocking;
 pub mod v4_keyframe_ops;
 pub mod v4_lico_bridge;
+pub mod v4_lico_sessions_config;
 mod v4_lico_verify;
 pub mod v4_live_gpu;
 mod v4_live_gpu_film;
@@ -159,6 +160,13 @@ pub use v4_lico_bridge::{
     concise_lico_failure_reason, find_lico_bin, format_lico_remark_message,
     send_remark_to_lico_and_store_reply, spawn_lico_remark_send, verify_lico_session,
     verify_lico_session_with_timeout, workspace_lico_request_id, LicoSessionCheck,
+};
+pub use v4_lico_sessions_config::{
+    filter_lico_sessions, global_lico_sessions_config_path, list_configured_lico_sessions,
+    load_lico_sessions_config, project_lico_sessions_config_path, wildcard_match_case_insensitive,
+    LicoSessionCatalog, LicoSessionOption, LicoSessionsConfig, LoadedLicoSessionsConfig,
+    GLOBAL_LICO_SESSIONS_ENV, LICO_LIST_DEFAULT_TIMEOUT, LICO_SESSIONS_REL_PATH,
+    SCHEMA_LICO_SESSIONS_V1,
 };
 pub use v4_remarks_ops::{
     add_remark, add_remark_with_about, add_remark_with_options, add_remark_with_options_no_fsync,

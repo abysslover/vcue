@@ -569,6 +569,9 @@ impl WorkbenchState {
             self.v0.sheet_lightbox = None;
             self.v0.lightbox_frame = None;
             self.status_line = self.i18n.t("status.ready").to_string();
+        } else if self.remarks.show_lico_picker {
+            self.remarks.show_lico_picker = false;
+            self.status_line = self.i18n.t("status.ready").to_string();
         } else if self.remarks.show_drawer {
             self.remarks.show_drawer = false;
             self.status_line = self.i18n.t("status.ready").to_string();

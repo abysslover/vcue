@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 use vcue_block::SpatialEvalReport;
-use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary};
+use vcue_core::{BlenderDiscoveryInfo, ChapterWaveformSummary, LicoSessionCatalog};
 use vcue_gui_primitives::controls::TextInputTarget;
 use vcue_model::{ProjectV4, RemarkAbout, RemarkEntry, RemarkTakeRef};
 use vcue_splice::RgbFrame;
@@ -190,6 +190,10 @@ pub struct RemarksUiState {
     pub lico_session_input: String,
     pub lico_session_notice: Option<String>,
     pub lico_session_error: bool,
+    pub show_lico_picker: bool,
+    pub lico_sessions_loading: bool,
+    pub lico_sessions_catalog: Option<LicoSessionCatalog>,
+    pub lico_picker_scroll: usize,
     pub show_drawer: bool,
     pub scroll: usize,
     pub board_filter: u8,
@@ -208,6 +212,10 @@ impl RemarksUiState {
         self.lico_session_input.clear();
         self.lico_session_notice = None;
         self.lico_session_error = false;
+        self.show_lico_picker = false;
+        self.lico_sessions_loading = false;
+        self.lico_sessions_catalog = None;
+        self.lico_picker_scroll = 0;
         self.show_drawer = false;
         self.scroll = 0;
         self.board_filter = 0;

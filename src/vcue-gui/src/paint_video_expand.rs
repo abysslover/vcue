@@ -7,7 +7,10 @@
 
 use crate::paint::{paint_load_errors_banner, paint_save_error_banner};
 use crate::paint_diag::paint_diagnostics_overlay;
-use crate::paint_remarks::{paint_remarks_bar, paint_remarks_drawer_overlay, REMARKS_BAR_HEIGHT};
+use crate::paint_remarks::{
+    paint_lico_session_picker_overlay, paint_remarks_bar, paint_remarks_drawer_overlay,
+    REMARKS_BAR_HEIGHT,
+};
 use crate::paint_video_anchors::paint_file_picker_overlay;
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
@@ -160,6 +163,9 @@ pub(crate) fn paint_expanded_video_mode(
 
     if state.remarks.show_drawer {
         paint_remarks_drawer_overlay(state, controls, fs, swash, buf, width, height, remarks_y0);
+    }
+    if state.remarks.show_lico_picker {
+        paint_lico_session_picker_overlay(state, controls, fs, swash, buf, width, height, remarks_y0);
     }
     if state.file_picker.is_some() {
         paint_file_picker_overlay(state, controls, fs, swash, buf, width, height);

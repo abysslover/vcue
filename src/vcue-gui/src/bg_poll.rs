@@ -389,6 +389,11 @@ impl WorkbenchState {
     pub fn poll_background_tasks(&mut self) -> bool {
         let mut changed = self.poll_async_media_workers();
 
+        if let Some(done) = self.async_ui.lico_sessions_worker.try_recv() {
+            self.handle_lico_sessions_done(done);
+            changed = true;
+        }
+
         // 2. Check active background heavy job completion
         let outcome = if let Some(ref job) = self.bg_job {
             job.rx.try_recv().ok()
@@ -597,7 +602,8 @@ impl WorkbenchState {
             || self.async_ui.impact_worker.is_busy()
             || self.async_ui.first_frame_worker.is_busy()
             || self.async_ui.chapter_mix_worker.is_busy()
-            || self.async_ui.lico_verify_worker.is_busy())
+            || self.async_ui.lico_verify_worker.is_busy()
+            || self.async_ui.lico_sessions_worker.is_busy())
             && Instant::now() < deadline
         {
             if !self.poll_background_tasks() {

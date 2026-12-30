@@ -212,6 +212,7 @@ impl WorkbenchState {
             }
             TextInputTarget::RemarkInput => self.i18n.t("status.remark_input_hint"),
             TextInputTarget::LicoSessionInput => {
+                self.remarks.show_lico_picker = false;
                 self.remarks.lico_session_notice = None;
                 self.remarks.lico_session_error = false;
                 "Editing Lico target session name (Enter/Esc to save)"

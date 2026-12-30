@@ -2,6 +2,7 @@
 //! compact `Lico:` target session input; re-exports the V14 Bulletin Board Drawer Overlay
 //! from `paint_remarks_board.rs`.
 
+pub(crate) use crate::paint_lico_picker::paint_lico_session_picker_overlay;
 pub(crate) use crate::paint_remarks_board::paint_remarks_drawer_overlay;
 use crate::state::WorkbenchState;
 use cosmic_text::{FontSystem, SwashCache};
@@ -136,104 +137,174 @@ pub(crate) fn paint_remarks_bar(
     let drawer_x = bounds[2] - drawer_w - 6.0;
     let send_x = drawer_x - send_w - 6.0;
 
-    let lico_lbl = i18n.t("remarks.lico_session_label");
-    let lico_lbl_w = (controls.width(fs, lico_lbl) * 0.80 + 6.0).clamp(32.0, 56.0);
+    let lico_focused = state.focused_text_input == Some(TextInputTarget::LicoSessionInput);
+    let allow_manual = state.lico_manual_input_allowed();
+    let aux_w = if lico_focused || allow_manual { 22.0 } else { 0.0 };
+    let aux_gap = if aux_w > 0.0 { 2.0 } else { 0.0 };
     let lico_box_w = if bounds[2] - bounds[0] >= 1000.0 {
-        128.0
+        148.0
     } else {
         92.0
     };
-    let lico_box_x1 = send_x - 6.0;
+    let lico_cluster_x1 = send_x - 6.0;
+    let lico_box_x1 = lico_cluster_x1 - aux_w - aux_gap;
     let lico_box_x0 = (lico_box_x1 - lico_box_w).max(tag_rect[2] + 90.0);
-    let lico_lbl_x = (lico_box_x0 - lico_lbl_w).max(tag_rect[2] + 40.0);
-
-    controls.text_styled(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        lico_lbl_x,
-        bounds[1] + 10.0,
-        lico_box_x0 as i32,
-        lico_lbl,
-        true,
-        76,
-        color_from_argb(if state.remarks.lico_session.is_some() {
-            STATUS_PASS
-        } else {
-            TEXT_MUTED
-        }),
-    );
-
     let lico_rect: Rect = [lico_box_x0, bounds[1] + 5.0, lico_box_x1, bounds[3] - 5.0];
-    let lico_focused = state.focused_text_input == Some(TextInputTarget::LicoSessionInput);
-    rect(
-        buf,
-        width,
-        height,
-        lico_rect[0] as i32,
-        lico_rect[1] as i32,
-        (lico_rect[2] - lico_rect[0]) as i32,
-        (lico_rect[3] - lico_rect[1]) as i32,
-        if lico_focused { 0xFF13_2034 } else { 0xFF10_151E },
-    );
-    rect_border(
-        buf,
-        width,
-        height,
-        lico_rect[0] as i32,
-        lico_rect[1] as i32,
-        (lico_rect[2] - lico_rect[0]) as i32,
-        (lico_rect[3] - lico_rect[1]) as i32,
-        1,
-        if lico_focused {
-            ACCENT_AMBER
-        } else if state.remarks.lico_session_error {
-            0xFFEF_4444
-        } else if state.remarks.lico_session.is_some() {
-            STATUS_PASS
-        } else {
-            BORDER
-        },
-    );
-    let (lico_cur, lico_sel) = state.text_cursor_for_paint(
-        TextInputTarget::LicoSessionInput,
-        &state.remarks.lico_session_input,
-    );
-    controls.paint_editable_text(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        TextFieldPaint {
-            target: TextInputTarget::LicoSessionInput,
-            box_rect: lico_rect,
-            pad_x: 6.0,
-            pad_y: 5.0,
-            raw_text: &state.remarks.lico_session_input,
-            unfocused_override: None,
-            placeholder: i18n.t("remarks.lico_session_placeholder"),
-            focused_prefix: None,
-            focused: lico_focused,
-            cursor_byte: lico_cur,
-            affinity_before: state.text_cursor.affinity_before,
-            selection: lico_sel,
-            ime_preedit: state.ime_preedit.as_deref(),
-            bold: lico_focused,
-            size_pct: 76,
-            multiline: false,
-            text_ink: color_from_argb(if lico_focused { ACCENT_AMBER } else { STATUS_PASS }),
-            placeholder_ink: color_from_argb(TEXT_MUTED),
-            caret_color: ACCENT_AMBER,
-            selection_bg: 0xFF26_4F78,
-            register_hit: true,
-        },
-    );
+
+    if lico_focused {
+        rect(
+            buf,
+            width,
+            height,
+            lico_rect[0] as i32,
+            lico_rect[1] as i32,
+            (lico_rect[2] - lico_rect[0]) as i32,
+            (lico_rect[3] - lico_rect[1]) as i32,
+            0xFF13_2034,
+        );
+        rect_border(
+            buf,
+            width,
+            height,
+            lico_rect[0] as i32,
+            lico_rect[1] as i32,
+            (lico_rect[2] - lico_rect[0]) as i32,
+            (lico_rect[3] - lico_rect[1]) as i32,
+            1,
+            ACCENT_AMBER,
+        );
+        let (lico_cur, lico_sel) = state.text_cursor_for_paint(
+            TextInputTarget::LicoSessionInput,
+            &state.remarks.lico_session_input,
+        );
+        controls.paint_editable_text(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            TextFieldPaint {
+                target: TextInputTarget::LicoSessionInput,
+                box_rect: lico_rect,
+                pad_x: 6.0,
+                pad_y: 5.0,
+                raw_text: &state.remarks.lico_session_input,
+                unfocused_override: None,
+                placeholder: i18n.t("remarks.lico_session_placeholder"),
+                focused_prefix: None,
+                focused: true,
+                cursor_byte: lico_cur,
+                affinity_before: state.text_cursor.affinity_before,
+                selection: lico_sel,
+                ime_preedit: state.ime_preedit.as_deref(),
+                bold: true,
+                size_pct: 76,
+                multiline: false,
+                text_ink: color_from_argb(ACCENT_AMBER),
+                placeholder_ink: color_from_argb(TEXT_MUTED),
+                caret_color: ACCENT_AMBER,
+                selection_bg: 0xFF26_4F78,
+                register_hit: true,
+            },
+        );
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [lico_box_x1 + aux_gap, bounds[1] + 5.0, lico_cluster_x1, bounds[3] - 5.0],
+            if state.remarks.show_lico_picker { "^" } else { "v" },
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ToggleLicoSessionPicker,
+        );
+    } else {
+        let picker_open = state.remarks.show_lico_picker;
+        let chevron = if picker_open { "^" } else { "v" };
+        let chip_label = match state.remarks.lico_session.as_deref() {
+            Some(sess) if !sess.trim().is_empty() => {
+                let friendly = state
+                    .remarks
+                    .lico_sessions_catalog
+                    .as_ref()
+                    .and_then(|cat| cat.entries.iter().find(|e| e.id == sess))
+                    .map(|e| e.display_label(true));
+                match friendly {
+                    Some(lbl) => format!("Lico: {lbl} {chevron}"),
+                    None => format!("Lico: {sess} {chevron}"),
+                }
+            }
+            _ => format!("{} {chevron}", i18n.t("remarks.lico_picker.select_btn")),
+        };
+        rect(
+            buf,
+            width,
+            height,
+            lico_rect[0] as i32,
+            lico_rect[1] as i32,
+            (lico_rect[2] - lico_rect[0]) as i32,
+            (lico_rect[3] - lico_rect[1]) as i32,
+            if picker_open { 0xFF1A_2638 } else { 0xFF10_151E },
+        );
+        rect_border(
+            buf,
+            width,
+            height,
+            lico_rect[0] as i32,
+            lico_rect[1] as i32,
+            (lico_rect[2] - lico_rect[0]) as i32,
+            (lico_rect[3] - lico_rect[1]) as i32,
+            1,
+            if picker_open {
+                ACCENT_AMBER
+            } else if state.remarks.lico_session_error {
+                0xFFEF_4444
+            } else if state.remarks.lico_session.is_some() {
+                STATUS_PASS
+            } else {
+                BORDER
+            },
+        );
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            lico_rect[0] + 6.0,
+            lico_rect[1] + 5.0,
+            (lico_rect[2] - 4.0) as i32,
+            &chip_label,
+            picker_open || state.remarks.lico_session.is_some(),
+            76,
+            color_from_argb(if picker_open {
+                ACCENT_AMBER
+            } else if state.remarks.lico_session.is_some() {
+                STATUS_PASS
+            } else {
+                TEXT_MUTED
+            }),
+        );
+        controls.target(lico_rect, Action::ToggleLicoSessionPicker);
+        if allow_manual {
+            controls.button(
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                [lico_box_x1 + aux_gap, bounds[1] + 5.0, lico_cluster_x1, bounds[3] - 5.0],
+                "@",
+                SURFACE_ALT,
+                color_from_argb(TEXT_MUTED),
+                Action::FocusTextInput(TextInputTarget::LicoSessionInput),
+            );
+        }
+    }
 
     let input_x0 = about_rect[2] + 6.0;
-    let input_x1 = (lico_lbl_x - 8.0).max(input_x0 + 80.0);
+    let input_x1 = (lico_box_x0 - 8.0).max(input_x0 + 80.0);
     let input_rect: Rect = [input_x0, bounds[1] + 5.0, input_x1, bounds[3] - 5.0];
     let focused = state.focused_text_input == Some(TextInputTarget::RemarkInput);
     rect(

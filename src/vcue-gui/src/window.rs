@@ -631,6 +631,9 @@ pub fn map_mouse_wheel_action(
     cursor_y: f32,
     step: i32,
 ) -> Option<Action> {
+    if state.remarks.show_lico_picker {
+        return Some(Action::ScrollLicoSessions(step));
+    }
     if state.remarks.show_drawer {
         return Some(Action::ScrollRemarks(step));
     }

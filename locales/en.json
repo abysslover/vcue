@@ -745,5 +745,22 @@
   "status.external_picker_open": "Waiting for system file dialog...",
   "v0.wave.loading": "Computing waveform in background...",
   "loading.title": "Opening VCUE Workspace",
-  "loading.subtitle": "Reading project data in the background. The window stays responsive."
+  "loading.subtitle": "Reading project data in the background. The window stays responsive.",
+  "remarks.lico_picker.select_btn": "Select Lico",
+  "remarks.lico_picker.title": "Select Lico Video Session",
+  "remarks.lico_picker.refresh": "Refresh",
+  "remarks.lico_picker.close": "Close",
+  "remarks.lico_picker.manual_input": "Manual Input",
+  "remarks.lico_picker.loading": "Loading Lico sessions...",
+  "remarks.lico_picker.empty": "No matching video Lico sessions found",
+  "remarks.lico_picker.source_project": "Config: .lico/vcue_sessions.json",
+  "remarks.lico_picker.source_global": "Config: global ~/.config/lico",
+  "remarks.lico_picker.source_merged": "Config: project + global",
+  "remarks.lico_picker.source_none": "No config (all live sessions)",
+  "remarks.lico_picker.no_config_hint": "Filter video-only sessions via ~/.config/lico/vcue_sessions.json or .lico/vcue_sessions.json",
+  "remarks.lico_picker.state_idle": "idle",
+  "remarks.lico_picker.state_busy": "busy",
+  "remarks.lico_picker.state_disconnected": "offline",
+  "remarks.lico_picker.scroll_up": "Prev",
+  "remarks.lico_picker.scroll_down": "Next"
 }

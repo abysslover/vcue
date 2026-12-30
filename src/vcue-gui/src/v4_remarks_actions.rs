@@ -397,6 +397,9 @@ impl WorkbenchState {
 
     /// Dispatch V8/V10/V16 Remarks actions. Returns `true` if handled.
     pub(crate) fn apply_remarks_action(&mut self, action: Action) -> bool {
+        if self.apply_lico_picker_action(&action) {
+            return true;
+        }
         match action {
             Action::SubmitRemark => {
                 self.action_submit_remark();
@@ -421,6 +424,7 @@ impl WorkbenchState {
             Action::ToggleRemarksDrawer => {
                 self.remarks.show_drawer = !self.remarks.show_drawer;
                 if self.remarks.show_drawer {
+                    self.remarks.show_lico_picker = false;
                     self.remarks.scroll = 0;
                     self.remarks.board_page = 0;
                     self.refresh_remarks_from_disk();

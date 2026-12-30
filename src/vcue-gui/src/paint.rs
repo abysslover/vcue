@@ -6,7 +6,10 @@ use crate::paint_blocking::paint_blocking_tab;
 use crate::paint_chapter::paint_chapter_tab;
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_export::paint_export_tab;
-use crate::paint_remarks::{paint_remarks_bar, paint_remarks_drawer_overlay, REMARKS_BAR_HEIGHT};
+use crate::paint_remarks::{
+    paint_lico_session_picker_overlay, paint_remarks_bar, paint_remarks_drawer_overlay,
+    REMARKS_BAR_HEIGHT,
+};
 use crate::paint_sheets::{paint_sheet_lightbox_overlay, paint_sheets_tab};
 use crate::paint_sound::paint_sound_tab;
 use crate::paint_v0_main::paint_v0_main_tab;
@@ -159,6 +162,18 @@ pub fn render_to_buffer(
         );
         if state.remarks.show_drawer {
             paint_remarks_drawer_overlay(
+                state,
+                controls,
+                fs,
+                swash,
+                buf,
+                width,
+                height,
+                remarks_bar_y0,
+            );
+        }
+        if state.remarks.show_lico_picker {
+            paint_lico_session_picker_overlay(
                 state,
                 controls,
                 fs,
