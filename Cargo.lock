@@ -1684,7 +1684,7 @@ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "vcue"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde_json",
  "vcue-core",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-audio"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1704,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-block"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "png",
  "serde",
@@ -1715,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-check"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1728,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-core"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1746,14 +1746,14 @@ dependencies = [
 
 [[package]]
 name = "vcue-grid"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "vcue-model",
 ]
 
 [[package]]
 name = "vcue-gui"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "cosmic-text",
  "png",
@@ -1773,14 +1773,14 @@ dependencies = [
 
 [[package]]
 name = "vcue-gui-primitives"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "cosmic-text",
 ]
 
 [[package]]
 name = "vcue-job"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1791,11 +1791,11 @@ dependencies = [
 
 [[package]]
 name = "vcue-memguard"
-version = "0.0.56"
+version = "0.0.57"
 
 [[package]]
 name = "vcue-model"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-splice"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "png",
  "serde",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-text"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-web"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde",
  "serde_json",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "vcue-xtask"
-version = "0.0.56"
+version = "0.0.57"
 dependencies = [
  "serde_json",
 ]
