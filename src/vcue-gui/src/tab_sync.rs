@@ -250,4 +250,96 @@ impl WorkbenchState {
             self.v0.plan_effective_scroll.set(cur_start);
         }
     }
+
+    fn can_keyboard_navigate_sheets(&self) -> bool {
+        self.active_tab == WorkbenchTab::Characters
+            && !self.is_video_expanded()
+            && self.focused_text_input.is_none()
+            && self.ime_preedit.is_none()
+            && self.file_picker.is_none()
+            && !self.remarks.show_drawer
+            && !self.remarks.show_lico_picker
+            && self.v0.sheet_lightbox.is_none()
+            && !self.show_diagnostics
+    }
+
+    /// Keep `2. Characters` sheet list scrolled so `self.selected_sheet` is cleanly visible.
+    pub(crate) fn ensure_selected_sheet_visible(&mut self) {
+        let total = self.project.sheets.len();
+        if total == 0 {
+            self.v0.sheet_list_scroll = 0;
+            self.v0.sheet_list_effective_scroll.set(0);
+            self.v0.sheet_list_reveal_selected.set(false);
+            return;
+        }
+        let measured = self.v0.sheet_list_visible_slots.get();
+        let slots = if measured > 0 {
+            measured
+        } else {
+            DEFAULT_SHEET_VISIBLE_SLOTS
+        };
+        let base = if measured > 0 && self.v0.sheet_list_reveal_selected.get() {
+            self.v0.sheet_list_effective_scroll.get()
+        } else {
+            self.v0.sheet_list_scroll
+        };
+        let next = keep_sheet_in_view(base, self.selected_sheet, total, slots);
+        self.v0.sheet_list_scroll = next;
+        self.v0.sheet_list_effective_scroll.set(next);
+        self.v0.sheet_list_reveal_selected.set(true);
+    }
+
+    /// Move `selected_sheet` by `delta` on `2. Characters`, clamping to valid bounds,
+    /// auto-scrolling the character list, and refreshing the character reference views.
+    pub(crate) fn navigate_sheet_by(&mut self, delta: isize) {
+        if !self.can_keyboard_navigate_sheets() {
+            return;
+        }
+        let total = self.project.sheets.len();
+        if total == 0 {
+            self.selected_sheet = 0;
+            self.ensure_selected_sheet_visible();
+            return;
+        }
+        let current = self.selected_sheet.min(total - 1);
+        let target = (current as isize + delta).clamp(0, (total - 1) as isize) as usize;
+        if target != self.selected_sheet {
+            self.selected_sheet = target;
+            self.ensure_selected_sheet_visible();
+            self.refresh_selected_sheet_views();
+            let s = &self.project.sheets[target];
+            let title =
+                vcue_model::sheet_title_display(&self.project, s, self.i18n.active_code());
+            self.status_line = self
+                .i18n
+                .tf("status.sheet_selected_fmt", &[("title", &title), ("outfit", &s.outfit)]);
+        } else {
+            self.ensure_selected_sheet_visible();
+        }
+    }
+}
+
+/// Fallback visible character-card count before `paint_sheets_tab` measures the viewport.
+pub(crate) const DEFAULT_SHEET_VISIBLE_SLOTS: usize = 6;
+
+/// Adjust `scroll` minimally so `selected` is guaranteed inside `[scroll, scroll + visible_slots)`.
+pub(crate) fn keep_sheet_in_view(
+    scroll: usize,
+    selected: usize,
+    total_sheets: usize,
+    visible_slots: usize,
+) -> usize {
+    if total_sheets == 0 {
+        return 0;
+    }
+    let slots = visible_slots.max(1);
+    let max_scroll = total_sheets.saturating_sub(slots);
+    let sel = selected.min(total_sheets - 1);
+    let mut next = scroll.min(max_scroll);
+    if sel < next {
+        next = sel;
+    } else if sel >= next.saturating_add(slots) {
+        next = sel.saturating_add(1).saturating_sub(slots);
+    }
+    next.min(max_scroll)
 }

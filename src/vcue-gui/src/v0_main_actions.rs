@@ -461,6 +461,11 @@ impl WorkbenchState {
     pub(crate) fn apply_v0_action(&mut self, action: Action) -> bool {
         match action {
             Action::ScrollSheetList(delta) => {
+                if self.v0.sheet_list_reveal_selected.replace(false)
+                    && self.v0.sheet_list_visible_slots.get() > 0
+                {
+                    self.v0.sheet_list_scroll = self.v0.sheet_list_effective_scroll.get();
+                }
                 let cap = self.v0.sheet_list_max_scroll.get();
                 let max_sc = if cap > 0 || self.project.sheets.len() <= 1 {
                     cap
@@ -469,6 +474,21 @@ impl WorkbenchState {
                 };
                 self.v0.sheet_list_scroll = (self.v0.sheet_list_scroll as isize + delta as isize)
                     .clamp(0, max_sc as isize) as usize;
+                self.v0.sheet_list_effective_scroll.set(self.v0.sheet_list_scroll);
+                true
+            }
+            Action::StepSheet(delta) => {
+                self.navigate_sheet_by(delta as isize);
+                true
+            }
+            Action::PageSheet(pages) => {
+                let measured = self.v0.sheet_list_visible_slots.get();
+                let page_step = if measured > 0 {
+                    measured
+                } else {
+                    crate::tab_sync::DEFAULT_SHEET_VISIBLE_SLOTS
+                };
+                self.navigate_sheet_by((pages as isize).saturating_mul(page_step as isize));
                 true
             }
             Action::OpenSheetLightbox(sheet_idx, angle_idx) => {

@@ -51,6 +51,8 @@ pub enum Action {
     SelectLine(usize),
     SelectSheet(usize),
     ScrollSheetList(i32),
+    StepSheet(i32),
+    PageSheet(i32),
     OpenSheetLightbox(usize, usize),
     CloseSheetLightbox,
     ToggleV0ShotChars,

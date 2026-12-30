@@ -708,6 +708,7 @@ impl WorkbenchState {
             .map(|s| s.character_id.clone())
             .unwrap_or_else(|| format!("Character {}", new_idx + 1));
         self.note_non_text_mutation();
+        self.ensure_selected_sheet_visible();
         self.refresh_selected_sheet_views();
         self.dirty = true;
         let _ = self.persist_workspace();

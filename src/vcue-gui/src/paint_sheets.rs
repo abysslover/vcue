@@ -81,6 +81,9 @@ pub(crate) fn paint_sheets_tab(
     let mut ly = left[1] + 42.0;
     let total_sheets = state.project.sheets.len();
     if state.project.sheets.is_empty() {
+        state.v0.sheet_list_visible_slots.set(0);
+        state.v0.sheet_list_max_scroll.set(0);
+        state.v0.sheet_list_effective_scroll.set(0);
         controls.text_wrapped(
             fs,
             swash,
@@ -99,16 +102,30 @@ pub(crate) fn paint_sheets_tab(
     } else {
         let card_h = 62.0;
         let card_gap = 6.0;
-        let max_visible = (((list_bottom - ly).max(card_h)) / (card_h + card_gap))
-            .floor()
-            .max(1.0) as usize;
+        let avail_h = (list_bottom - ly).max(0.0);
+        let max_visible = if avail_h >= card_h {
+            1 + ((avail_h - card_h) / (card_h + card_gap)).floor() as usize
+        } else {
+            1
+        };
         let max_scroll = total_sheets.saturating_sub(max_visible);
+        state.v0.sheet_list_visible_slots.set(max_visible);
         state.v0.sheet_list_max_scroll.set(max_scroll);
-        let start_idx = state.v0.sheet_list_scroll.min(max_scroll);
+        let start_idx = if state.v0.sheet_list_reveal_selected.get() {
+            crate::tab_sync::keep_sheet_in_view(
+                state.v0.sheet_list_scroll,
+                state.selected_sheet,
+                total_sheets,
+                max_visible,
+            )
+        } else {
+            state.v0.sheet_list_scroll.min(max_scroll)
+        };
+        state.v0.sheet_list_effective_scroll.set(start_idx);
         let mut drawn = 0usize;
 
         for (idx, sheet) in state.project.sheets.iter().enumerate().skip(start_idx) {
-            if ly + card_h > list_bottom {
+            if drawn >= max_visible || ly + card_h > list_bottom + 0.5 {
                 break;
             }
             let selected = idx == state.selected_sheet;

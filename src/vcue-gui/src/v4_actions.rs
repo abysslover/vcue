@@ -306,6 +306,7 @@ impl WorkbenchState {
             Action::SelectSheet(idx) | Action::SelectCharacter(idx) => {
                 if idx < self.project.sheets.len() {
                     self.selected_sheet = idx;
+                    self.ensure_selected_sheet_visible();
                     self.refresh_selected_sheet_views();
                     let s = &self.project.sheets[idx];
                     let title = vcue_model::sheet_title_display(&self.project, s, self.i18n.active_code());

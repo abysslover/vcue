@@ -733,6 +733,26 @@ pub fn map_non_text_shortcut_key(
             let step = if ctrl { fps.max(1) as i32 } else { 1 };
             Some(Action::StepFrame(step))
         }
+        Key::Named(NamedKey::ArrowUp)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
+        {
+            Some(Action::StepSheet(-1))
+        }
+        Key::Named(NamedKey::ArrowDown)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
+        {
+            Some(Action::StepSheet(1))
+        }
+        Key::Named(NamedKey::PageUp)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
+        {
+            Some(Action::PageSheet(-1))
+        }
+        Key::Named(NamedKey::PageDown)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
+        {
+            Some(Action::PageSheet(1))
+        }
         _ => None,
     }
 }
