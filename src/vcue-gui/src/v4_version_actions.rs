@@ -9,7 +9,6 @@
 //! - Clicking the dedicated `"이 버전 선택"` button (`Action::SelectTake`) updates
 //!   `selected_take_id` with an undo snapshot while strictly preserving `approved_take_id`.
 
-use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
 use crate::paint_remarks::unix_to_local_ymdhm;
 use crate::state::WorkbenchState;
 use crate::v4_text_cursor::{insert_text_at_cursor, normalized_selection};
@@ -170,6 +169,67 @@ impl WorkbenchState {
         rows
     }
 
+    /// Synchronize single-stream shot audio when switching/previewing versions in Tab `5. Video`.
+    /// Cancels any competing BGM/chapter preview or async chapter mix, validates that the loaded
+    /// WAV belongs to `shot_id` (not chapter mix, BGM candidate, or another shot), and either
+    /// plays/restarts from `keep_frame` or pauses/clears cleanly.
+    pub(crate) fn sync_shot_preview_audio_single_stream(
+        &mut self,
+        shot_id: &str,
+        keep_frame: u32,
+        start_playing: bool,
+    ) {
+        self.bgm_preview_playing = false;
+        self.bgm_ui.is_chapter_mix = false;
+        self.v0.chapter_audio_loaded = false;
+        self.async_ui.chapter_mix_worker.cancel();
+
+        let expected_fname = format!("shot_{shot_id}_mix.wav");
+        let loaded_matches_shot = self.audio_player.loaded_wav_path().is_some_and(|p| {
+            p.file_name().and_then(|n| n.to_str()) == Some(expected_fname.as_str())
+        });
+        if !loaded_matches_shot {
+            self.async_ui.audio_player_dirty = true;
+        }
+
+        if !start_playing {
+            if !loaded_matches_shot {
+                self.audio_player.clear_source();
+            } else {
+                self.audio_player.pause();
+            }
+            return;
+        }
+
+        self.playing = true;
+        self.review.review_frame_accum = 0.0;
+        if self.review.review_speed.is_realtime() && !self.audio_muted {
+            if self.is_demo || self.audio_player.state().backend == AudioSinkBackend::NullHeadless {
+                if self.async_ui.audio_player_dirty || !loaded_matches_shot {
+                    self.audio_player.clear_source();
+                    self.async_ui.audio_player_dirty = false;
+                }
+            } else if self.async_ui.audio_player_dirty
+                || !self.audio_player.has_loaded_audio()
+                || !loaded_matches_shot
+                || self.is_current_shot_audio_cache_stale()
+            {
+                self.refresh_shot_audio_player();
+            }
+            if self.audio_player.has_loaded_audio() {
+                self.audio_player.set_muted(self.audio_muted);
+                let _ = self.audio_player.play_from_frame(keep_frame);
+            } else {
+                self.audio_player.pause();
+            }
+        } else if !loaded_matches_shot {
+            self.audio_player.clear_source();
+            self.async_ui.audio_player_dirty = true;
+        } else {
+            self.audio_player.pause();
+        }
+    }
+
     /// Preview/play a take on the current shot ONLY: never mutates `selected_take_id`,
     /// `approved_take_id`, `dirty`, or on-disk project files. Uses async hash + decode so the
     /// window thread never blocks or reads media payload bytes.
@@ -199,47 +259,15 @@ impl WorkbenchState {
         self.clear_stale_review_range_for_shot(self.selected_shot);
         self.seek_sync_clock_for_local_frame(keep_frame);
         self.proxy_prefetcher.reset();
-        self.request_proxy_frame_async(keep_frame);
-        if self.status_line == TAMPERED_CANDIDATE_MSG {
+        let tampered = self.request_proxy_frame_async(keep_frame);
+        if tampered {
             self.playing = false;
-            self.audio_player.pause();
+            self.sync_shot_preview_audio_single_stream(&shot.id, keep_frame, false);
             return;
         }
         self.request_selected_shot_first_frames_async();
         self.record_review_position();
-
-        // Start playback on the previewed version. Never leak chapter/BGM audio or stale prior-shot audio.
-        self.bgm_preview_playing = false;
-        self.bgm_ui.is_chapter_mix = false;
-        self.v0.chapter_audio_loaded = false;
-        self.async_ui.chapter_mix_worker.cancel();
-        let loaded_is_non_shot_audio = self.audio_player.loaded_wav_path().is_some_and(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| !n.starts_with("shot_"))
-        });
-        if loaded_is_non_shot_audio {
-            self.async_ui.audio_player_dirty = true;
-        }
-        self.playing = true;
-        self.review.review_frame_accum = 0.0;
-        if self.review.review_speed.is_realtime() && !self.audio_muted {
-            if (self.async_ui.audio_player_dirty || !self.audio_player.has_loaded_audio())
-                && !self.is_demo
-            {
-                if self.audio_player.state().backend != AudioSinkBackend::NullHeadless {
-                    self.refresh_shot_audio_player();
-                } else {
-                    self.audio_player.clear_source();
-                    self.async_ui.audio_player_dirty = false;
-                }
-            }
-            if self.audio_player.has_loaded_audio() {
-                let _ = self.audio_player.play_from_frame(keep_frame);
-            }
-        } else {
-            self.audio_player.pause();
-        }
+        self.sync_shot_preview_audio_single_stream(&shot.id, keep_frame, true);
 
         let frame_s = keep_frame.to_string();
         self.status_line = if self.is_proxy_loading() {
@@ -280,6 +308,7 @@ impl WorkbenchState {
             .min(shot.duration_frames.max(1))
             .saturating_sub(1);
         let keep_frame = self.playhead_frame.min(max_f);
+        let was_playing = self.playing;
         let selection_changed = shot.selected_take_id.as_deref() != Some(take.id.as_str());
 
         if selection_changed {
@@ -298,28 +327,39 @@ impl WorkbenchState {
         self.playhead_frame = keep_frame;
         self.history.playhead_frame = keep_frame;
         self.clear_seam_loop();
+        self.clear_stale_review_range_for_shot(self.selected_shot);
+        self.review.review_frame_accum = 0.0;
         self.seek_sync_clock_for_local_frame(keep_frame);
-        if self.playing && self.audio_player.has_loaded_audio() {
-            self.audio_player.seek_frame(keep_frame);
-        }
-        self.proxy_prefetcher.reset();
-        self.request_proxy_frame_async(keep_frame);
-        let tampered = self.status_line == TAMPERED_CANDIDATE_MSG;
-        self.request_selected_shot_first_frames_async();
-        self.record_review_position();
-        self.refresh_tier_summary();
 
         if selection_changed {
             self.note_non_text_mutation();
             self.refresh_change_impact_async();
             self.dirty = true;
             let _ = self.persist_workspace();
+            if self.current_shot().is_some_and(|s| s.id == shot.id)
+                && self
+                    .project
+                    .take(&take.id)
+                    .is_some_and(|t| t.shot_id == shot.id)
+            {
+                self.compare_take_id = Some(take.id.clone());
+            }
+            self.playing = was_playing;
         }
+
+        self.proxy_prefetcher.reset();
+        let tampered = self.request_proxy_frame_async(keep_frame);
+        self.request_selected_shot_first_frames_async();
+        self.record_review_position();
+        self.refresh_tier_summary();
+
         if tampered {
             self.playing = false;
-            self.audio_player.pause();
+            self.sync_shot_preview_audio_single_stream(&shot.id, keep_frame, false);
             return;
         }
+        self.sync_shot_preview_audio_single_stream(&shot.id, keep_frame, self.playing);
+
         let frame_s = keep_frame.to_string();
         self.status_line = self.i18n.tf(
             "video.versions.status_selected",

@@ -52,6 +52,9 @@ impl WorkbenchState {
         if !self.supports_video_expand() {
             self.v0.video_expanded = false;
         }
+        if self.active_tab != WorkbenchTab::Main && !self.bgm_preview_playing {
+            self.async_ui.chapter_mix_worker.cancel();
+        }
         if self.active_tab != WorkbenchTab::Main && self.v0.chapter_audio_loaded {
             self.audio_player.clear_source();
             self.v0.chapter_audio_loaded = false;

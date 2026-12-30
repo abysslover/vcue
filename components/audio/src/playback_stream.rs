@@ -3,10 +3,18 @@
 
 use crate::playback::{AudioSinkBackend, PLAYBACK_CHANNELS, PLAYBACK_SAMPLE_RATE, STREAM_CHUNK_FRAMES};
 pub(crate) use crate::playback_sink::PlaybackSource;
-use crate::playback_sink::{ChildProcessGuard, ChunkDecoder, EofWaitOutcome};
+use crate::playback_sink::{spawn_initial_sink, ChildProcessGuard, ChunkDecoder, EofWaitOutcome};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+const SIGKILL_NUM: i32 = 9;
 
 pub(crate) const NO_PENDING_SEEK: u64 = u64::MAX;
 
@@ -266,6 +274,7 @@ pub(crate) struct SharedControl {
     pub(crate) loop_revolutions: Arc<AtomicU64>,
     pub(crate) clock: Mutex<AudioMasterClock>,
     last_error: Mutex<Option<String>>,
+    active_child_pid: Mutex<Option<u32>>,
     wake_seq: Mutex<u64>,
     wake_cv: Condvar,
 }
@@ -283,9 +292,20 @@ impl SharedControl {
             loop_revolutions: Arc::new(AtomicU64::new(0)),
             clock: Mutex::new(AudioMasterClock::new(fps)),
             last_error: Mutex::new(None),
+            active_child_pid: Mutex::new(None),
             wake_seq: Mutex::new(0),
             wake_cv: Condvar::new(),
         }
+    }
+
+    pub(crate) fn lock_active_child_pid(&self) -> MutexGuard<'_, Option<u32>> {
+        self.active_child_pid
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn clear_active_child_pid(&self) {
+        *self.lock_active_child_pid() = None;
     }
 
     pub(crate) fn active_backend(&self) -> AudioSinkBackend {
@@ -313,6 +333,23 @@ impl SharedControl {
 
     pub(crate) fn signal_stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        {
+            let pid_guard = self.lock_active_child_pid();
+            if let Some(pid) = *pid_guard {
+                #[cfg(unix)]
+                {
+                    if pid > 0 && pid <= i32::MAX as u32 {
+                        let pgid = -(pid as i32);
+                        let _ = unsafe { kill(pgid, SIGKILL_NUM) };
+                        let _ = unsafe { kill(pid as i32, SIGKILL_NUM) };
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = pid;
+                }
+            }
+        }
         if let Ok(mut seq) = self.wake_seq.lock() {
             *seq = seq.wrapping_add(1);
             self.wake_cv.notify_all();
@@ -397,16 +434,19 @@ fn switch_to_pacat_fallback(
     total_out: u64,
     fps: u32,
     total_frames_video: u32,
-    shared: &SharedControl,
-) -> Result<(), String> {
+    shared: &Arc<SharedControl>,
+) -> Result<bool, String> {
     proc_guard.shutdown();
     let Some((fb_p, fb_a)) =
         AudioSinkBackend::Pacat.command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
     else {
         return Err(pw_detail);
     };
-    let fb = ChildProcessGuard::spawn(fb_p, &fb_a)
-        .map_err(|fb_err| format!("{pw_detail}; fallback {fb_err}"))?;
+    let Some(fb) = ChildProcessGuard::spawn_tracked(fb_p, &fb_a, Arc::clone(shared))
+        .map_err(|fb_err| format!("{pw_detail}; fallback {fb_err}"))?
+    else {
+        return Ok(false);
+    };
 
     *proc_guard = fb;
     shared.set_active_backend(AudioSinkBackend::Pacat);
@@ -442,7 +482,7 @@ fn switch_to_pacat_fallback(
     shared
         .current_frame
         .store(*fallback_start_frame, Ordering::SeqCst);
-    Ok(())
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,52 +511,21 @@ pub(crate) fn run_feeder_thread(
 
     let mut tried_pacat_fallback = custom_cmd.is_some() || backend != AudioSinkBackend::PwCat;
     let mut prior_pwcat_error: Option<String> = None;
-    let mut sink_proc: Option<ChildProcessGuard> = if let Some((ref prog, ref args)) = custom_cmd {
-        match ChildProcessGuard::spawn(prog, args) {
-            Ok(g) => Some(g),
-            Err(err) => {
+    let mut sink_proc: Option<ChildProcessGuard> = match spawn_initial_sink(
+        backend,
+        custom_cmd.as_ref(),
+        &mut tried_pacat_fallback,
+        &mut prior_pwcat_error,
+        &shared,
+    ) {
+        Ok(proc_opt) => proc_opt,
+        Err(err_opt) => {
+            if let Some(err) = err_opt {
                 shared.set_error(Some(err));
-                shared.is_playing.store(false, Ordering::SeqCst);
-                return;
             }
+            shared.is_playing.store(false, Ordering::SeqCst);
+            return;
         }
-    } else if let Some((prog, args)) =
-        backend.command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
-    {
-        match ChildProcessGuard::spawn(prog, &args) {
-            Ok(g) => Some(g),
-            Err(err) => {
-                if !tried_pacat_fallback {
-                    tried_pacat_fallback = true;
-                    if let Some((fb_p, fb_a)) = AudioSinkBackend::Pacat
-                        .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
-                    {
-                        match ChildProcessGuard::spawn(fb_p, &fb_a) {
-                            Ok(g) => {
-                                shared.set_active_backend(AudioSinkBackend::Pacat);
-                                prior_pwcat_error = Some(err);
-                                Some(g)
-                            }
-                            Err(e2) => {
-                                shared.set_error(Some(format!("{err}; fallback {e2}")));
-                                shared.is_playing.store(false, Ordering::SeqCst);
-                                return;
-                            }
-                        }
-                    } else {
-                        shared.set_error(Some(err));
-                        shared.is_playing.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                } else {
-                    shared.set_error(Some(err));
-                    shared.is_playing.store(false, Ordering::SeqCst);
-                    return;
-                }
-            }
-        }
-    } else {
-        None
     };
 
     let mut cursor = start_sample.min(total_out);
@@ -580,22 +589,25 @@ pub(crate) fn run_feeder_thread(
                                 break;
                             }
                             let respawned = if let Some((ref prog, ref args)) = custom_cmd {
-                                ChildProcessGuard::spawn(prog, args)
+                                ChildProcessGuard::spawn_tracked(prog, args, Arc::clone(&shared))
                             } else {
                                 let cur_backend = shared.active_backend();
                                 match cur_backend
                                     .command_spec(PLAYBACK_SAMPLE_RATE, PLAYBACK_CHANNELS)
                                 {
-                                    Some((p, a)) => ChildProcessGuard::spawn(p, &a),
+                                    Some((p, a)) => {
+                                        ChildProcessGuard::spawn_tracked(p, &a, Arc::clone(&shared))
+                                    }
                                     None => Err("no active audio sink backend".to_string()),
                                 }
                             };
                             match respawned {
-                                Ok(fresh) => {
+                                Ok(Some(fresh)) => {
                                     *proc_guard = fresh;
                                     bytes_written_to_sink = 0;
                                     continue;
                                 }
+                                Ok(None) => break,
                                 Err(err) => {
                                     shared.set_error(Some(err));
                                     break;
@@ -621,7 +633,8 @@ pub(crate) fn run_feeder_thread(
                                     total_frames_video,
                                     &shared,
                                 ) {
-                                    Ok(()) => continue,
+                                    Ok(true) => continue,
+                                    Ok(false) => break,
                                     Err(combined) => {
                                         shared.set_error(Some(combined));
                                         break;
@@ -687,7 +700,8 @@ pub(crate) fn run_feeder_thread(
                             total_frames_video,
                             &shared,
                         ) {
-                            Ok(()) => continue,
+                            Ok(true) => continue,
+                            Ok(false) => break,
                             Err(combined) => {
                                 shared.set_error(Some(combined));
                                 break;

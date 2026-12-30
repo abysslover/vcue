@@ -698,6 +698,9 @@ impl WorkbenchState {
         let preserve_audio = std::mem::take(&mut self.async_ui.preserve_live_audio_once);
         self.playing = false;
         if !preserve_audio {
+            self.bgm_preview_playing = false;
+            self.bgm_ui.is_chapter_mix = false;
+            self.async_ui.chapter_mix_worker.cancel();
             self.audio_player.pause();
         }
         self.clear_seam_loop();

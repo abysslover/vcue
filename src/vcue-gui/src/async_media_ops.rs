@@ -491,13 +491,14 @@ impl WorkbenchState {
     /// Non-blocking scrub/selection request (`0` media bytes read on the window thread):
     /// hits cached ring in `< 1ms`, or enqueues background SHA-256 verification + proxy decode
     /// via `ProxyPrefetcher` on cache miss while setting `proxy_loading_take_id`.
-    pub(crate) fn request_proxy_frame_async(&mut self, frame: u32) {
+    /// Returns `true` ONLY if the active take was synchronously detected as tampered on disk.
+    pub(crate) fn request_proxy_frame_async(&mut self, frame: u32) -> bool {
         let Some(take) = self.active_preview_take().cloned() else {
             self.proxy_window = None;
             self.proxy_take_id = None;
             self.proxy_in_frame = 0;
             self.async_ui.proxy_loading_take_id = None;
-            return;
+            return false;
         };
         let video_path = resolve_workspace_path(&self.workspace_dir, &take.video.path);
         let Some((mtime_nanos, file_len, cached_hash)) =
@@ -508,7 +509,7 @@ impl WorkbenchState {
             self.proxy_take_id = None;
             self.proxy_in_frame = 0;
             self.async_ui.proxy_loading_take_id = None;
-            return;
+            return false;
         };
         if cached_hash == Some(false) {
             self.proxy_cache.retain(|(id, _, _)| id != &take.id);
@@ -517,7 +518,10 @@ impl WorkbenchState {
             self.proxy_in_frame = 0;
             self.async_ui.proxy_loading_take_id = None;
             self.status_line = TAMPERED_CANDIDATE_MSG.to_string();
-            return;
+            return true;
+        }
+        if self.status_line == TAMPERED_CANDIDATE_MSG {
+            self.status_line.clear();
         }
         if cached_hash == Some(true) {
             if self.proxy_take_id.as_deref() != Some(take.id.as_str()) {
@@ -539,7 +543,7 @@ impl WorkbenchState {
                 {
                     self.async_ui.proxy_loading_take_id = None;
                     self.maybe_request_proxy_prefetch(frame);
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -550,29 +554,24 @@ impl WorkbenchState {
             self.proxy_take_id = None;
             self.proxy_in_frame = 0;
         }
-        let verify_req = if cached_hash.is_none() && !self.is_demo {
-            Some((mtime_nanos, file_len, take.video.sha256.clone()))
-        } else {
-            None
-        };
+        if self.proxy_take_id.as_deref() != Some(take.id.as_str())
+            || self.proxy_in_frame != take.in_frame
+            || self.proxy_window.as_ref().is_some_and(|w| w.video_path != video_path)
+        {
+            self.proxy_window = None;
+            self.proxy_take_id = None;
+            self.proxy_in_frame = 0;
+        }
+        let verify_req = (cached_hash.is_none() && !self.is_demo)
+            .then(|| (mtime_nanos, file_len, take.video.sha256.clone()));
         let total = take.frame_count.max(self.current_shot_frames()).max(1);
         let clamped = frame.min(total.saturating_sub(1));
         let chunk_start = (clamped / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
-        let count = total
-            .saturating_sub(chunk_start)
-            .min(PREFETCH_CHUNK_FRAMES)
-            .max(1);
+        let count = total.saturating_sub(chunk_start).min(PREFETCH_CHUNK_FRAMES).max(1);
         self.async_ui.proxy_loading_take_id = Some(take.id.clone());
         self.proxy_prefetcher.reset();
-        self.proxy_prefetcher.request(
-            &take.id,
-            &video_path,
-            verify_req,
-            total,
-            take.in_frame,
-            chunk_start,
-            count,
-        );
+        self.proxy_prefetcher.request(&take.id, &video_path, verify_req, total, take.in_frame, chunk_start, count);
+        false
     }
 
     /// Drain all non-blocking async UI workers (proxy hash+decode, change impact, first frames,
@@ -585,16 +584,11 @@ impl WorkbenchState {
         }
 
         let cur_gen = self.proxy_prefetcher.current_gen_id();
+        let cur_req = self.proxy_prefetcher.current_req_id();
+        let cur_shot_id = self.current_shot().map(|s| s.id.clone());
         for done in self.proxy_prefetcher.try_recv() {
             match done {
-                PrefetchDone::Tampered {
-                    gen_id,
-                    take_id,
-                    video_path,
-                    mtime_nanos,
-                    file_len,
-                    expected_sha256,
-                } => {
+                PrefetchDone::Tampered { gen_id, take_id, video_path, mtime_nanos, file_len, expected_sha256, .. } => {
                     self.take_hash_cache.insert(
                         take_id.clone(),
                         (video_path.clone(), mtime_nanos, file_len, expected_sha256, false),
@@ -614,25 +608,16 @@ impl WorkbenchState {
                         changed = true;
                     }
                 }
-                PrefetchDone::Failed {
-                    gen_id, take_id, ..
-                } => {
+                PrefetchDone::Failed { gen_id, req_id, take_id } => {
                     if gen_id == cur_gen
+                        && req_id == cur_req
                         && self.async_ui.proxy_loading_take_id.as_deref() == Some(take_id.as_str())
                     {
                         self.async_ui.proxy_loading_take_id = None;
                         changed = true;
                     }
                 }
-                PrefetchDone::Decoded {
-                    gen_id,
-                    take_id,
-                    video_path,
-                    verified_hash,
-                    in_frame,
-                    start_frame,
-                    frames,
-                } => {
+                PrefetchDone::Decoded { gen_id, take_id, video_path, verified_hash, in_frame, start_frame, frames, .. } => {
                     if let Some((m, l, sha)) = verified_hash {
                         self.take_hash_cache
                             .insert(take_id.clone(), (video_path.clone(), m, l, sha, true));
@@ -680,7 +665,8 @@ impl WorkbenchState {
                         .iter()
                         .find(|t| {
                             let p = resolve_workspace_path(&self.workspace_dir, &t.video.path);
-                            t.id == take_id
+                            cur_shot_id.as_deref() != Some(t.shot_id.as_str())
+                                && t.id == take_id
                                 && p == video_path
                                 && t.in_frame == in_frame
                                 && p.is_file()

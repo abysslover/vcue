@@ -423,11 +423,19 @@ impl ApplicationHandler for VcueApp {
                         _ => TimelineDrag::None,
                     };
                     let was_playing = self.state.playing || self.state.bgm_preview_playing;
+                    let is_version_switch = matches!(
+                        resolved,
+                        Action::PreviewShotTake(_)
+                            | Action::SelectTake(_)
+                            | Action::SelectCompareTake(_)
+                    );
                     if self.state.apply_action(resolved) {
                         event_loop.exit();
                         return;
                     }
-                    if !was_playing && (self.state.playing || self.state.bgm_preview_playing) {
+                    if (!was_playing || is_version_switch)
+                        && (self.state.playing || self.state.bgm_preview_playing)
+                    {
                         self.last_tick = Instant::now();
                     }
                     if let Some(w) = &self.window {

@@ -337,7 +337,8 @@ impl WorkbenchState {
 
         let ring_has = |f: u32| -> bool {
             self.proxy_window.as_ref().is_some_and(|w| {
-                w.video_path == video_path
+                self.proxy_take_id.as_deref() == Some(take.id.as_str())
+                    && w.video_path == video_path
                     && self.proxy_in_frame == take.in_frame
                     && w.ring.get(f).is_some()
             })

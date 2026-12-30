@@ -497,9 +497,12 @@ impl WorkbenchState {
         self.review.review_frame_accum = 0.0;
         self.seek_sync_clock_for_local_frame(self.playhead_frame);
         if self.playing {
+            self.bgm_preview_playing = false;
+            self.bgm_ui.is_chapter_mix = false;
             self.v0.last_audio_error = None;
             match self.seam_loop {
                 SeamLoopMode::Before { start, end } | SeamLoopMode::After { start, end } => {
+                    self.async_ui.chapter_mix_worker.cancel();
                     if (self.async_ui.audio_player_dirty
                         || !self.audio_player.has_loaded_audio()
                         || self.v0.chapter_audio_loaded)

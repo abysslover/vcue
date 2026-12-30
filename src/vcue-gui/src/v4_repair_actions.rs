@@ -441,11 +441,22 @@ impl WorkbenchState {
         self.playhead_frame = keep_frame;
         self.history.playhead_frame = keep_frame;
         self.clear_seam_loop();
+        self.clear_stale_review_range_for_shot(self.selected_shot);
+        self.review.review_frame_accum = 0.0;
         self.seek_sync_clock_for_local_frame(keep_frame);
         self.proxy_prefetcher.reset();
-        self.request_proxy_frame_async(keep_frame);
-        if self.status_line == TAMPERED_CANDIDATE_MSG {
+        let tampered = self.request_proxy_frame_async(keep_frame);
+        if tampered {
+            self.playing = false;
+            if let Some(shot_id) = self.current_shot().map(|s| s.id.clone()) {
+                self.sync_shot_preview_audio_single_stream(&shot_id, keep_frame, false);
+            } else {
+                self.audio_player.pause();
+            }
             return;
+        }
+        if let Some(shot_id) = self.current_shot().map(|s| s.id.clone()) {
+            self.sync_shot_preview_audio_single_stream(&shot_id, keep_frame, self.playing);
         }
         self.request_selected_shot_first_frames_async();
         self.record_review_position();
@@ -531,6 +542,12 @@ impl WorkbenchState {
         self.reset_seam_loop_progress();
         self.playhead_frame = start;
         self.sync_clock.seek_frame(start as u64);
+        self.bgm_preview_playing = false;
+        self.bgm_ui.is_chapter_mix = false;
+        self.async_ui.chapter_mix_worker.cancel();
+        if (self.v0.chapter_audio_loaded || self.async_ui.audio_player_dirty) && !self.is_demo {
+            self.refresh_shot_audio_player();
+        }
         self.playing = true;
         let _ = self
             .audio_player

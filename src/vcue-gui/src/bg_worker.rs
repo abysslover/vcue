@@ -33,6 +33,7 @@ pub const SEAM_LOOP_RING_MAX_BYTES: usize = 42 * 1024 * 1024;
 
 struct PrefetchRequest {
     gen_id: u64,
+    req_id: u64,
     take_id: String,
     video_path: PathBuf,
     expected_sha256: Option<(u64, u64, String)>,
@@ -49,17 +50,21 @@ enum PrefetchCmd {
 }
 
 pub(crate) enum PrefetchDone {
-    Decoded { gen_id: u64, take_id: String, video_path: PathBuf, verified_hash: Option<(u64, u64, String)>, in_frame: u32, start_frame: u32, frames: Vec<ProxyFrame> },
-    Tampered { gen_id: u64, take_id: String, video_path: PathBuf, mtime_nanos: u64, file_len: u64, expected_sha256: String },
-    Failed { gen_id: u64, take_id: String },
+    Decoded { gen_id: u64, req_id: u64, take_id: String, video_path: PathBuf, verified_hash: Option<(u64, u64, String)>, in_frame: u32, start_frame: u32, frames: Vec<ProxyFrame> },
+    Tampered { gen_id: u64, req_id: u64, take_id: String, video_path: PathBuf, mtime_nanos: u64, file_len: u64, expected_sha256: String },
+    Failed { gen_id: u64, req_id: u64, take_id: String },
 }
 
 impl PrefetchDone {
     pub fn gen_id(&self) -> u64 {
         match self {
-            Self::Decoded { gen_id, .. }
-            | Self::Tampered { gen_id, .. }
-            | Self::Failed { gen_id, .. } => *gen_id,
+            Self::Decoded { gen_id, .. } | Self::Tampered { gen_id, .. } | Self::Failed { gen_id, .. } => *gen_id,
+        }
+    }
+
+    pub fn req_id(&self) -> u64 {
+        match self {
+            Self::Decoded { req_id, .. } | Self::Tampered { req_id, .. } | Self::Failed { req_id, .. } => *req_id,
         }
     }
 }
@@ -71,8 +76,9 @@ pub(crate) struct ProxyPrefetcher {
     rx: Receiver<PrefetchDone>,
     handle: Option<JoinHandle<()>>,
     gen_id: u64,
+    req_id: u64,
     active_cancel: Option<Arc<AtomicBool>>,
-    in_flight: Option<(PathBuf, u32, u32)>,
+    in_flight: Option<(u64, String, PathBuf, u32, u32)>,
     test_delay_ms: Arc<AtomicU64>,
 }
 
@@ -121,6 +127,7 @@ impl ProxyPrefetcher {
                         if !hash_ok {
                             let _ = done_tx.send(PrefetchDone::Tampered {
                                 gen_id: req.gen_id,
+                                req_id: req.req_id,
                                 take_id: req.take_id,
                                 video_path: req.video_path,
                                 mtime_nanos,
@@ -137,6 +144,7 @@ impl ProxyPrefetcher {
                     ) else {
                         let _ = done_tx.send(PrefetchDone::Failed {
                             gen_id: req.gen_id,
+                            req_id: req.req_id,
                             take_id: req.take_id,
                         });
                         continue;
@@ -150,6 +158,7 @@ impl ProxyPrefetcher {
                         Ok(frames) if !req.cancel.load(Ordering::SeqCst) && !frames.is_empty() => {
                             let _ = done_tx.send(PrefetchDone::Decoded {
                                 gen_id: req.gen_id,
+                                req_id: req.req_id,
                                 take_id: req.take_id,
                                 video_path: req.video_path,
                                 verified_hash: req.expected_sha256,
@@ -161,6 +170,7 @@ impl ProxyPrefetcher {
                         _ if !req.cancel.load(Ordering::SeqCst) => {
                             let _ = done_tx.send(PrefetchDone::Failed {
                                 gen_id: req.gen_id,
+                                req_id: req.req_id,
                                 take_id: req.take_id,
                             });
                         }
@@ -175,6 +185,7 @@ impl ProxyPrefetcher {
             rx: done_rx,
             handle,
             gen_id: 0,
+            req_id: 0,
             active_cancel: None,
             in_flight: None,
             test_delay_ms,
@@ -190,6 +201,10 @@ impl ProxyPrefetcher {
         self.gen_id
     }
 
+    pub fn current_req_id(&self) -> u64 {
+        self.req_id
+    }
+
     pub fn is_busy(&self) -> bool {
         self.in_flight.is_some()
     }
@@ -197,6 +212,7 @@ impl ProxyPrefetcher {
     /// Cancel any in-flight prefetch and bump generation (e.g., on shot/take change or scrub).
     pub fn reset(&mut self) {
         self.gen_id = self.gen_id.saturating_add(1);
+        self.req_id = self.req_id.saturating_add(1);
         if let Some(ref c) = self.active_cancel {
             c.store(true, Ordering::SeqCst);
         }
@@ -220,27 +236,24 @@ impl ProxyPrefetcher {
         if count == 0 {
             return;
         }
-        if let Some((ref p, inf, sf)) = self.in_flight {
-            if p == video_path && inf == in_frame && sf == start_frame {
+        if let Some((_, ref tid, ref p, inf, sf)) = self.in_flight {
+            if tid == take_id && p == video_path && inf == in_frame && sf == start_frame {
                 return;
             }
         }
         let Some(ref tx) = self.tx else {
             return;
         };
+        if let Some(ref prev_cancel) = self.active_cancel {
+            prev_cancel.store(true, Ordering::SeqCst);
+        }
+        self.req_id = self.req_id.saturating_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_cancel = Some(cancel.clone());
-        self.in_flight = Some((video_path.to_path_buf(), in_frame, start_frame));
+        self.in_flight = Some((self.req_id, take_id.to_string(), video_path.to_path_buf(), in_frame, start_frame));
         let _ = tx.send(PrefetchCmd::Decode(PrefetchRequest {
-            gen_id: self.gen_id,
-            take_id: take_id.to_string(),
-            video_path: video_path.to_path_buf(),
-            expected_sha256,
-            total_frames,
-            in_frame,
-            start_frame,
-            count,
-            cancel,
+            gen_id: self.gen_id, req_id: self.req_id, take_id: take_id.to_string(),
+            video_path: video_path.to_path_buf(), expected_sha256, total_frames, in_frame, start_frame, count, cancel,
         }));
     }
 
@@ -248,7 +261,9 @@ impl ProxyPrefetcher {
     pub fn try_recv(&mut self) -> Vec<PrefetchDone> {
         let mut out = Vec::new();
         while let Ok(done) = self.rx.try_recv() {
-            if done.gen_id() == self.gen_id {
+            if done.gen_id() == self.gen_id
+                && self.in_flight.as_ref().is_some_and(|(rid, ..)| *rid == done.req_id())
+            {
                 self.in_flight = None;
             }
             out.push(done);

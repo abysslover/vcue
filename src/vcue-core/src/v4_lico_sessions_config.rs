@@ -132,7 +132,7 @@ impl LicoSessionOption {
         if !(self.ambiguous_name || force_disambiguate) {
             return base.to_string();
         }
-        let short_id = &self.id[..self.id.len().min(7)];
+        let short_id: String = self.id.chars().take(7).collect();
         match self.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             Some(kind) => format!("{base} ({kind} {short_id})"),
             None => format!("{base} ({short_id})"),

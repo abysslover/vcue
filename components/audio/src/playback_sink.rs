@@ -91,27 +91,57 @@ pub(crate) struct ChildProcessGuard {
     stderr: Option<ChildStderr>,
     child: Option<Child>,
     pipe_capacity: u64,
+    shared: Option<Arc<SharedControl>>,
 }
 
 impl ChildProcessGuard {
-    pub(crate) fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
-        let mut child = Command::new(program)
-            .args(args)
+    /// Spawn an audio backend process and register its PID with `shared` so `signal_stop()`
+    /// immediately unblocks any pending pipe write without PID-reuse races. Returns `Ok(None)`
+    /// if stop was requested concurrently before or during spawn.
+    pub(crate) fn spawn_tracked(
+        program: &str,
+        args: &[String],
+        shared: Arc<SharedControl>,
+    ) -> Result<Option<Self>, String> {
+        if shared.stop_flag.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn audio backend '{program}': {e}"))?;
+        let pid = child.id();
+        {
+            let mut pid_guard = shared.lock_active_child_pid();
+            if shared.stop_flag.load(Ordering::SeqCst) {
+                drop(pid_guard);
+                let _ = child.stdin.take();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            *pid_guard = Some(pid);
+        }
         let stdin = child.stdin.take();
         let stderr = child.stderr.take();
         let pipe_capacity = configure_stdin_pipe_capacity(stdin.as_ref());
-        Ok(Self {
+        Ok(Some(Self {
             program: program.to_string(),
             stdin,
             stderr,
             child: Some(child),
             pipe_capacity,
-        })
+            shared: Some(shared),
+        }))
     }
 
     pub(crate) fn pipe_capacity_bytes(&self) -> u64 {
@@ -164,6 +194,9 @@ impl ChildProcessGuard {
 
     pub(crate) fn drain_error_detail(&mut self, write_err: Option<&std::io::Error>) -> String {
         let _ = self.stdin.take();
+        if let Some(ref shared) = self.shared {
+            shared.clear_active_child_pid();
+        }
         let mut exit_note = String::new();
         let mut exited = false;
         if let Some(ref mut child) = self.child {
@@ -182,6 +215,7 @@ impl ChildProcessGuard {
                 }
             }
         }
+        self.child = None;
         let stderr_line = self.read_first_stderr_line();
         self.format_error_detail(&exit_note, &stderr_line, write_err)
     }
@@ -204,8 +238,19 @@ impl ChildProcessGuard {
                 return EofWaitOutcome::Seeked;
             }
             if let Some(ref mut child) = self.child {
-                match child.try_wait() {
+                // Hold `active_child_pid` across `try_wait()` so a reaped PID is cleared before
+                // the kernel can reuse it for another process.
+                let wait_res = {
+                    let mut pid_guard = shared.lock_active_child_pid();
+                    let res = child.try_wait();
+                    if matches!(res, Ok(Some(_)) | Err(_)) {
+                        *pid_guard = None;
+                    }
+                    res
+                };
+                match wait_res {
                     Ok(Some(st)) => {
+                        self.child = None;
                         if st.success() {
                             return EofWaitOutcome::Finished;
                         }
@@ -216,7 +261,10 @@ impl ChildProcessGuard {
                         );
                     }
                     Ok(None) => {}
-                    Err(_) => return EofWaitOutcome::Finished,
+                    Err(_) => {
+                        self.child = None;
+                        return EofWaitOutcome::Finished;
+                    }
                 }
             } else {
                 return EofWaitOutcome::Finished;
@@ -236,13 +284,74 @@ impl ChildProcessGuard {
 
     pub(crate) fn shutdown(&mut self) {
         let _ = self.stdin.take();
+        if let Some(ref shared) = self.shared {
+            shared.clear_active_child_pid();
+        }
         if let Some(mut child) = self.child.take() {
             match child.try_wait() {
                 Ok(Some(_)) => {}
                 _ => {
+                    #[cfg(unix)]
+                    {
+                        let pid = child.id();
+                        if pid > 0 && pid <= i32::MAX as u32 {
+                            extern "C" {
+                                fn kill(pid: i32, sig: i32) -> i32;
+                            }
+                            let _ = unsafe { kill(-(pid as i32), 9) };
+                        }
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                 }
+            }
+        }
+    }
+}
+
+/// Spawn the initial audio sink process for `run_feeder_thread`, falling back to `pacat` on
+/// `pw-cat` spawn failure. Returns `Err(None)` if stopped concurrently, or `Err(Some(msg))`.
+pub(crate) fn spawn_initial_sink(
+    backend: crate::playback::AudioSinkBackend,
+    custom_cmd: Option<&(String, Vec<String>)>,
+    tried_pacat_fallback: &mut bool,
+    prior_pwcat_error: &mut Option<String>,
+    shared: &Arc<SharedControl>,
+) -> Result<Option<ChildProcessGuard>, Option<String>> {
+    if let Some((prog, args)) = custom_cmd {
+        return match ChildProcessGuard::spawn_tracked(prog, args, Arc::clone(shared)) {
+            Ok(Some(g)) => Ok(Some(g)),
+            Ok(None) => Err(None),
+            Err(err) => Err(Some(err)),
+        };
+    }
+    let Some((prog, args)) = backend.command_spec(
+        PLAYBACK_SAMPLE_RATE,
+        crate::playback::PLAYBACK_CHANNELS,
+    ) else {
+        return Ok(None);
+    };
+    match ChildProcessGuard::spawn_tracked(prog, &args, Arc::clone(shared)) {
+        Ok(Some(g)) => Ok(Some(g)),
+        Ok(None) => Err(None),
+        Err(err) => {
+            if *tried_pacat_fallback {
+                return Err(Some(err));
+            }
+            *tried_pacat_fallback = true;
+            let Some((fb_p, fb_a)) = crate::playback::AudioSinkBackend::Pacat
+                .command_spec(PLAYBACK_SAMPLE_RATE, crate::playback::PLAYBACK_CHANNELS)
+            else {
+                return Err(Some(err));
+            };
+            match ChildProcessGuard::spawn_tracked(fb_p, &fb_a, Arc::clone(shared)) {
+                Ok(Some(g)) => {
+                    shared.set_active_backend(crate::playback::AudioSinkBackend::Pacat);
+                    *prior_pwcat_error = Some(err);
+                    Ok(Some(g))
+                }
+                Ok(None) => Err(None),
+                Err(e2) => Err(Some(format!("{err}; fallback {e2}"))),
             }
         }
     }
