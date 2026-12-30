@@ -1,28 +1,67 @@
-# VCUE (`vcue`)
+# VCUE (`Video + CUE`)
 
-**Video + CUE**: a single-binary, 100% Rust, component-based AI video production studio.
+**English** | [简体中文](doc/readme/README.zh-CN.md) | [हिन्दी](doc/readme/README.hi.md) | [Español](doc/readme/README.es.md) | [العربية](doc/readme/README.ar.md) | [Français](doc/readme/README.fr.md) | [Português](doc/readme/README.pt.md) | [Bahasa Indonesia](doc/readme/README.id.md) | [Русский](doc/readme/README.ru.md) | [Deutsch](doc/readme/README.de.md) | [日本語](doc/readme/README.ja.md) | [Tiếng Việt](doc/readme/README.vi.md) | [한국어](doc/readme/README.ko.md)
 
-Run `vcue` to open the native desktop workbench directly, or `vcue <command>` for CLI, daemon, and agent workflows.
+**A single-binary, 100% Rust AI video production workbench (~20 MiB typical RSS, no Electron or WebView).**
+
+Plan chapters, lock multi-view character sheets, verify 3D camera blocking, align voice and BGM first, repair defective shot ranges frame-by-frame, and export clean BT.709 masters with subtitles — all in one fast native desktop app and scriptable CLI. Built-in **English** and **Korean** UI (`--lang en|ko`).
+
+![VCUE overview](doc/assets/vcue-demo.gif)
+
+## Watch & Review on One Timeline
+
+Review full chapters with synchronized **Voice** and **Music** waveforms, clickable chapter script lines, playback speed controls (`1x`–`1/8x`), frame stepping, and context-attached director remarks.
+
+![Watch tab with synchronized voice and music waveforms](doc/assets/vcue-watch.png)
+
+## 3D Spatial Blocking & Constraint Checks
+
+Place characters, props, and cameras on a top-down 3D stage before spending GPU time. Live constraint checks verify ground contact, camera clearance, 180-degree line of action, and gaze placement, route each camera angle to the right character turnaround sheet, and optionally trigger external **Blender** depth/pose passes.
+
+![3D Spatial Blocking and live spatial constraint gate](doc/assets/vcue-blocking.png)
+
+## Audio-First Timeline & BGM Ducking
+
+Lock dialogue timing and audio quality before video generation. VCUE screens dialogue WAV files, displays per-line waveforms and loudness metrics, manages multi-region BGM ducking and silence gaps, and exports deterministic UTF-8 `.srt` subtitles.
+
+![Audio tab with dialogue waveforms and BGM regions](doc/assets/vcue-audio.png)
+
+## 4-Step Frame-Anchored Repair
+
+Instead of regenerating an entire shot when a few frames glitch, mark the defect interval (`M`), pick clean before/after anchor frames, regenerate only the damaged bridge, inspect before/after seams side-by-side, and adopt the winning take non-destructively with full Undo/Redo history.
+
+![Video tab with shot versions and 4-step frame-anchored repair](doc/assets/vcue-video.png)
+
+## Quick Start
+
+```sh
+vcue                                # Open native desktop workbench (detached)
+vcue --lang en                      # Launch with explicit UI language (en | ko)
+vcue --root /path/to/project        # Open an existing workspace
+vcue init-sample --out ./demo       # Create a self-contained sample workspace
+vcue status --root ./demo           # Inspect chapter progress and memory usage
+vcue v4-export --root ./demo        # Export selected takes + mixed audio to MP4
+vcue export-subtitles --root ./demo # Export deterministic UTF-8 .srt subtitles
+vcue --help                         # List all CLI commands
+```
 
 ## Architecture
 
-- **100% Rust repository**: single native executable (`vcue`) with a hand-drawn native GUI (`winit` + `softbuffer` + `cosmic-text`), pure-Rust components under `components/`, and pure-Rust `tools/xtask` build/receipt/budget tooling (no Python, no TypeScript/WebView).
-- **Strict <= 100 MiB core RSS**: enforced from day one by `vcue-memguard` and `cargo xtask budget`.
-- **Contract-first modular components**: every component under `components/<name>/` carries `Cargo.toml` (`[package.metadata.vcue]`), `SPEC.md`, `RECEIPT.json`, and lean contract tests (`tests/contract.rs`). `cargo xtask` hashes public `pub` surfaces so internal edits do not trigger cascading re-tests across dependents.
-- **Audio-First & One-Take Frame-Anchored Repair**:
-  - Canon Asset Bible (`vcue_assets.json`): 4-view character sheets, age/wardrobe traits, voice profiles, representative chapter BGM cues.
-  - Audio-First Master Clock & Micro-Segment Ledger (`vcue_timeline.json`): `17k + 5` (H3) / `4k + 1` (Wan) latent grid snap, VAD + ForcedAligner Silence Lip-Gating (0.0 hard-clamp + 100-150 ms cosine fade), and one-take frame-anchored repair (pick clean prior frame -> generate next keyframe -> regenerate first-to-last bridge one-take -> splice on lossless BT.709 PNG ledger with overlap Gain/Bias Seam-Fade).
-  - External tooling by clean contracts: Blender MCP socket (`ahujasid/blender-mcp`), local/cluster ComfyUI HTTP (`compute-env`), and external `ffmpeg` pipes stay strictly outside the `vcue` core process.
+- **100% Rust core:** Single native executable with hand-drawn software UI (`winit` + `softbuffer` + `cosmic-text`) and a strict `<= 100 MiB` memory budget.
+- **Modular workspace:** Clean contract-separated crates under `components/` and `src/`.
+- **Clean external boundaries:** Heavy media and GPU tools (ComfyUI HTTP servers, Blender, `ffmpeg`) run strictly outside the core `vcue` process.
 
-## Build & Verify
+## Build & Verify from Source
+
+Prerequisites: **Rust** toolchain and `ffmpeg` on `PATH` (for media playback, audio mixing, and MP4 export).
 
 ```sh
 cargo xtask check
 cargo xtask test --stale --record
 cargo build --release --bin vcue
-cargo xtask budget
 ```
 
-## License
+## Support & License
 
-MIT
+- **Sponsor:** [GitHub Sponsors](https://github.com/sponsors/abysslover)
+- **License:** [MIT](LICENSE)

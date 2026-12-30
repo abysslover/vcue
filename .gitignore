@@ -6,6 +6,7 @@
 *.mkv
 *.wav
 *.png
+!doc/assets/*.png
 *.jpg
 *.jpeg
 *.safetensors
