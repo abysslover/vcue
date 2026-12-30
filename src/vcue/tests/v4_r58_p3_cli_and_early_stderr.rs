@@ -278,6 +278,7 @@ fn r58_early_stderr_warning_before_submit_keeps_stdout_json_clean() {
 
     // 1. live-gpu-shot --dry-run --json: warning in JSON stdout, NO stderr
     let dry_live = Command::new(bin)
+        .env("TMPDIR", &ws)
         .env("VCUE_GPU_POLICY_PATH", &policy_path)
         .args([
             "live-gpu-shot", "--root", &ws_s, "--shot", &s1,
@@ -304,6 +305,7 @@ fn r58_early_stderr_warning_before_submit_keeps_stdout_json_clean() {
     // 2. live-gpu-shot real run --json against failing server:
     //    stderr receives the 20-step warning strictly ONCE before submit/failure; stdout is pure JSON!
     let exec_live = Command::new(bin)
+        .env("TMPDIR", &ws)
         .env("VCUE_GPU_POLICY_PATH", &policy_path)
         .args([
             "live-gpu-shot", "--root", &ws_s, "--shot", &s1,
@@ -327,6 +329,7 @@ fn r58_early_stderr_warning_before_submit_keeps_stdout_json_clean() {
 
     // 2b. live-gpu-shot with clean short voice leaves stderr empty
     let exec_clean = Command::new(bin)
+        .env("TMPDIR", &ws)
         .env("VCUE_GPU_POLICY_PATH", &policy_path)
         .args([
             "live-gpu-shot", "--root", &ws_s, "--shot", &s1,
@@ -390,6 +393,7 @@ fn r58_early_stderr_warning_before_submit_keeps_stdout_json_clean() {
 
     // 3a. batch --dry-run --json keeps stderr empty & skips already-existing job
     let dry_batch = Command::new(bin)
+        .env("TMPDIR", &ws)
         .env("VCUE_GPU_POLICY_PATH", &policy_path)
         .args([
             "render-batch-queue", "--root", &ws_s, "--jobs", &jobs_s,
@@ -405,6 +409,7 @@ fn r58_early_stderr_warning_before_submit_keeps_stdout_json_clean() {
     // 3b. batch single-machine real execution --json emits warning strictly ONCE to stderr before
     //     submit (skipping already_done_shot) and keeps stdout pure JSON
     let exec_batch = Command::new(bin)
+        .env("TMPDIR", &ws)
         .env("VCUE_GPU_POLICY_PATH", &policy_path)
         .args([
             "render-batch-queue", "--root", &ws_s, "--jobs", &jobs_s,
@@ -431,6 +436,7 @@ fn r58_early_stderr_warning_before_submit_keeps_stdout_json_clean() {
 
     // 3c. batch --machine both --dry-run --json keeps stderr empty & reports 1 warning in JSON
     let dry_both = Command::new(bin)
+        .env("TMPDIR", &ws)
         .env("VCUE_GPU_POLICY_PATH", &policy_path)
         .args([
             "render-batch-queue", "--root", &ws_s, "--jobs", &jobs_s,

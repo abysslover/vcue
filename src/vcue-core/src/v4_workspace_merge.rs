@@ -635,6 +635,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     #[test]
     fn workspace_lock_times_out_when_os_flock_is_held() {
         let dir = temp_lock_dir("os_timeout");
