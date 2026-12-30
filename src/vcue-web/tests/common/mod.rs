@@ -4,13 +4,24 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vcue_audio::wav::{write_wav_file, WavAudio, WavFormat};
 
 static E2E_LOCK: Mutex<()> = Mutex::new(());
 
+pub fn base_temp_dir() -> &'static Path {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
+    BASE.get_or_init(|| {
+        std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    })
+    .as_path()
+}
+
 pub fn serial_guard() -> MutexGuard<'static, ()> {
+    let _ = base_temp_dir();
     E2E_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -19,9 +30,7 @@ pub fn scratch_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let base = std::env::var_os("TMPDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = base_temp_dir();
     let dir = base.join(format!("vcue_web_e2e_{tag}_{}_{}", std::process::id(), nanos));
     fs::create_dir_all(&dir).expect("create scratch dir");
     dir
