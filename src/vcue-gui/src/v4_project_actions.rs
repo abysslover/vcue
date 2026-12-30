@@ -337,6 +337,7 @@ impl WorkbenchState {
         self.prefilter_cache.clear();
         self.bgm_prefilter_cache.clear();
         self.sheet_view_cache.clear();
+        self.blocking_ui.reset_set_ref_viewer();
         self.change_impact = self.project.compute_change_impact();
         self.line_timing_violations =
             validate_chapter_line_timings(&self.workspace_dir, &self.project);

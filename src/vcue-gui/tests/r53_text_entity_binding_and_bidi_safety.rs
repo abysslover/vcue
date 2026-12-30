@@ -55,15 +55,14 @@ fn shot_prompt_and_title_edit_and_undo_stay_bound_across_playback_shot_switch() 
     assert_ne!(orig_prompt0, orig_prompt1);
     assert_ne!(orig_title0, orig_title1);
 
-    // 1. ShotPrompt: start real playback on shot 0 -> switch to Plan tab -> edit shot 0 ->
+    // 1. ShotPrompt: switch to Plan tab -> start real playback on shot 0 -> edit shot 0 ->
     //    playback advances into shot 1 -> type + Ctrl+Z x3 + Ctrl+Y + Esc
-    st.apply_action(Action::SelectTab(WorkbenchTab::Main as usize));
+    st.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
     st.apply_action(Action::SelectShot(0));
     let dur0 = st.project.shot(&shot0_id).unwrap().duration_frames;
     st.apply_action(Action::ScrubFrame(dur0.saturating_sub(2)));
     st.apply_action(Action::TogglePlay);
     assert!(st.playing);
-    st.apply_action(Action::SelectTab(WorkbenchTab::Chapter as usize));
     st.apply_action(Action::FocusTextInput(TextInputTarget::ShotPrompt));
     assert_eq!(st.text_cursor.entity_id.as_deref(), Some(shot0_id.as_str()));
 
