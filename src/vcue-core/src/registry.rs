@@ -303,7 +303,9 @@ pub fn format_help_text() -> String {
         cmds.len()
     );
     out.push_str("Usage:\n");
-    out.push_str("  vcue                                   Launch native desktop workbench GUI\n");
+    out.push_str(
+        "  vcue [--foreground]                    Launch native desktop workbench GUI (detached by default)\n",
+    );
     out.push_str("  vcue --render-frame <path.png> [--tab 0..4]  Render offscreen GUI frame PNG + RSS\n");
     out.push_str("  vcue <command> [options]               Run headless CLI command\n\n");
     out.push_str("Global flags: --json  --dry-run  --root <dir>  --version  --help\n\n");
