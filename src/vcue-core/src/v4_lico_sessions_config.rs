@@ -139,7 +139,7 @@ impl LicoSessionOption {
         }
     }
 
-    /// Compact folder basename for picker row display (e.g. `/data/work/ep01` -> `ep01`).
+    /// Compact folder basename for picker row display (e.g. `/work/studio/ep01` -> `ep01`).
     pub fn folder_basename(&self) -> Option<&str> {
         let raw = self.folder.as_deref()?.trim().trim_end_matches('/');
         if raw.is_empty() {

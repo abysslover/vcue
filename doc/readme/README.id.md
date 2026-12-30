@@ -8,6 +8,8 @@ Rencanakan bab, kunci lembar karakter multi-sudut, validasi blocking kamera 3D, 
 
 ![Ringkasan VCUE](../assets/vcue-demo.gif)
 
+*Pemutaran demo menggunakan cuplikan sampel 100% sintetis yang dihasilkan dengan LTX-2.5.*
+
 ## Tonton & Tinjau di Satu Linimasa
 
 Tinjau bab penuh dengan bentuk gelombang **Voice** dan **Music** tersinkronisasi, naskah yang dapat diklik, kontrol kecepatan (`1x`–`1/8x`), langkah per frame, dan catatan sutradara berkonteks otomatis.

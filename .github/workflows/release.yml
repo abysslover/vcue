@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_bundle: vcue-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - name: Install runtime media tools (ffmpeg)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Static governance, compiler warnings, and fast test tier
+        run: |
+          cargo xtask check
+          RUSTFLAGS="-D warnings" cargo check --workspace --all-targets --locked
+          cargo xtask test --fast
+      - name: Build release binary and stage checksums
+        shell: bash
+        run: |
+          cargo xtask package --out dist
+          (cd dist && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Verify hermetic deploy readiness
+        shell: bash
+        run: |
+          cargo xtask deploy-check --bin target/release/vcue
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_bundle }}
+          path: dist/
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify SHA256SUMS
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/vcue-*
+            dist/SHA256SUMS.txt
+            dist/package-manifest.json

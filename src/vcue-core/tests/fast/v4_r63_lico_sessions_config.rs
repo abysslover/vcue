@@ -168,7 +168,7 @@ fn r63_filtering_exact_wildcard_folder_prefix_and_exclusions() {
             name: "Pri-Director-Critique".into(),
             state: Some("idle".into()),
             busy: false,
-            folder: Some("/data/studio/ws_gen09".into()),
+            folder: Some("/work/studio/ws_gen09".into()),
             kind: Some("claude".into()),
             ambiguous_name: false,
         },
@@ -177,7 +177,7 @@ fn r63_filtering_exact_wildcard_folder_prefix_and_exclusions() {
             name: "Pri-VCUE-Reviewer".into(),
             state: Some("idle".into()),
             busy: false,
-            folder: Some("/data/studio/ws_gen09".into()),
+            folder: Some("/work/studio/ws_gen09".into()),
             kind: Some("claude".into()),
             ambiguous_name: false,
         },
@@ -186,7 +186,7 @@ fn r63_filtering_exact_wildcard_folder_prefix_and_exclusions() {
             name: "Render-Worker-01".into(),
             state: Some("busy".into()),
             busy: true,
-            folder: Some("/data/video/ep09/shots".into()),
+            folder: Some("/work/video/ep09/shots".into()),
             kind: Some("codex".into()),
             ambiguous_name: false,
         },
@@ -195,7 +195,7 @@ fn r63_filtering_exact_wildcard_folder_prefix_and_exclusions() {
             name: "Neighbor-Folder".into(),
             state: Some("idle".into()),
             busy: false,
-            folder: Some("/data/video_other/ep09".into()),
+            folder: Some("/work/video_other/ep09".into()),
             kind: Some("codex".into()),
             ambiguous_name: false,
         },
@@ -213,7 +213,7 @@ fn r63_filtering_exact_wildcard_folder_prefix_and_exclusions() {
             name: "Unrelated-Chat".into(),
             state: Some("idle".into()),
             busy: false,
-            folder: Some("/home/vincent/notes".into()),
+            folder: Some("/work/users/demo/notes".into()),
             kind: Some("claude".into()),
             ambiguous_name: false,
         },
@@ -222,7 +222,7 @@ fn r63_filtering_exact_wildcard_folder_prefix_and_exclusions() {
     let cfg = LicoSessionsConfig {
         sessions: vec!["s5555555e".into()],
         name_patterns: vec!["*Director*".into(), "*VCUE*".into()],
-        folder_prefixes: vec!["/data/video".into()],
+        folder_prefixes: vec!["/work/video".into()],
         exclude_names: vec!["Pri-VCUE-Reviewer".into()],
         allow_manual_input: true,
         ..Default::default()
@@ -307,9 +307,9 @@ fn r63_real_subprocess_fake_lico_on_path_lists_and_filters_sessions() {
          fi\n\
          if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
            case \"$3\" in\n\
-             s111111100000001) printf '{\"session\":\"s111111100000001\",\"name\":\"Pri-Director-Video\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/video/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
-             s222222200000002) printf '{\"session\":\"s222222200000002\",\"name\":\"Pri-VCUE-Reviewer\",\"state\":\"busy\",\"busy\":true,\"folder\":\"/data/video/ws_gen09\",\"kind\":\"codex\"}\\n'; exit 0 ;;\n\
-             s333333300000003) printf '{\"session\":\"s333333300000003\",\"name\":\"Billing-Helper\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/ops/billing\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s111111100000001) printf '{\"session\":\"s111111100000001\",\"name\":\"Pri-Director-Video\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/video/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s222222200000002) printf '{\"session\":\"s222222200000002\",\"name\":\"Pri-VCUE-Reviewer\",\"state\":\"busy\",\"busy\":true,\"folder\":\"/work/video/ws_gen09\",\"kind\":\"codex\"}\\n'; exit 0 ;;\n\
+             s333333300000003) printf '{\"session\":\"s333333300000003\",\"name\":\"Billing-Helper\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/ops/billing\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
              *) echo 'unknown session' >&2; exit 2 ;;\n\
            esac\n\
          fi\n\
@@ -343,7 +343,7 @@ fn r63_real_subprocess_fake_lico_on_path_lists_and_filters_sessions() {
         r#"{
             "schema": "vcue.lico_sessions/v1",
             "name_patterns": ["*Director*", "*Video*"],
-            "folder_prefixes": ["/data/video"],
+            "folder_prefixes": ["/work/video"],
             "exclude_names": ["Pri-VCUE-Reviewer"],
             "allow_manual_input": true
         }"#,
@@ -360,7 +360,7 @@ fn r63_real_subprocess_fake_lico_on_path_lists_and_filters_sessions() {
     assert!(!filt_cat.entries[0].busy);
     assert_eq!(
         filt_cat.entries[0].folder.as_deref(),
-        Some("/data/video/ws_gen09")
+        Some("/work/video/ws_gen09")
     );
     assert_eq!(filt_cat.entries[0].kind.as_deref(), Some("claude"));
     assert!(!filt_cat.entries[0].ambiguous_name);
@@ -399,8 +399,8 @@ fn r63_duplicate_live_session_names_flagged_ambiguous_even_after_folder_filterin
          fi\n\
          if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
            case \"$3\" in\n\
-             s8aaaf8f888f81d1c) printf '{\"session\":\"s8aaaf8f888f81d1c\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/other/agy\",\"kind\":\"agy\"}\\n'; exit 0 ;;\n\
-             s6da918a00293e337) printf '{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/video/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s8aaaf8f888f81d1c) printf '{\"session\":\"s8aaaf8f888f81d1c\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/other/agy\",\"kind\":\"agy\"}\\n'; exit 0 ;;\n\
+             s6da918a00293e337) printf '{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/video/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
              *) echo 'unknown session' >&2; exit 2 ;;\n\
            esac\n\
          fi\n\
@@ -419,7 +419,7 @@ fn r63_duplicate_live_session_names_flagged_ambiguous_even_after_folder_filterin
         ws.join(".lico/vcue_sessions.json"),
         r#"{
             "schema": "vcue.lico_sessions/v1",
-            "folder_prefixes": ["/data/video"]
+            "folder_prefixes": ["/work/video"]
         }"#,
     )
     .expect("write config");

@@ -8,6 +8,8 @@ Lập kế hoạch chương, khóa bảng nhân vật đa góc nhìn, kiểm tra
 
 ![Tổng quan VCUE](../assets/vcue-demo.gif)
 
+*Video minh họa sử dụng 100% cảnh quay mẫu tổng hợp được tạo bằng LTX-2.5.*
+
 ## Xem & Duyệt trên Một Dòng Thời Gian
 
 Duyệt toàn bộ chương với dạng sóng **Voice** và **Music** đồng bộ, kịch bản bấm để nhảy tới cảnh, điều chỉnh tốc độ (`1x`–`1/8x`), bước từng khung hình và ghi chú đạo diễn tự động gắn ngữ cảnh.

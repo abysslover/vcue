@@ -8,6 +8,8 @@ Planifiez vos chapitres, verrouillez des feuilles de personnages multi-vues, val
 
 ![Aperçu de VCUE](../assets/vcue-demo.gif)
 
+*La lecture de démonstration utilise des séquences d'exemple 100 % synthétiques générées avec LTX-2.5.*
+
 ## Visionnage et revue sur une seule timeline
 
 Relisez des chapitres complets avec formes d'onde **Voice** et **Music** synchronisées, script cliquable, vitesses (`1x`–`1/8x`), pas image par image et remarques attachées au contexte du plan.

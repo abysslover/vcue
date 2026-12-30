@@ -8,6 +8,8 @@ Plane Kapitel, sperre 4-Ansichten-Charakterbögen, prüfe 3D-Kamera-Blocking, ü
 
 ![VCUE Übersicht](../assets/vcue-demo.gif)
 
+*Die Demo-Wiedergabe verwendet 100 % synthetisches Beispielmaterial, das mit LTX-2.5 erzeugt wurde.*
+
 ## Sichten & Prüfen auf einer Zeitleiste
 
 Prüfe ganze Kapitel mit synchronisierten **Voice**- und **Music**-Wellenformen, anklickbarem Skript, Wiedergabegeschwindigkeit (`1x`–`1/8x`), Einzelbildschritten und kontextgebundenen Regie-Notizen.

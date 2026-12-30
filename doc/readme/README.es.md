@@ -8,6 +8,8 @@ Planifica capítulos, bloquea hojas de personajes multi-vista, valida el blockin
 
 ![Vista general de VCUE](../assets/vcue-demo.gif)
 
+*La reproducción de demostración utiliza metraje de muestra 100 % sintético generado con LTX-2.5.*
+
 ## Revisa todo en una sola línea de tiempo
 
 Revisa capítulos completos con formas de onda sincronizadas de **Voice** y **Music**, guion interactivo, control de velocidad (`1x`–`1/8x`), avance cuadro a cuadro y comentarios con contexto automático.

@@ -8,6 +8,8 @@ Planeje capítulos, trave folhas de personagens multi-ângulo, valide o blocking
 
 ![Visão geral do VCUE](../assets/vcue-demo.gif)
 
+*A reprodução de demonstração usa filmagens de exemplo 100% sintéticas geradas com LTX-2.5.*
+
 ## Assista e revise em uma só linha do tempo
 
 Revise capítulos completos com formas de onda sincronizadas de **Voice** e **Music**, roteiro clicável, controle de velocidade (`1x`–`1/8x`), avanço quadro a quadro e observações de direção vinculadas ao contexto.

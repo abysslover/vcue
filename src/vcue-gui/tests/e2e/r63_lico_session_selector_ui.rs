@@ -107,10 +107,10 @@ fn r63_gui_lico_session_picker_async_select_manual_fallback_esc_and_geometry() {
          fi\n\
          if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
            case \"$3\" in\n\
-             s1111111aaaaaaaa) printf '{\"session\":\"s1111111aaaaaaaa\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/studio/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
-             s2222222bbbbbbbb) printf '{\"session\":\"s2222222bbbbbbbb\",\"name\":\"Shot-Video-Gen\",\"state\":\"busy\",\"busy\":true,\"folder\":\"/data/studio/ep09_video\",\"kind\":\"codex\"}\\n'; exit 0 ;;\n\
-             s3333333cccccccc) printf '{\"session\":\"s3333333cccccccc\",\"name\":\"Pri-VCUE-Reviewer\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/studio/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
-             s4444444dddddddd) printf '{\"session\":\"s4444444dddddddd\",\"name\":\"General-Ops-Bot\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/ops\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s1111111aaaaaaaa) printf '{\"session\":\"s1111111aaaaaaaa\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/studio/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s2222222bbbbbbbb) printf '{\"session\":\"s2222222bbbbbbbb\",\"name\":\"Shot-Video-Gen\",\"state\":\"busy\",\"busy\":true,\"folder\":\"/work/studio/ep09_video\",\"kind\":\"codex\"}\\n'; exit 0 ;;\n\
+             s3333333cccccccc) printf '{\"session\":\"s3333333cccccccc\",\"name\":\"Pri-VCUE-Reviewer\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/studio/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s4444444dddddddd) printf '{\"session\":\"s4444444dddddddd\",\"name\":\"General-Ops-Bot\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/ops\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
              *) echo 'unknown session' >&2; exit 2 ;;\n\
            esac\n\
          fi\n\
@@ -307,8 +307,8 @@ fn r63_gui_duplicate_session_names_display_kind_and_id_and_store_unambiguous_id(
          fi\n\
          if [ \"$1\" = \"session\" ] && [ \"$2\" = \"show\" ]; then\n\
            case \"$3\" in\n\
-             s8aaaf8f888f81d1c) printf '{\"session\":\"s8aaaf8f888f81d1c\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/studio/ws_gen09\",\"kind\":\"agy\"}\\n'; exit 0 ;;\n\
-             s6da918a00293e337) printf '{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/data/studio/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
+             s8aaaf8f888f81d1c) printf '{\"session\":\"s8aaaf8f888f81d1c\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/studio/ws_gen09\",\"kind\":\"agy\"}\\n'; exit 0 ;;\n\
+             s6da918a00293e337) printf '{\"session\":\"s6da918a00293e337\",\"name\":\"Pri-Director-Critique\",\"state\":\"idle\",\"busy\":false,\"folder\":\"/work/studio/ws_gen09\",\"kind\":\"claude\"}\\n'; exit 0 ;;\n\
              *) echo 'unknown session' >&2; exit 2 ;;\n\
            esac\n\
          fi\n\
