@@ -1,25 +1,25 @@
 {
   "component": "vcue-audio",
-  "content_hash": "228a0ece970a2d3f07c027ea4e29713cfdb86d5c0e6794fd5f3cf0d99b9eda9f",
+  "content_hash": "86287cd00eaf3118119d9ee35040f12de02095cab17d76a81694aad3d8787ccb",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 81.3,
-    "wall_s": 4.22
+    "peak_mib": 82.3,
+    "wall_s": 12.0
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "866717ef6c0fb47c6841165d68a7c07be959d4ee67282d4096e48f0be6584589"
+        "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff"
       }
     ],
     "files": [
       [
         "Cargo.toml",
-        "4d4b3dd5c0061bd5120427250faa3971531a59e099cc0b8c762dd11be18983ae"
+        "e2981ee14bd3351f9f82c04ddd2add0370ef7d33225d19206e034b6ee811af09"
       ],
       [
         "SPEC.md",
@@ -27,7 +27,7 @@
       ],
       [
         "src/bgm_duck.rs",
-        "c37f14681e227581b6743d1efdef554cb72feb40bbfc5571cc0da1780cdaa1c2"
+        "c164611729681a9d96f88bed6ba022f8a83f603dbc11774cef06de80f2fdf158"
       ],
       [
         "src/ducking.rs",
@@ -35,7 +35,7 @@
       ],
       [
         "src/lib.rs",
-        "5c262fc9fbd1e62a4e5df5b3a2ba29e024b71e78bd73b4d9f720540d47424e2a"
+        "501fc68a1b943bce5092adad339e1210d9296d93270780d5fa3011db882e8ad4"
       ],
       [
         "src/lip_gate.rs",
@@ -43,15 +43,19 @@
       ],
       [
         "src/metrics.rs",
-        "05faa7683321a37b6ee49776ccb637b14dd28a80ede2b4965af27b25f682883f"
+        "f89cc5f209a9b47177664115e8feb1d39f4153d608aa0949aa23b6e3fd75c2b9"
       ],
       [
         "src/playback.rs",
-        "17caf4340904bb9b596626800e9dece796c1e7d39972c05997a0aa1c2dd20e0b"
+        "b6e7ae806856e0fda7191c10ff261dfb27c1fa2c7e37528f89732ca6df3ad40f"
+      ],
+      [
+        "src/playback_sink.rs",
+        "f3bf7369c344f6d667c3946dccceac51b2fd95739abe2fda5128fa9a9cb8e356"
       ],
       [
         "src/playback_stream.rs",
-        "6947d39788eb2ed267e8d7745feffc3b364261b40f9f9406d1f7b362d548c23c"
+        "44d6a6e25b82145092706f15fde316ad5fefefe6cd42098b2d5627a3ec24b0c8"
       ],
       [
         "src/prefilter.rs",
@@ -78,8 +82,20 @@
         "c32b58526c7a1251043cbcf973fce200ddc9d8280e5f4b9a46111c3652141262"
       ],
       [
+        "tests/pacat_latency_and_eof_seek.rs",
+        "8a2ce2bf415ce50bacd6245e4def1e26812b466b9a26a668d11b0daac8b3b510"
+      ],
+      [
         "tests/playback_and_prefilter.rs",
-        "249bc28737edfcc02c9af7147ef00578d668928cf67696ca77d92af55d039f5c"
+        "05bcb216194d3ed6a75cb2564282a457907e0ff955c0de612004c4db28964297"
+      ],
+      [
+        "tests/pwcat_pacat_fallback.rs",
+        "e85aff71793386e622a9d4a336250865cf5bf444ef9af806ace5a61bf2704d71"
+      ],
+      [
+        "tests/single_stream_rapid_switch.rs",
+        "e9a9376b0cd742819e2e13e99d0b2085915dfe0c3aad2220fb7260dd1fdaf271"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -89,10 +105,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 19
+    "passed": 29
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "033cc36e837df2f9949cc5c9d246b9009d7b6b454e38d6cb373af2687220def1",
-  "tool": "vcue-xtask 0.0.1",
-  "version": "0.0.1"
+  "surface_hash": "3989f5bd530cb7fbbe58109bae73f191b39e33a90a20199744b2b607775bf947",
+  "tool": "vcue-xtask 0.0.58",
+  "version": "0.0.57"
 }

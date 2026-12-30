@@ -323,7 +323,7 @@ pub const JS_CORE: &str = r#####"(function () {
     return '<div class="start-wrap">' +
       '<section class="start-hero">' +
         '<div><h1>' + esc(t("welcome.hero_title", "VCUE - Visual Chapter Studio")) + "</h1>" +
-          "<p>" + esc(t("welcome.subtitle", "Audio-First One-Take Video Production & Frame-Anchored Repair")) + "</p>" +
+          "<p>" + esc(t("welcome.subtitle", "Plan, Iterate Video, Align Voice & BGM, and Frame-Anchored Repair")) + "</p>" +
           '<div class="row" style="margin-top:10px"><span class="pill mono">' + esc(tf("welcome.workspace_dir", { path: d.workspace_dir || "" })) + "</span>" +
             (prefs.last_plan_dir ? '<span class="pill mono" title="' + esc(prefs.last_plan_dir) + '">Last .md Dir: ' + esc(baseName(prefs.last_plan_dir)) + "</span>" : "") +
           "</div></div>" +

@@ -1,29 +1,29 @@
 {
   "component": "vcue-splice",
-  "content_hash": "119b9f948b41485244bf17c05c778262054d0aa29b9bfa4227fbaf0bf68cd0ab",
+  "content_hash": "8d8815bc43e0e14244ca80253fb040c01c26e02ec530247b44bc8dc1ba3376d3",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 25
     },
-    "peak_mib": 80.5,
-    "wall_s": 21.94
+    "peak_mib": 99.8,
+    "wall_s": 14.92
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-grid",
-        "surface_hash": "8ede0f97f5e056c8a05f13e389da2d8be4237258405f77c65aaa9d05cee5f4ea"
+        "surface_hash": "9031210ce160380676b782d49a99378c6e89e4b4e2edf4147740f38f1f4abed7"
       },
       {
         "name": "vcue-model",
-        "surface_hash": "866717ef6c0fb47c6841165d68a7c07be959d4ee67282d4096e48f0be6584589"
+        "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff"
       }
     ],
     "files": [
       [
         "Cargo.toml",
-        "4f148e5c9c487be1fc3e7cbe4df8b487ba1e7191ded658c07d80f48da2ecbf7f"
+        "0d52e215eaa08b7fbc6efe7b9e24d6470a48cbe64f8f07264a0ffe5570e4290d"
       ],
       [
         "SPEC.md",
@@ -43,7 +43,7 @@
       ],
       [
         "src/lib.rs",
-        "c61d24febe5eb6f5e467d2a576a134d8083db78b4caf50a624b8d885bac7de13"
+        "a225a05be3017e9c78b37a105ca7349c3bf071673da30d462db76fe9b91a3c4a"
       ],
       [
         "src/pipeline.rs",
@@ -55,11 +55,15 @@
       ],
       [
         "src/proxy.rs",
-        "04fc6bd328a884ff04c915295b9ce251af94b7a9406efe32dac0bd6977b478db"
+        "b7186f2c795fc5ad40527289161d423598cfbc92b91e47811d345473a20f6761"
       ],
       [
         "src/proxy_decoder.rs",
-        "12154694ae2e3d9ca1f95d271118b20c3a0a2743eee52276edddd79fcb7263b0"
+        "21c71d0e94597caf9b062a28bfb56a012bbcb9ea4dad05a3b9d9263175ec554a"
+      ],
+      [
+        "src/rain_guide_video.rs",
+        "bcbe566f2b26f8834c82cc9ffb7ac240285cfd667fa021b06c2aa7fd10b89ce0"
       ],
       [
         "src/repair.rs",
@@ -102,6 +106,10 @@
         "9da3dc22200f618353c405aa0ecfac33749352c085d17c176de11dab05c58364"
       ],
       [
+        "tests/streaming_decoder_e2e.rs",
+        "dbc83abac4424ff5d0848a42367805045d712589e677c79d5b1cca21c93ff133"
+      ],
+      [
         "tests/synth_media_e2e.rs",
         "f2b92215a3a6d4a0c997276725674c14c95b56f3fb9b9df42c882bd4394b7c52"
       ]
@@ -113,10 +121,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 24
+    "passed": 27
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "a299ce2169d64ee768dfeee77612d65eaa971d61b7131e294fc533d038cb842c",
-  "tool": "vcue-xtask 0.0.1",
-  "version": "0.0.1"
+  "surface_hash": "c0204d0f4c8d3e76247a00031776d4aa0508f2c09fd9a668eb61540b1a8bdca9",
+  "tool": "vcue-xtask 0.0.58",
+  "version": "0.0.57"
 }

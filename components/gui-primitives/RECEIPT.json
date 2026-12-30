@@ -1,20 +1,20 @@
 {
   "component": "vcue-gui-primitives",
-  "content_hash": "745746dcbac796b5af230da296e2e8a8341244fe6b57c50c9163e744fed02916",
+  "content_hash": "4c31a9d9aeecd61846f74da427c1db8c30ae1a2a34aa4c91d9fe67a5bef4bb9a",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 13.9,
-    "wall_s": 0.36
+    "peak_mib": 9.8,
+    "wall_s": 0.18
   },
   "inputs": {
     "dependencies": [],
     "files": [
       [
         "Cargo.toml",
-        "b6df5b3121bb4c259b1d2f38157ff19fc17577ca82cbaca2b09f8058f88fbd79"
+        "cc0ebdc77b054da46fbef81f97e2638ac67c92136707ce1ff3e9d9812923ac4c"
       ],
       [
         "SPEC.md",
@@ -22,7 +22,7 @@
       ],
       [
         "src/controls.rs",
-        "99a77c5180983b378c12178cc9321959815610fbff8b028cf7ab8bb75e8d1f01"
+        "f14cdf5c5bd7e78efe3fec2b1b4d9537ae1a08a77d1fafe2c14aa9f37b4f4f89"
       ],
       [
         "src/i18n.rs",
@@ -30,7 +30,7 @@
       ],
       [
         "src/lib.rs",
-        "1dc79b67759eff8674f905e51acae99e05553887e2e2bf166e0e291eba1262a5"
+        "7c8a92733d1b6454d93e9112cb8533de6206d460c49f3be357d6b51a2fc9bdf3"
       ],
       [
         "src/meters.rs",
@@ -38,11 +38,15 @@
       ],
       [
         "src/pixels.rs",
-        "5687d5fc8694b2b1639039a6a20fdbe7a3717cacfe5ae995de3b1a3d7d4e487f"
+        "cfae45efd62fcf7279ab71693e1d9bce55de0530c8a1e10cf270846c7a78aa63"
       ],
       [
         "src/prefs.rs",
-        "60af5852d5fd6cee065094f517c7110060005f4b04c6f528da80e316ff236b34"
+        "fd671deff2d0cc46b2fa7c09fb4c2d90d46871bd940aed26cba56d83b298a855"
+      ],
+      [
+        "src/text_edit_paint.rs",
+        "a4b9a22ad74d175409a0a01d2cc7b58cec1d4de8bd9ff416a2b1993aefee38de"
       ],
       [
         "src/theme.rs",
@@ -71,7 +75,7 @@
     "passed": 16
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "2d3b12679c8cb00c446fb83d0c2c0e81e50235470ff06aacb2d9e520c052b377",
-  "tool": "vcue-xtask 0.0.1",
-  "version": "0.0.1"
+  "surface_hash": "5105f2d9cf665b37b6c53c6494d9cff8acaa8efadb484aba75c00f362d6c963d",
+  "tool": "vcue-xtask 0.0.58",
+  "version": "0.0.57"
 }

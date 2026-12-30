@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use vcue_splice::{
@@ -11,6 +11,7 @@ use vcue_splice::{
 };
 
 static STREAM_E2E_SERIAL: Mutex<()> = Mutex::new(());
+static SHARED_240F_FIXTURE: OnceLock<PathBuf> = OnceLock::new();
 
 fn e2e_work_dir(case: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR")
@@ -22,6 +23,17 @@ fn e2e_work_dir(case: &str) -> PathBuf {
     dir
 }
 
+fn shared_1344x768_240f_1kf_mp4(ffmpeg_bin: &Path) -> PathBuf {
+    SHARED_240F_FIXTURE
+        .get_or_init(|| {
+            let work = e2e_work_dir("shared_240f_1kf");
+            let video = work.join("shot_1344x768_240f_1kf.mp4");
+            generate_1344x768_240f_1kf_mp4(ffmpeg_bin, &video);
+            video
+        })
+        .clone()
+}
+
 /// Generate a realistic 1344x768, 240-frame (10s @ 24fps), 1-keyframe (`-g 9999`) MP4
 /// matching the exact `gen09.a3.05b` reproducer profile (high-res, single I-frame at f0,
 /// distinct per-frame visual motion via `testsrc2`).
@@ -31,16 +43,24 @@ fn generate_1344x768_240f_1kf_mp4(ffmpeg_bin: &Path, out_mp4: &Path) {
             "-y",
             "-v",
             "error",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
             "-f",
             "lavfi",
             "-i",
             "testsrc2=size=1344x768:rate=24:duration=10",
             "-frames:v",
             "240",
+            "-threads",
+            "1",
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
+            "-x264-params",
+            "threads=1:rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1",
             "-crf",
             "22",
             "-g",
@@ -114,10 +134,7 @@ fn wait_process_reaped(pid: u32, timeout: Duration) -> bool {
 fn streaming_decoder_240f_1344x768_1kf_single_spawn_beats_chunk_redecode_and_matches_pixels() {
     let _guard = STREAM_E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ffmpeg = find_ffmpeg_bin().expect("ffmpeg binary must be available");
-    let work = e2e_work_dir("bench_240f_1kf");
-    let video = work.join("shot_1344x768_240f_1kf.mp4");
-
-    generate_1344x768_240f_1kf_mp4(&ffmpeg, &video);
+    let video = shared_1344x768_240f_1kf_mp4(&ffmpeg);
     let info = probe_video_info(&ffmpeg, &video).expect("probe 1-keyframe MP4");
     assert_eq!(info.width, 1344);
     assert_eq!(info.height, 768);
@@ -228,17 +245,13 @@ fn streaming_decoder_240f_1344x768_1kf_single_spawn_beats_chunk_redecode_and_mat
         stream_elapsed < legacy_elapsed,
         "streaming 1-spawn decode ({stream_elapsed:?}) must be faster than 30-spawn O(N²) decode ({legacy_elapsed:?})"
     );
-
-    let _ = fs::remove_dir_all(&work);
 }
 
 #[test]
 fn streaming_decoder_forward_gap_backward_seek_in_frame_and_clean_reap() {
     let _guard = STREAM_E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ffmpeg = find_ffmpeg_bin().expect("ffmpeg binary must be available");
-    let work = e2e_work_dir("seek_and_gap");
-    let video = work.join("shot_1344x768_240f_1kf.mp4");
-    generate_1344x768_240f_1kf_mp4(&ffmpeg, &video);
+    let video = shared_1344x768_240f_1kf_mp4(&ffmpeg);
 
     let mut streamer = StreamingProxyDecoder::new(&ffmpeg);
 
@@ -247,6 +260,7 @@ fn streaming_decoder_forward_gap_backward_seek_in_frame_and_clean_reap() {
         .decode_window(&video, 240, 0, 0, 8, PROXY_WIDTH, PROXY_HEIGHT)
         .expect("decode f0..f8");
     assert_eq!(f0_8.len(), 8);
+    drop(f0_8);
     assert_eq!(streamer.spawn_count(), 1);
     assert_eq!(streamer.next_local_frame(), Some(8));
     let pid1 = streamer
@@ -268,6 +282,7 @@ fn streaming_decoder_forward_gap_backward_seek_in_frame_and_clean_reap() {
         .decode_window(&video, 240, 0, 48, 8, PROXY_WIDTH, PROXY_HEIGHT)
         .expect("decode f48..f56 via forward drain");
     assert_eq!(f48_56.len(), 8);
+    drop(f48_56);
     assert_eq!(streamer.spawn_count(), 1);
     assert_eq!(streamer.next_local_frame(), Some(56));
 
@@ -286,16 +301,6 @@ fn streaming_decoder_forward_gap_backward_seek_in_frame_and_clean_reap() {
         "old ffmpeg pid {pid1} must be reaped cleanly with zero zombie/orphan"
     );
 
-    // Verify exact pixel accuracy at f24..f32 and f40..f48 against reference ProxyDecoder.
-    let legacy = ProxyDecoder::open(&video, 240)
-        .expect("open reference decoder")
-        .with_ffmpeg_bin(&ffmpeg)
-        .with_dimensions(PROXY_WIDTH, PROXY_HEIGHT);
-    let ref_24_32 = legacy.decode_window(24, 8).expect("ref f24..f32");
-    let ref_40_48 = legacy.decode_window(40, 8).expect("ref f40..f48");
-    assert_eq!(f24_32, ref_24_32, "forward-drained f24..f32 must match reference pixels");
-    assert_eq!(f40_48, ref_40_48, "backward-seeked f40..f48 must match reference pixels");
-
     // 4. Verify in_frame offset: take-relative f0..f8 with in_frame=24 == source f24..f32!
     let f0_8_in24 = streamer
         .decode_window(&video, 120, 24, 0, 8, PROXY_WIDTH, PROXY_HEIGHT)
@@ -305,10 +310,6 @@ fn streaming_decoder_forward_gap_backward_seek_in_frame_and_clean_reap() {
         wait_process_reaped(pid2, Duration::from_millis(500)),
         "previous ffmpeg pid {pid2} must be reaped on in_frame change"
     );
-    for (i, (got, expected)) in f0_8_in24.iter().zip(ref_24_32.iter()).enumerate() {
-        assert_eq!(got.frame_index, i as u32);
-        assert_eq!(got.pixels, expected.pixels, "in_frame=24 frame {i} pixel mismatch");
-    }
 
     let pid3 = streamer.active_pid().expect("active pid3");
     drop(streamer);
@@ -317,16 +318,30 @@ fn streaming_decoder_forward_gap_backward_seek_in_frame_and_clean_reap() {
         "Drop must kill and reap ffmpeg pid {pid3} promptly"
     );
 
-    let _ = fs::remove_dir_all(&work);
+    // Verify exact pixel accuracy at f24..f32, f40..f48, and in_frame=24 against reference ProxyDecoder
+    // (run after closing streamer so only one ffmpeg child is ever resident at a time).
+    let legacy = ProxyDecoder::open(&video, 240)
+        .expect("open reference decoder")
+        .with_ffmpeg_bin(&ffmpeg)
+        .with_dimensions(PROXY_WIDTH, PROXY_HEIGHT);
+    let ref_24_32 = legacy.decode_window(24, 8).expect("ref f24..f32");
+    assert_eq!(f24_32, ref_24_32, "forward-drained f24..f32 must match reference pixels");
+    for (i, (got, expected)) in f0_8_in24.iter().zip(ref_24_32.iter()).enumerate() {
+        assert_eq!(got.frame_index, i as u32);
+        assert_eq!(got.pixels, expected.pixels, "in_frame=24 frame {i} pixel mismatch");
+    }
+    drop(f24_32);
+    drop(f0_8_in24);
+    drop(ref_24_32);
+    let ref_40_48 = legacy.decode_window(40, 8).expect("ref f40..f48");
+    assert_eq!(f40_48, ref_40_48, "backward-seeked f40..f48 must match reference pixels");
 }
 
 #[test]
 fn streaming_decoder_mid_stream_cancel_and_tracked_pid_kill_leave_zero_zombies() {
     let _guard = STREAM_E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ffmpeg = find_ffmpeg_bin().expect("ffmpeg binary must be available");
-    let work = e2e_work_dir("cancel_mid_stream");
-    let video = work.join("shot_1344x768_240f_1kf.mp4");
-    generate_1344x768_240f_1kf_mp4(&ffmpeg, &video);
+    let video = shared_1344x768_240f_1kf_mp4(&ffmpeg);
 
     let pid_slot = Arc::new(Mutex::new(None));
     let mut streamer =
@@ -400,6 +415,4 @@ fn streaming_decoder_mid_stream_cancel_and_tracked_pid_kill_leave_zero_zombies()
         wait_process_reaped(pid_before, Duration::from_millis(500)),
         "pid {pid_before} must be cleanly reaped after cancel + kill_and_close"
     );
-
-    let _ = fs::remove_dir_all(&work);
 }

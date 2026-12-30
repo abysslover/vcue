@@ -1,25 +1,25 @@
 {
   "component": "vcue-job",
-  "content_hash": "f8cde792abdd45669c6130f4b027345932a3064cbb80449dbc6f851b07c8a30f",
+  "content_hash": "6ccf43bfeb9a9849302e6680d87de85c29034e206248a9c1a39f17b6121ba831",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 3.9,
-    "wall_s": 0.51
+    "peak_mib": 4.1,
+    "wall_s": 11.66
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "866717ef6c0fb47c6841165d68a7c07be959d4ee67282d4096e48f0be6584589"
+        "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff"
       }
     ],
     "files": [
       [
         "Cargo.toml",
-        "b70a985a523e762ad4a38c791f13bb3813c21ca79218f8b639b993a3cbb0790e"
+        "e74f9f65a4a8d06c22ad20ca928ad605409d8025e90e9781b530afa6eb453946"
       ],
       [
         "SPEC.md",
@@ -30,32 +30,56 @@
         "860c98c689e176ff105315ca1ddf8868b0cc7e9e23f4f56cd3ae9322451ba1a7"
       ],
       [
+        "src/comfyui_adapter.rs",
+        "b953ca5adb1b80d06dfbe12a6fdf8f126cc509b74e35ba0bf51ee757dc9236e7"
+      ],
+      [
+        "src/comfyui_guards.rs",
+        "c1887081c2e3da5d87d835edce71dceaba39d82a41efd1b27ed5297a6285f113"
+      ],
+      [
+        "src/comfyui_http.rs",
+        "f5a5585b42922166a99c7fd4617e3d8ecc1694b9ea3b0283ea42ea970856e1c4"
+      ],
+      [
         "src/crypto.rs",
         "1ec1cea03afe49ca67fb020808347548be60b9c0a7ce2a4f85cb457efd59e12b"
       ],
       [
+        "src/film_graph_builder.rs",
+        "27f21f154caa4d422079d488c2dbf6f5358bfee092bc53a61a54532dcb55ebae"
+      ],
+      [
+        "src/gpu_batch_scheduler.rs",
+        "b617761f8b9209cce153865fa444a197933ee4bf7bb7f71de1c4b64bcd1ce13b"
+      ],
+      [
         "src/http.rs",
-        "a2e228462612db7da4a4ec40cb31b56eae74f95337a51f76f8478f28f889e7c6"
+        "11f89039dd2580eb14506dba9f2d767f6f771d0149076228f7f00bc167ba9713"
       ],
       [
         "src/lib.rs",
-        "b4dad063971f07d3d3e1890831efc356dfa0bc80b7a9cad237e0428d94409745"
+        "711ce7b5731726f7a96d3185036673d957f017918ef58cd06d6ec2a96d76e8b2"
       ],
       [
         "src/media.rs",
-        "2a295d6ec180f3c628e01ccb227bf0158ee7f0adec2b7d47cb7f830ea1c8a3a4"
+        "66b72ee3400a04bf89fd83d646bd8fc5eaa59b063f773aaa84c464c26539c218"
       ],
       [
         "src/model_dispatch.rs",
-        "78636cd817261d0dffd1c5837c1964eaad71999b23f351adde5e0f4ff514f443"
+        "40eb3d813c535163548672266f1916b4797d3afd2116579b56cdeaa84d0727ea"
       ],
       [
         "src/models.rs",
-        "30ce845f5773606e4d1af6dd62e31ab8d7c9a43347189e983be08460437a3bc1"
+        "087e2fc6f03d326b73c2b3de3a82e7a278eeb007d4fc1cba48fc3a54f4c503d1"
       ],
       [
         "src/queue.rs",
-        "05f5eb6201702d2eb193dd3105d38c2a3470f464afea24cabdf372a52687f7e1"
+        "f5a20505ab51080ad1950288503d94b0daccf96fa8560eda0eedce123b468357"
+      ],
+      [
+        "src/still_image_graph_builder.rs",
+        "1282cb6d01befdf82b76e41b95e684ad12dfe908cf283845867a7afe47f719a4"
       ],
       [
         "src/store.rs",
@@ -70,16 +94,32 @@
         "3a079bae65ff06d6d472e1abbec1514dcf5754153ad7fe93fcac3711268f8002"
       ],
       [
+        "tests/comfyui_adapter_e2e.rs",
+        "87425661ba6507aa66775ec4629052404e376276ece8f6392df596c36dbf40ba"
+      ],
+      [
         "tests/contract.rs",
-        "945fa25bf0d7fd84cdaeed32b079db66cc41a1eba84962a32fe78d8be60b1bea"
+        "6f9887141a19d90da0bb19425fa16ace3534a204c9b81c6bcaacb280e8e4bdd5"
       ],
       [
         "tests/e2e_cluster_queue.rs",
-        "e6d318e3ae53341f0c63e6991cd9e87db46b95b3db6b2931cc9aab0c18e5cb42"
+        "f659c3b1c859529329d4ba313ae5d134bd852b155033c1c8fabe580432e41f7a"
+      ],
+      [
+        "tests/film_graph_builder.rs",
+        "abc94f9a8fee9a86c14c8595c463b5edd9834962d0f81973a3c437ccee5c0775"
+      ],
+      [
+        "tests/gpu_batch_scheduler.rs",
+        "fc7dba6094f580d5efa8db0f7ec1b5f84c1a01ecbc8ffdd06423d6b7738f552e"
+      ],
+      [
+        "tests/still_image_graph_builder.rs",
+        "ada19dbf9802d5ec370caf18bfedfcd6d158d92b846863de88f7a09258d0df71"
       ],
       [
         "tests/tiers_and_models.rs",
-        "501139d5c647c2a7e3bbd1e8bf758c0d4006d77f974f46c5f00a7cdcca561871"
+        "b3fc5a090b98fe6ac8e29e574b16d1265b60ae5139f406b665de61bcb2ace88c"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -89,10 +129,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 13
+    "passed": 30
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "6d47f9e63a40809f1d78f54f745d3d4dd10a2ea37da9305346caea2744792a1e",
-  "tool": "vcue-xtask 0.0.1",
-  "version": "0.0.1"
+  "surface_hash": "70d7c188642c5f41e7123cd1f3c39d0c247b23fd9952c39ca74fbb1da8cae14a",
+  "tool": "vcue-xtask 0.0.58",
+  "version": "0.0.57"
 }

@@ -26,7 +26,7 @@
   "header.save_error_hint": "vcue_project.json on disk may be incompatible, corrupt, missing, or unwritable. Fix the file and click Retry Save, or back up your edits before closing.",
   "header.retry_save": "Retry Save",
   "welcome.title": "VCUE Studio Workbench",
-  "welcome.subtitle": "Audio-First One-Take Video Production & Frame-Anchored Repair",
+  "welcome.subtitle": "Plan, Iterate Video, Align Voice & BGM, and Frame-Anchored Repair",
   "welcome.card.import_plan": "Import Plan (.md)",
   "welcome.card.import_plan_desc": "Parse a Markdown script or storyboard into shots, dialogue, and characters",
   "welcome.card.new_project": "New Blank Project",

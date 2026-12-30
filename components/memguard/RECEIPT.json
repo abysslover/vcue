@@ -1,20 +1,20 @@
 {
   "component": "vcue-memguard",
-  "content_hash": "f25c8f0e33d20a1d70d108bd943c283c300f9550abdc989499e5e9aabfff87f8",
+  "content_hash": "9fb24f611841609d0b0d53a5dbc81bf7f88b1b4687b5e5428ecb9cf973828a95",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 0.8,
-    "wall_s": 0.16
+    "peak_mib": 0.0,
+    "wall_s": 0.12
   },
   "inputs": {
     "dependencies": [],
     "files": [
       [
         "Cargo.toml",
-        "54de0f371766f054bdbc3d2cd4de73e8c9ce1fa4cecac9d92e34a6047dc0a066"
+        "22633feca91147a3b557c6e41e326dbd88064e211022e4b3a04afa7b99d6336c"
       ],
       [
         "SPEC.md",
@@ -39,7 +39,7 @@
     "passed": 5
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "6e8834a8df1eb241e49f362efab71ec1a9ad43b57049cd17451910382175a8b8",
-  "tool": "vcue-xtask 0.0.1",
-  "version": "0.0.1"
+  "surface_hash": "57f5c53b355d6f5e7b4dd3d48cbf0be6994a82dc9a2def6d8e21a096d6bc4058",
+  "tool": "vcue-xtask 0.0.58",
+  "version": "0.0.57"
 }

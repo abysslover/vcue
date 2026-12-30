@@ -26,7 +26,7 @@
   "header.save_error_hint": "다른 버전이나 외부 작업이 vcue_project.json을 바꿨거나 파일이 손상, 누락 또는 쓰기 불가 상태일 수 있습니다. 파일 문제를 해결한 뒤 '다시 저장'을 누르거나 종료 전에 편집 내용을 백업하세요.",
   "header.retry_save": "다시 저장",
   "welcome.title": "VCUE 스튜디오 워크벤치",
-  "welcome.subtitle": "오디오 우선 원테이크 영상 제작 및 프레임 앵커 부분 복구",
+  "welcome.subtitle": "기획, 영상 생성/검수 반복, 최종 영상 오디오 정렬 및 프레임 앵커 부분 복구",
   "welcome.card.import_plan": "기획안 불러오기 (.md)",
   "welcome.card.import_plan_desc": "마크다운 대본이나 콘티를 샷, 대사, 캐릭터로 자동 구성합니다",
   "welcome.card.new_project": "새 빈 프로젝트",
