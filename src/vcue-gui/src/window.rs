@@ -235,6 +235,13 @@ impl ApplicationHandler for VcueApp {
                     }
                 }
             }
+            WindowEvent::CursorLeft { .. } => {
+                if self.state.v0.hover_pos.take().is_some() {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let prev_hover = self.state.v0.hover_pos;
                 self.cursor_x = position.x as f32;

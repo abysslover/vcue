@@ -573,8 +573,8 @@ fn compute_waveform_cache_fingerprint(
     }
     for line in &project.lines {
         acc.push_str(&format!(
-            "l:{}:{}:{}:{}|",
-            line.id, line.speaker, line.voice_id, line.subtitle_only
+            "l:{}:{}:{}:{}:{}|",
+            line.id, line.speaker, line.voice_id, line.subtitle_only, line.text
         ));
         if !line.subtitle_only {
             if let Some(ref fref) = line.audio {
