@@ -7,7 +7,9 @@ use crate::render_batch_io::{
 use crate::render_batch_prepare::validate_and_prepare_job;
 use crate::render_batch_queue::RenderBatchQueueConfig;
 use crate::still_image_correction::normalize_lexical_path;
-use crate::v4_live_gpu_lock::{validate_live_media_file, WorkspaceLiveLock};
+use crate::v4_live_gpu_lock::{
+    canonical_node_gpu_stem, try_acquire_node_gpu_lock, validate_live_media_file, WorkspaceLiveLock,
+};
 use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -223,6 +225,27 @@ pub fn discard_batch_active_checkpoint(
     let _gpu_lock = GpuMachineLock::try_acquire_for_machine(&clean)
         .map_err(|e| format!("discard active batch checkpoint refused: {e}"))?;
     discard_one_checkpoint_unlocked(workspace_dir, &clean)
+}
+
+/// Explicitly discards `work/render_batch_active_<node_gpu_stem>.json` for a specific
+/// `(node_id, gpu_index)` slot ONLY when `explicit_user_confirmed == true`.
+pub fn discard_batch_active_checkpoint_for_gpu(
+    workspace_dir: &Path,
+    node_id: &str,
+    gpu_index: u32,
+    explicit_user_confirmed: bool,
+) -> Result<(bool, Option<PathBuf>), String> {
+    if !explicit_user_confirmed {
+        return Err(
+            "discard active batch checkpoint refused: explicit --confirm-single-click flag is required"
+                .to_string(),
+        );
+    }
+    let stem = canonical_node_gpu_stem(node_id, gpu_index);
+    let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
+    let _gpu_lock = try_acquire_node_gpu_lock(node_id, gpu_index)
+        .map_err(|e| format!("discard active batch checkpoint refused: {e}"))?;
+    discard_one_checkpoint_unlocked(workspace_dir, &stem)
 }
 
 /// Atomically acquires GPU locks for all listed machines before discarding their checkpoints

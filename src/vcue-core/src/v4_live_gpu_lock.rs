@@ -180,6 +180,9 @@ mod unix_flock {
 }
 
 pub(crate) use unix_flock::OsFileLock;
+pub(crate) use vcue_job::{
+    canonical_node_gpu_stem, node_gpu_lock_path, try_acquire_node_gpu_lock,
+};
 
 fn active_workspaces_set() -> &'static Mutex<BTreeSet<PathBuf>> {
     static SET: OnceLock<Mutex<BTreeSet<PathBuf>>> = OnceLock::new();

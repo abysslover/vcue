@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod cluster;
+pub mod cluster_transport;
 pub mod io;
 pub mod story;
 pub mod timeline;
@@ -16,6 +17,9 @@ pub mod v4_tiers;
 
 pub use assets::*;
 pub use cluster::*;
+pub use cluster_transport::{
+    ClusterTransportConfig, ClusterTransportKind, ComputeNodeWithTransport, GpuSlotProfile,
+};
 pub use io::{
     load_json, save_json_atomic, save_json_atomic_no_fsync, save_json_versioned, sha256_bytes,
     sha256_file, sha256_file_cancellable, SaveReport,

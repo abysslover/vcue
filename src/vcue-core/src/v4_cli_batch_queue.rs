@@ -8,6 +8,8 @@ use crate::render_batch_queue::{
     inspect_batch_active_checkpoint, load_render_batch_job_files, run_render_batch_queue,
     run_render_batch_queue_multi, RenderBatchQueueConfig,
 };
+use crate::render_batch_resume::discard_batch_active_checkpoint_for_gpu;
+use crate::v4_live_gpu_lock::canonical_node_gpu_stem;
 use crate::voice_silence_warn::append_voice_silence_warnings_human;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -96,6 +98,7 @@ const ALLOWED_RENDER_BATCH_QUEUE_KEYS: &[&str] = &[
     "node",
     "machine",
     "gpu",
+    "cluster",
     "endpoint",
     "local_node",
     "local_endpoint",
@@ -211,7 +214,14 @@ pub(crate) fn cmd_render_batch_queue(
             };
         }
 
-        let machine = canonical_gpu_machine_name(raw_machine);
+        let gpu_opt = match parse_u32_opt(args, "gpu", "--gpu") {
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+        };
+        let machine = match gpu_opt {
+            Some(gpu_idx) => canonical_node_gpu_stem(raw_machine, gpu_idx),
+            None => canonical_gpu_machine_name(raw_machine),
+        };
         if opts.dry_run {
             let had_active = inspect_batch_active_checkpoint(root, &machine).unwrap_or(false);
             return CommandOutcome::ok(
@@ -228,7 +238,13 @@ pub(crate) fn cmd_render_batch_queue(
                 ),
             );
         }
-        return match discard_batch_active_checkpoint(root, &machine, confirmed) {
+        let discard_res = match gpu_opt {
+            Some(gpu_idx) => {
+                discard_batch_active_checkpoint_for_gpu(root, raw_machine, gpu_idx, confirmed)
+            }
+            None => discard_batch_active_checkpoint(root, &machine, confirmed),
+        };
+        return match discard_res {
             Ok((discarded, backup_opt)) => {
                 let human = if let Some(ref bp) = backup_opt {
                     format!(
@@ -328,6 +344,11 @@ pub(crate) fn cmd_render_batch_queue(
     }
     match parse_u32_opt(args, "gpu", "--gpu") {
         Ok(Some(gpu)) => cfg.target_gpu_index = gpu,
+        Ok(None) => {}
+        Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
+    }
+    match parse_nonempty_str_opt(args, "cluster", "--cluster") {
+        Ok(Some(cluster_path)) => cfg = cfg.with_cluster_path(cluster_path),
         Ok(None) => {}
         Err(e) => return CommandOutcome::err("render-batch-queue", 2, opts.dry_run, e),
     }
@@ -485,6 +506,9 @@ pub(crate) fn cmd_render_batch_queue(
                     rep.portion_count,
                     rep.max_batch_jobs
                 );
+                if let Some(ref plan) = rep.transport_plan {
+                    human.push_str(&format!(" transport={}", plan.kind().as_str()));
+                }
                 append_voice_silence_warnings_human(&mut human, &rep.voice_silence_warnings);
                 CommandOutcome::ok(
                     "render-batch-queue",

@@ -2,6 +2,7 @@
 //! queue, pure-std HTTP/1.1 ComfyUI client, and atomic agent task folder bridge.
 
 pub mod cluster;
+pub mod cluster_transport;
 pub mod comfyui_adapter;
 pub mod comfyui_guards;
 mod comfyui_http;
@@ -21,6 +22,11 @@ pub mod time;
 pub mod tts_provider;
 
 pub use cluster::{ClusterDispatcher, ResolvedEndpoint, WorkloadKind};
+pub use cluster_transport::{
+    acquire_node_gpu_lock, canonical_node_gpu_stem, node_gpu_lock_path,
+    resolve_node_gpu_transport, resolve_node_gpu_transport_from_file, try_acquire_node_gpu_lock,
+    ResolvedGpuTransport, TransportPlan,
+};
 pub use comfyui_adapter::{
     LiveCancelOutcome, LiveComfyAdapter, LiveComfyOutput, LiveComfySubmitRequest, LivePollError,
     LivePromptSubmitError, LiveQueueInfo, UploadedComfyFile,

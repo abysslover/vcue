@@ -22,13 +22,11 @@ pub use crate::render_batch_multi::{
 };
 pub use crate::render_batch_prepare::load_render_batch_job_files;
 use crate::render_batch_prepare::{
-    job_input_paths, job_waits_for_queued_output, validate_and_prepare_job,
-    validate_per_job_gpu_gates, validate_policy_batch_limit,
+    job_input_paths, job_waits_for_queued_output, resolve_batch_gpu_target,
+    validate_and_prepare_job, validate_per_job_gpu_gates, validate_policy_batch_limit,
+    with_node_gpu_lock_override,
 };
-pub use crate::render_batch_resume::{
-    discard_batch_active_checkpoint, discard_batch_active_checkpoints,
-    inspect_batch_active_checkpoint,
-};
+pub use crate::render_batch_resume::{discard_batch_active_checkpoint, discard_batch_active_checkpoints, inspect_batch_active_checkpoint};
 use crate::render_batch_resume::{
     active_checkpoint_path, build_recipe_for_batch, clear_checkpoint,
     scan_other_machine_active_outputs, try_resume_active_checkpoint, write_checkpoint,
@@ -36,11 +34,9 @@ use crate::render_batch_resume::{
     STAGE_OUTPUT_WRITTEN_PENDING_REGISTER, STAGE_SUBMISSION_CONFIRMED, STAGE_SUBMISSION_UNCERTAIN,
 };
 use crate::still_image_correction::normalize_lexical_path;
-use crate::v4_live_gpu_lock::mint_fresh_prompt_id;
+use crate::v4_live_gpu_lock::{canonical_node_gpu_stem, mint_fresh_prompt_id};
 use crate::v4_pipeline_backends::resolve_workspace_path;
-use crate::voice_silence_warn::{
-    collect_batch_voice_silence_warnings, emit_voice_silence_warnings_stderr, VoiceSilenceWarning,
-};
+use crate::voice_silence_warn::{collect_batch_voice_silence_warnings, emit_voice_silence_warnings_stderr, VoiceSilenceWarning};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -51,8 +47,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    canonical_gpu_machine_name, partition_jobs_into_portions, LiveComfyAdapter,
-    LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError, RenderBatchJob,
+    partition_jobs_into_portions, LiveComfyAdapter, LiveComfySubmitRequest, LiveGpuTimeouts,
+    LivePollError, LivePromptSubmitError, RenderBatchJob, TransportPlan,
     DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
 use vcue_model::GpuRole;
@@ -72,6 +68,7 @@ pub struct RenderBatchQueueConfig {
     pub portion_release_pause_ms: u64,
     pub retry_delay_ms: u64,
     pub lock_path_override: Option<PathBuf>,
+    pub cluster_path_override: Option<PathBuf>,
     pub timeouts: LiveGpuTimeouts,
 }
 
@@ -88,6 +85,7 @@ impl Default for RenderBatchQueueConfig {
             portion_release_pause_ms: DEFAULT_PORTION_RELEASE_PAUSE_MS,
             retry_delay_ms: 5000,
             lock_path_override: None,
+            cluster_path_override: None,
             timeouts: LiveGpuTimeouts::from_env(),
         }
     }
@@ -96,10 +94,10 @@ impl Default for RenderBatchQueueConfig {
 impl RenderBatchQueueConfig {
     pub fn with_approved_endpoint(mut self, ep: impl Into<String>) -> Self {
         let s = ep.into();
-        self.approved_endpoint = s.clone();
-        self.target_endpoint = s;
+        (self.approved_endpoint, self.target_endpoint) = (s.clone(), s);
         self
     }
+    pub fn with_cluster_path(mut self, p: impl Into<PathBuf>) -> Self { self.cluster_path_override = Some(p.into()); self }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +123,10 @@ pub struct BatchDryRunReport {
     pub items: Vec<BatchDryRunItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voice_silence_warnings: Vec<VoiceSilenceWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_plan: Option<TransportPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,7 +156,8 @@ pub fn dry_run_render_batch_queue(
     cfg: &RenderBatchQueueConfig,
 ) -> Result<BatchDryRunReport, String> {
     let max_batch_jobs = validate_policy_batch_limit(jobs.len())?;
-    let endpoint = validate_per_job_gpu_gates(workspace_dir, cfg)?;
+    let resolved = resolve_batch_gpu_target(workspace_dir, cfg, true)?;
+    let endpoint = resolved.endpoint;
 
     let mut items = Vec::with_capacity(jobs.len());
     let mut pending = Vec::new();
@@ -201,6 +204,8 @@ pub fn dry_run_render_batch_queue(
         portion_count: portions.len(),
         items,
         voice_silence_warnings,
+        transport_plan: resolved.transport_plan,
+        cluster_path: resolved.cluster_path,
     })
 }
 
@@ -217,7 +222,9 @@ pub fn run_render_batch_queue(
 ) -> Result<BatchQueueRunReport, String> {
     let max_batch_jobs = validate_policy_batch_limit(jobs.len())?;
     let initial_endpoint = validate_per_job_gpu_gates(workspace_dir, cfg)?;
-    let ckpt_path = active_checkpoint_path(workspace_dir, &cfg.target_node_id);
+    let lock_stem = canonical_node_gpu_stem(&cfg.target_node_id, cfg.target_gpu_index);
+    let lock_cfg = with_node_gpu_lock_override(cfg)?;
+    let ckpt_path = active_checkpoint_path(workspace_dir, &lock_stem);
 
     let mut resumed = 0usize;
     let mut completed = 0usize;
@@ -231,7 +238,7 @@ pub fn run_render_batch_queue(
     let mut resumed_outs: BTreeSet<PathBuf> = BTreeSet::new();
 
     {
-        let _gpu_lock = acquire_batch_lock(cfg)?;
+        let _gpu_lock = acquire_batch_lock(&lock_cfg)?;
         let (resumed_opt, note_opt) = try_resume_active_checkpoint(
             workspace_dir,
             jobs,
@@ -254,7 +261,7 @@ pub fn run_render_batch_queue(
     }
 
     let mut pending = Vec::new();
-    let other_active = scan_other_machine_active_outputs(workspace_dir, &[&cfg.target_node_id]);
+    let other_active = scan_other_machine_active_outputs(workspace_dir, &[&lock_stem]);
     let mut externally_pending_outs: BTreeSet<PathBuf> = other_active.keys().cloned().collect();
     for job in jobs {
         let out_abs = normalize_lexical_path(&resolve_workspace_path(workspace_dir, &job.out));
@@ -295,7 +302,7 @@ pub fn run_render_batch_queue(
             continue;
         }
 
-        let _gpu_lock = acquire_batch_lock(cfg)?;
+        let _gpu_lock = acquire_batch_lock(&lock_cfg)?;
         // R34 P1: always re-check active checkpoint after acquiring the machine lock.
         if ckpt_path.is_file() {
             let ep_now = validate_per_job_gpu_gates(workspace_dir, cfg)?;
@@ -345,7 +352,7 @@ pub fn run_render_batch_queue(
             }
 
             let other_active_now =
-                scan_other_machine_active_outputs(workspace_dir, &[&cfg.target_node_id]);
+                scan_other_machine_active_outputs(workspace_dir, &[&lock_stem]);
             if other_active_now.contains_key(&out_abs) {
                 externally_pending_outs.insert(out_abs);
                 remaining.push(job.out);
@@ -416,7 +423,7 @@ pub fn run_render_batch_queue(
             }
             consecutive_deferrals = 0;
 
-            let claim = match OutputClaimGuard::try_claim(workspace_dir, &job.out, &cfg.target_node_id)
+            let claim = match OutputClaimGuard::try_claim(workspace_dir, &job.out, &lock_stem)
             {
                 Ok(Some(c)) => c,
                 Ok(None) => {
@@ -431,7 +438,7 @@ pub fn run_render_batch_queue(
                 skipped_existing += 1;
                 continue;
             }
-            if scan_other_machine_active_outputs(workspace_dir, &[&cfg.target_node_id])
+            if scan_other_machine_active_outputs(workspace_dir, &[&lock_stem])
                 .contains_key(&out_abs)
             {
                 drop(claim);
@@ -602,7 +609,7 @@ pub fn run_render_batch_queue(
     }
 
     Ok(BatchQueueRunReport {
-        machine: canonical_gpu_machine_name(&cfg.machine_name),
+        machine: lock_stem,
         max_batch_jobs,
         total_jobs: jobs.len(),
         completed,

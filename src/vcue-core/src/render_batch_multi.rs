@@ -16,15 +16,14 @@ use crate::render_batch_io::{
 };
 pub use crate::render_batch_multi_state::{MachineBatchSummary, MultiMachineBatchReport};
 use crate::render_batch_multi_state::{log_multi_err, MultiJobEntry, SharedMultiState, SharedSync};
-use crate::render_batch_prepare::{validate_per_job_gpu_gates, validate_policy_batch_limit};
-use crate::render_batch_queue::{
-    RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB,
-};
+use crate::render_batch_prepare::{validate_per_job_gpu_gates, validate_policy_batch_limit, with_node_gpu_lock_override};
+use crate::render_batch_queue::{RenderBatchQueueConfig, MAX_BATCH_CONSECUTIVE_ERRORS, MAX_BATCH_TRIES_PER_JOB};
 use crate::render_batch_resume::{
     active_checkpoint_path, read_checkpoint, scan_other_machine_active_outputs,
     try_resume_active_checkpoint, OutputClaimGuard,
 };
 use crate::still_image_correction::normalize_lexical_path;
+use crate::v4_live_gpu_lock::canonical_node_gpu_stem;
 use crate::v4_pipeline_backends::resolve_workspace_path;
 use crate::voice_silence_warn::{
     collect_batch_voice_silence_warnings_for_outs, emit_voice_silence_warnings_stderr,
@@ -36,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use vcue_job::{canonical_gpu_machine_name, RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS};
+use vcue_job::{RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS};
 
 /// Runs a batch list across multiple GPU machines (e.g. `local` + `gpu1`) concurrently without
 /// duplicate submissions. Each machine acquires its own `$TMPDIR/g9/<machine>.lock` (`flock`)
@@ -60,7 +59,7 @@ pub fn run_render_batch_queue_multi(
     for raw_cfg in machine_cfgs {
         let mut cfg = raw_cfg.clone();
         let ep = validate_per_job_gpu_gates(workspace_dir, &cfg)?;
-        cfg.machine_name = canonical_gpu_machine_name(&cfg.target_node_id);
+        cfg.machine_name = canonical_node_gpu_stem(&cfg.target_node_id, cfg.target_gpu_index);
         if !seen_names.insert(cfg.machine_name.clone()) {
             return Err(format!(
                 "duplicate machine '{}' in multi-machine batch queue",
@@ -219,12 +218,13 @@ fn acquire_lock_while(
     cancel: &AtomicBool,
     mut should_keep_waiting: impl FnMut() -> bool,
 ) -> Result<Option<vcue_job::GpuMachineLock>, String> {
+    let lock_cfg = with_node_gpu_lock_override(cfg)?;
     let mut marked_waiting = false;
     let res = loop {
         if cancel.load(Ordering::SeqCst) || !should_keep_waiting() {
             break Ok(None);
         }
-        match try_acquire_batch_lock(cfg) {
+        match try_acquire_batch_lock(&lock_cfg) {
             Ok(Some(lock)) => break Ok(Some(lock)),
             Ok(None) => {
                 if !marked_waiting {

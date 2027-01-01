@@ -6,6 +6,7 @@ use crate::still_image_correction::{normalize_lexical_path, validate_safe_user_o
 use crate::v4_live_gpu_film::{
     validate_and_hash_image_file, validate_and_hash_mp4_file, validate_and_hash_wav_file,
 };
+use crate::v4_live_gpu_lock::{canonical_node_gpu_stem, node_gpu_lock_path};
 use crate::v4_pipeline_backends::{load_or_default_catalog, resolve_workspace_path};
 use crate::v4_workflow::load_v4_workspace;
 use serde_json::Value;
@@ -16,14 +17,15 @@ use std::sync::atomic::AtomicBool;
 use vcue_job::crypto::canonical_json;
 use vcue_job::{
     build_film_graph, build_still_image_graph, canonical_gpu_machine_name, is_valid_film_steps,
-    is_valid_h3_frame_count, resolve_live_gpu_endpoint_for_node, validate_compiled_comfy_graph,
-    validate_no_forbidden_episode, validate_no_reserved_gpu, validate_payload_no_forbidden_episode,
-    ExpectedMediaKind, FilmGraphSpec, LiveComfyAdapter, LiveGpuTimeouts, RenderBatchJob,
-    StillImageGraphSpec, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH, MAX_FILM_REF_IMAGES,
+    is_valid_h3_frame_count, resolve_live_gpu_endpoint_for_node, resolve_node_gpu_transport,
+    validate_compiled_comfy_graph, validate_no_forbidden_episode, validate_no_reserved_gpu,
+    validate_payload_no_forbidden_episode, ExpectedMediaKind, FilmGraphSpec, LiveComfyAdapter,
+    LiveGpuTimeouts, RenderBatchJob, StillImageGraphSpec, TransportPlan, DEFAULT_STILL_HEIGHT,
+    DEFAULT_STILL_WIDTH, MAX_FILM_REF_IMAGES,
 };
 use vcue_model::{
-    load_json, load_max_batch_jobs_from_policy, sha256_bytes, ComputeClusterConfig, FileRef,
-    RoleBoundInput,
+    is_blocked_local_18191_url, load_max_batch_jobs_from_policy, sha256_bytes,
+    ClusterTransportConfig, ComputeClusterConfig, FileRef, RoleBoundInput,
 };
 
 pub(crate) struct PreparedBatchJob {
@@ -57,13 +59,26 @@ pub fn load_render_batch_job_files(
     Ok(all)
 }
 
-pub(crate) fn validate_per_job_gpu_gates(
+pub(crate) struct ResolvedBatchGpuTarget {
+    pub endpoint: String,
+    pub transport_plan: Option<TransportPlan>,
+    pub cluster_path: Option<String>,
+}
+
+fn is_local_node_id(node_id: &str) -> bool {
+    let lower = node_id.trim().to_ascii_lowercase();
+    lower == "local" || lower == "local_a6000"
+}
+
+pub(crate) fn resolve_batch_gpu_target(
     workspace_dir: &Path,
     cfg: &RenderBatchQueueConfig,
-) -> Result<String, String> {
+    allow_remote_plan_only_dry_run: bool,
+) -> Result<ResolvedBatchGpuTarget, String> {
     let m_canon = canonical_gpu_machine_name(&cfg.machine_name);
     let n_canon = canonical_gpu_machine_name(&cfg.target_node_id);
-    if m_canon != n_canon {
+    let ng_stem = canonical_node_gpu_stem(&cfg.target_node_id, cfg.target_gpu_index);
+    if m_canon != n_canon && m_canon != ng_stem {
         return Err(format!(
             "render-batch-queue refused: machine '{}' (lock '{}') does not match target node '{}' (lock '{}')",
             cfg.machine_name, m_canon, cfg.target_node_id, n_canon
@@ -84,19 +99,98 @@ pub(crate) fn validate_per_job_gpu_gates(
     )
     .map_err(|e| e.to_string())?;
 
-    let cluster_path = workspace_dir.join("vcue_cluster.json");
-    if cluster_path.is_file() {
-        let cluster: ComputeClusterConfig = load_json(&cluster_path)
-            .map_err(|e| format!("invalid {}: {e}", cluster_path.display()))?;
-        cluster.validate_gpu_allowed(&cfg.target_node_id, cfg.target_gpu_index)?;
+    let (cluster_path, explicit_cluster) = match &cfg.cluster_path_override {
+        Some(p) => (
+            resolve_workspace_path(workspace_dir, &p.to_string_lossy()),
+            true,
+        ),
+        None => (workspace_dir.join("vcue_cluster.json"), false),
+    };
+    if explicit_cluster && !cluster_path.is_file() {
+        return Err(format!(
+            "render-batch-queue refused: --cluster file not found: {}",
+            cluster_path.display()
+        ));
     }
 
-    resolve_live_gpu_endpoint_for_node(
+    if cluster_path.is_file() {
+        let cluster = ClusterTransportConfig::load(&cluster_path)?;
+        cluster.validate_gpu_allowed(&cfg.target_node_id, cfg.target_gpu_index)?;
+        let resolved =
+            resolve_node_gpu_transport(&cluster, &cfg.target_node_id, cfg.target_gpu_index)?;
+
+        let eff_target = if !cfg.target_endpoint.trim().is_empty() {
+            cfg.target_endpoint.clone()
+        } else if !cfg.approved_endpoint.trim().is_empty() {
+            cfg.approved_endpoint.clone()
+        } else {
+            resolved.endpoint.clone()
+        };
+        let eff_approved = if !cfg.approved_endpoint.trim().is_empty() {
+            cfg.approved_endpoint.clone()
+        } else {
+            eff_target.clone()
+        };
+
+        if is_blocked_local_18191_url(&eff_target)? && !is_local_node_id(&cfg.target_node_id) {
+            return Err(format!(
+                "fail-closed: local port 18191 is only permitted for local nodes ('local' / 'local_a6000'), refused for node '{}'",
+                cfg.target_node_id
+            ));
+        }
+
+        let plan_only_ok = allow_remote_plan_only_dry_run
+            && cfg.target_endpoint.trim().is_empty()
+            && cfg.approved_endpoint.trim().is_empty()
+            && !is_local_node_id(&cfg.target_node_id)
+            && !is_blocked_local_18191_url(&eff_target)?
+            && matches!(resolved.plan, TransportPlan::SlurmSrun { .. });
+
+        let endpoint = if plan_only_ok {
+            eff_target
+        } else {
+            resolve_live_gpu_endpoint_for_node(&cfg.target_node_id, &eff_target, &eff_approved)
+                .map_err(|e| e.to_string())?
+        };
+
+        return Ok(ResolvedBatchGpuTarget {
+            endpoint,
+            transport_plan: Some(resolved.plan),
+            cluster_path: Some(cluster_path.display().to_string()),
+        });
+    }
+
+    let endpoint = resolve_live_gpu_endpoint_for_node(
         &cfg.target_node_id,
         &cfg.target_endpoint,
         &cfg.approved_endpoint,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(ResolvedBatchGpuTarget {
+        endpoint,
+        transport_plan: None,
+        cluster_path: None,
+    })
+}
+
+pub(crate) fn with_node_gpu_lock_override(
+    cfg: &RenderBatchQueueConfig,
+) -> Result<RenderBatchQueueConfig, String> {
+    let mut out = cfg.clone();
+    if out.lock_path_override.is_none() {
+        out.lock_path_override = Some(node_gpu_lock_path(
+            &out.target_node_id,
+            out.target_gpu_index,
+        )?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn validate_per_job_gpu_gates(
+    workspace_dir: &Path,
+    cfg: &RenderBatchQueueConfig,
+) -> Result<String, String> {
+    resolve_batch_gpu_target(workspace_dir, cfg, false).map(|r| r.endpoint)
 }
 
 pub(crate) fn validate_policy_batch_limit(job_count: usize) -> Result<usize, String> {

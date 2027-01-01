@@ -573,7 +573,7 @@ pub struct ComputeNode {
 struct ComputeClusterConfigRaw {
     pub schema: String,
     pub default_node: String,
-    pub nodes: Vec<ComputeNode>,
+    pub nodes: Vec<crate::cluster_transport::ComputeNodeWithTransport>,
     #[serde(default)]
     pub never_gpus: Vec<String>,
 }
@@ -675,42 +675,43 @@ impl TryFrom<ComputeClusterConfigRaw> for ComputeClusterConfig {
             .iter()
             .map(|s| s.trim().to_ascii_lowercase())
             .collect();
+        let mut merged_never: BTreeSet<String> = raw
+            .never_gpus
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut base_nodes = Vec::with_capacity(raw.nodes.len());
         for node in &raw.nodes {
             let node_lower = node.id.trim().to_ascii_lowercase();
             if never.contains(&node_lower) && node.allow {
                 return Err(format!(
-                    "compute node '{}' is in never_gpus and cannot have allow=true",
+                    "ReservedGpuBlocked: compute node '{}' is in never_gpus and cannot have allow=true",
                     node.id
                 ));
             }
-            for slot in &node.gpus {
-                let key = ComputeClusterConfig::gpu_key(&node.id, slot.index);
-                let key_lower = key.to_ascii_lowercase();
-                if slot.role == GpuRole::ReservedLlm && slot.allow {
-                    return Err(format!(
-                        "GPU '{}' has role reserved_llm and cannot have allow=true",
-                        key
-                    ));
-                }
-                if is_reserved_gpu_target(&node.id, slot.index) && slot.allow {
-                    return Err(format!(
-                        "GPU '{}' is blocked by reserved GPU guard (default/VCUE_RESERVED_GPUS) and cannot have allow=true",
-                        key
-                    ));
-                }
-                if never.contains(&key_lower) && slot.allow {
-                    return Err(format!(
-                        "GPU '{}' is in never_gpus and cannot have allow=true",
-                        key
-                    ));
+            crate::cluster_transport::validate_node_reserved_invariants(
+                &node.id,
+                &node.gpus,
+                &node.reserved_gpus,
+                &node.gpu_profiles,
+                &never,
+            )?;
+            for &idx in &node.reserved_gpus {
+                merged_never.insert(ComputeClusterConfig::gpu_key(&node.id, idx));
+            }
+            for prof in &node.gpu_profiles {
+                if prof.reserved {
+                    merged_never.insert(ComputeClusterConfig::gpu_key(&node.id, prof.index));
                 }
             }
+            base_nodes.push(node.to_compute_node());
         }
         Ok(Self {
             schema: raw.schema,
             default_node: raw.default_node,
-            nodes: raw.nodes,
-            never_gpus: raw.never_gpus,
+            nodes: base_nodes,
+            never_gpus: merged_never.into_iter().collect(),
         })
     }
 }
