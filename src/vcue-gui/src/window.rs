@@ -8,6 +8,9 @@
 
 use crate::paint::render_to_buffer;
 use crate::read_self_rss_kib;
+pub use crate::shortcuts::{
+    map_non_text_ime_shortcut, map_non_text_shortcut_key, NonTextImeShortcutGate,
+};
 use crate::state::{WorkbenchState, WorkbenchTab};
 use cosmic_text::{FontSystem, SwashCache};
 use softbuffer::{Context, Surface};
@@ -52,6 +55,8 @@ struct VcueApp {
     drag_mode: TimelineDrag,
     modifiers: ModifiersState,
     last_tick: Instant,
+    ime_allowed: bool,
+    ime_shortcut_gate: NonTextImeShortcutGate,
 }
 
 impl VcueApp {
@@ -72,6 +77,8 @@ impl VcueApp {
             drag_mode: TimelineDrag::None,
             modifiers: ModifiersState::empty(),
             last_tick: Instant::now(),
+            ime_allowed: false,
+            ime_shortcut_gate: NonTextImeShortcutGate::default(),
         }
     }
 
@@ -80,11 +87,25 @@ impl VcueApp {
         Duration::from_secs_f64(1.0 / fps)
     }
 
-    fn reset_os_ime(&self) {
+    fn sync_os_ime_allowed(&mut self) {
+        let want = self.state.focused_text_input.is_some();
+        if want != self.ime_allowed {
+            if let Some(w) = &self.window {
+                w.set_ime_allowed(want);
+            }
+            self.ime_allowed = want;
+        }
+    }
+
+    fn reset_os_ime(&mut self) {
+        let want = self.state.focused_text_input.is_some();
         if let Some(w) = &self.window {
             w.set_ime_allowed(false);
-            w.set_ime_allowed(true);
+            if want {
+                w.set_ime_allowed(true);
+            }
         }
+        self.ime_allowed = want;
     }
 
     fn redraw(&mut self) {
@@ -118,6 +139,7 @@ impl VcueApp {
             self.state.apply_action(Action::BlurTextInput);
         }
         let _ = buffer.present();
+        self.sync_os_ime_allowed();
     }
 }
 
@@ -140,7 +162,9 @@ impl ApplicationHandler for VcueApp {
             event_loop.exit();
             return;
         };
-        win.set_ime_allowed(true);
+        let want_ime = self.state.focused_text_input.is_some();
+        win.set_ime_allowed(want_ime);
+        self.ime_allowed = want_ime;
         let win = Rc::new(win);
         let Ok(context) = Context::new(win.clone()) else {
             event_loop.exit();
@@ -216,12 +240,44 @@ impl ApplicationHandler for VcueApp {
                         w.request_redraw();
                     }
                 }
+                self.sync_os_ime_allowed();
+            }
+            WindowEvent::Focused(true) => {
+                self.sync_os_ime_allowed();
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
             }
             WindowEvent::Ime(ime) => {
+                if self.state.focused_text_input.is_none() {
+                    let act = self.ime_shortcut_gate.handle_ime(
+                        &mut self.state,
+                        &ime,
+                        self.modifiers.control_key(),
+                        self.modifiers.alt_key(),
+                    );
+                    self.state.ime_preedit = None;
+                    if let Some(a) = act {
+                        let was_playing = self.state.playing;
+                        let should_exit = self.state.apply_action(a);
+                        self.reset_os_ime();
+                        if should_exit {
+                            event_loop.exit();
+                            return;
+                        }
+                        if !was_playing && self.state.playing {
+                            self.last_tick = Instant::now();
+                        }
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    } else {
+                        self.sync_os_ime_allowed();
+                    }
+                    return;
+                }
+                self.ime_shortcut_gate.clear();
                 let act = match ime {
                     Ime::Preedit(txt, _) => {
                         let pre = if txt.is_empty() { None } else { Some(txt) };
@@ -233,6 +289,7 @@ impl ApplicationHandler for VcueApp {
                 };
                 if let Some(a) = act {
                     self.state.apply_action(a);
+                    self.sync_os_ime_allowed();
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }
@@ -420,6 +477,7 @@ impl ApplicationHandler for VcueApp {
                 if let Some(action) = resolved_hit {
                     let Some(resolved) = self.state.resolve_click_with_blur(action) else {
                         self.drag_mode = TimelineDrag::None;
+                        self.sync_os_ime_allowed();
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }
@@ -460,6 +518,7 @@ impl ApplicationHandler for VcueApp {
                         event_loop.exit();
                         return;
                     }
+                    self.sync_os_ime_allowed();
                     if (!was_playing || is_version_switch)
                         && (self.state.playing || self.state.bgm_preview_playing)
                     {
@@ -470,6 +529,7 @@ impl ApplicationHandler for VcueApp {
                     }
                 } else if self.state.focused_text_input.is_some() {
                     self.state.apply_action(Action::BlurTextInput);
+                    self.sync_os_ime_allowed();
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }
@@ -493,6 +553,7 @@ impl ApplicationHandler for VcueApp {
                                 TextInputTarget::RemarkInput,
                             ));
                     }
+                    self.sync_os_ime_allowed();
                     if let Some(w) = &self.window {
                         w.request_redraw();
                     }
@@ -512,6 +573,7 @@ impl ApplicationHandler for VcueApp {
                         }
                         self.state.apply_action(Action::ApplyReviewJump);
                         self.state.apply_action(Action::BlurTextInput);
+                        self.sync_os_ime_allowed();
                         if let Some(w) = &self.window { w.request_redraw(); }
                         return;
                     }
@@ -533,6 +595,7 @@ impl ApplicationHandler for VcueApp {
                             self.state.apply_action(Action::SubmitRemark);
                             self.state.apply_action(Action::BlurTextInput);
                         }
+                        self.sync_os_ime_allowed();
                         if let Some(w) = &self.window { w.request_redraw(); }
                         return;
                     }
@@ -619,6 +682,7 @@ impl ApplicationHandler for VcueApp {
                     };
                     if let Some(a) = act {
                         self.state.apply_action(a);
+                        self.sync_os_ime_allowed();
                         if let Some(w) = &self.window {
                             w.request_redraw();
                         }
@@ -644,6 +708,7 @@ impl ApplicationHandler for VcueApp {
                         event_loop.exit();
                         return;
                     }
+                    self.sync_os_ime_allowed();
                     if !was_playing && self.state.playing {
                         self.last_tick = Instant::now();
                     }
@@ -692,95 +757,6 @@ pub fn map_mouse_wheel_action(
             }
         }
         WorkbenchTab::Export => None,
-    }
-}
-
-/// Map a non-text keyboard shortcut press to an `Action`.
-///
-/// `F` toggles in-window video pane expansion (`Action::ToggleVideoExpand`) and NEVER
-/// resizes or maximizes the OS window. Physical `KeyCode::KeyF` is also accepted so `F`
-/// works cleanly even when a non-Latin input layout (e.g. Hangul) is toggled outside text boxes.
-pub fn map_non_text_shortcut_key(
-    logical_key: Key<&str>,
-    physical_key: PhysicalKey,
-    active_tab: WorkbenchTab,
-    video_expanded: bool,
-    fps: u32,
-    ctrl: bool,
-    alt: bool,
-) -> Option<Action> {
-    if !ctrl
-        && !alt
-        && (matches!(logical_key, Key::Character("f") | Key::Character("F"))
-            || matches!(physical_key, PhysicalKey::Code(KeyCode::KeyF)))
-    {
-        return Some(Action::ToggleVideoExpand);
-    }
-
-    match logical_key {
-        Key::Character("1") => Some(Action::SelectTab(0)),
-        Key::Character("2") => Some(Action::SelectTab(1)),
-        Key::Character("3") => Some(Action::SelectTab(2)),
-        Key::Character("4") => Some(Action::SelectTab(3)),
-        Key::Character("5") => Some(Action::SelectTab(4)),
-        Key::Character("6") => Some(Action::SelectTab(5)),
-        Key::Character("7") => Some(Action::SelectTab(6)),
-        Key::Character("d") | Key::Character("D") => Some(Action::ToggleDiagnostics),
-        Key::Character("m") | Key::Character("M") => Some(Action::MarkHere),
-        Key::Character("z") | Key::Character("Z") | Key::Character("\u{1a}") => Some(Action::Undo),
-        Key::Character("y") | Key::Character("Y") => Some(Action::Redo),
-        Key::Character("s") | Key::Character("S") => Some(Action::SaveTimeline),
-        Key::Character("t") | Key::Character("T") => Some(Action::ToggleTheme),
-        Key::Character("[") if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
-            Some(Action::SetReviewRangeIn)
-        }
-        Key::Character("]") if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
-            Some(Action::SetReviewRangeOut)
-        }
-        Key::Character("g") | Key::Character("G")
-            if !video_expanded && matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-        {
-            Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
-        }
-        Key::Character("c") | Key::Character("C")
-            if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-        {
-            Some(Action::CopyReviewRef)
-        }
-        Key::Character("q") | Key::Character("Q") => {
-            Some(if ctrl { Action::ForceQuit } else { Action::Quit })
-        }
-        Key::Named(NamedKey::Escape) => Some(Action::CancelActive),
-        Key::Named(NamedKey::Space) => Some(Action::TogglePlay),
-        Key::Named(NamedKey::ArrowLeft) => {
-            let step = if ctrl { fps.max(1) as i32 } else { 1 };
-            Some(Action::StepFrame(-step))
-        }
-        Key::Named(NamedKey::ArrowRight) => {
-            let step = if ctrl { fps.max(1) as i32 } else { 1 };
-            Some(Action::StepFrame(step))
-        }
-        Key::Named(NamedKey::ArrowUp)
-            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
-        {
-            Some(Action::StepSheet(-1))
-        }
-        Key::Named(NamedKey::ArrowDown)
-            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
-        {
-            Some(Action::StepSheet(1))
-        }
-        Key::Named(NamedKey::PageUp)
-            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
-        {
-            Some(Action::PageSheet(-1))
-        }
-        Key::Named(NamedKey::PageDown)
-            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
-        {
-            Some(Action::PageSheet(1))
-        }
-        _ => None,
     }
 }
 

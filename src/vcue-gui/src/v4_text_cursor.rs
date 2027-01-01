@@ -89,6 +89,22 @@ impl WorkbenchState {
         true
     }
 
+    /// Consume a pending post-blur `suppressed_ime_commit` matching `text` within
+    /// `IME_DEDUP_WINDOW` so a delayed OS `Ime::Commit` after blurring a text input never
+    /// triggers a non-text shortcut.
+    pub fn consume_suppressed_ime_commit(&mut self, text: &str) -> bool {
+        self.text_cursor.suppressed_ime_pending_blur_refresh = false;
+        let Some((sup, at)) = self.text_cursor.suppressed_ime_commit.take() else {
+            return false;
+        };
+        if at.elapsed() <= IME_DEDUP_WINDOW && sup == text {
+            self.ime_preedit = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn reset_text_cursor_to_end(&mut self, target: TextInputTarget) {
         self.text_cursor.target = Some(target);
         self.text_cursor.entity_id = self.current_entity_id_for_target(target);

@@ -43,6 +43,8 @@ mod r68_speaker_voice_track_colors;
 mod r69_watch_last_position_autosave;
 #[path = "fast/r70_video_tab_current_shot_loop.rs"]
 mod r70_video_tab_current_shot_loop;
+#[path = "fast/r72_korean_ime_shortcuts.rs"]
+mod r72_korean_ime_shortcuts;
 #[path = "fast/r73_cinema_subtitle_toggle.rs"]
 mod r73_cinema_subtitle_toggle;
 #[path = "fast/v13_v14_v15_ui.rs"]

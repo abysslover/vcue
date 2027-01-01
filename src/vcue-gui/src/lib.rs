@@ -45,6 +45,7 @@ mod paint_video_first_frame;
 mod paint_video_review;
 mod paint_video_versions;
 mod paint_welcome;
+mod shortcuts;
 pub mod speaker_palette;
 pub mod state;
 mod state_types;
@@ -81,15 +82,16 @@ pub use paint_blocking_right::lookup_blocking_sheet_name;
 pub use paint_export::export_audio_summary_display;
 pub use paint_sound::sound_line_prefilter_display;
 pub use paint_welcome::format_recent_project_label;
+pub use shortcuts::{
+    map_non_text_ime_shortcut, map_non_text_shortcut_key, NonTextImeShortcutGate,
+};
 pub use state::{
     BgmUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState, SeamLoopMode,
     TextCursorState, V0MainState, WorkbenchState, WorkbenchTab,
 };
 pub use v4_review_actions::ReviewPlayerState;
 pub use v4_version_actions::{classify_take_origin, ShotVersionEntry, ShotVersionOrigin};
-pub use window::{
-    handle_close_requested, map_mouse_wheel_action, map_non_text_shortcut_key, run_native_window,
-};
+pub use window::{handle_close_requested, map_mouse_wheel_action, run_native_window};
 
 use cosmic_text::{FontSystem, SwashCache};
 use std::fs::{self, File};
