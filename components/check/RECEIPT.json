@@ -1,31 +1,31 @@
 {
   "component": "vcue-check",
-  "content_hash": "12e1c9b61559ea4e8a5ac44de42d0f3d71f3f118afe6bfb16dec1e33bb98c695",
+  "content_hash": "9d4f67179e0f8d5a69b0974766a8a7f107bf36fdfe8f092e0dd9d70d28389f2a",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
     "peak_mib": 0.0,
-    "wall_s": 0.03
+    "wall_s": 0.07
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-audio",
-        "surface_hash": "3989f5bd530cb7fbbe58109bae73f191b39e33a90a20199744b2b607775bf947"
+        "surface_hash": "a8d23999f20761945f43130bf256ac76cef6b6d305171193d9f9777f86466d60"
       },
       {
         "name": "vcue-model",
-        "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff"
+        "surface_hash": "ce3ef90d00c3ce0964bc25e28df8613699096a9a8c180c31894c468859271815"
       },
       {
         "name": "vcue-splice",
-        "surface_hash": "1707062d9e712a7ca7e1fc71a6745c6a7b2e7ec0dcafb3628c66771f1beac3c8"
+        "surface_hash": "234060f812ab9a71937309a6419d3ce6bab18b045186014c7019c893a9c9e4de"
       },
       {
         "name": "vcue-text",
-        "surface_hash": "5c67b932f56bcb3ea8d174e32d61d176152ef0cd77e438a2ae7177edb02b71b8"
+        "surface_hash": "861b548ff26a80095a974bdda9a2bf2b4a9468b30c58d652d4dfca92687a2dba"
       }
     ],
     "files": [
@@ -64,7 +64,7 @@
     "passed": 3
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "1174ed9ee2664af902d5131e066746c33d8ff590edfff61a1dfee32dd0ad6713",
-  "tool": "vcue-xtask 0.0.60",
+  "surface_hash": "3594cea60e973ac031ef869ecbd809ebee3b8f8f2d5f6e1759b47edebcf53174",
+  "tool": "vcue-xtask 0.0.62",
   "version": "0.0.57"
 }

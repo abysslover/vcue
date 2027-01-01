@@ -1,23 +1,23 @@
 {
   "component": "vcue-splice",
-  "content_hash": "1e4336825d392902b30b19bb7d139f8d035eb24ac2faf1745194e7cf28424828",
+  "content_hash": "633e5dd2adcdbafabf3513fffeb05a2a8d1289a8b9c5675218142f1cf63dbfe5",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 25
     },
-    "peak_mib": 98.9,
-    "wall_s": 11.05
+    "peak_mib": 96.9,
+    "wall_s": 11.42
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-grid",
-        "surface_hash": "9031210ce160380676b782d49a99378c6e89e4b4e2edf4147740f38f1f4abed7"
+        "surface_hash": "23902735ec0dec245052a3f058da783dd1960cb405882c25df9ea4d9b899538d"
       },
       {
         "name": "vcue-model",
-        "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff"
+        "surface_hash": "ce3ef90d00c3ce0964bc25e28df8613699096a9a8c180c31894c468859271815"
       }
     ],
     "files": [
@@ -34,6 +34,10 @@
         "19391c0032ec3cc371158b50e1ffef970ed89d78bb192e7acccce9bd2c1af020"
       ],
       [
+        "src/bridge_mae.rs",
+        "777543618ef9aa1b0afa06f706a21a798fa6b5570364c7ecd5d7c3de88c3d1bc"
+      ],
+      [
         "src/ffmpeg_pipe.rs",
         "847f354144c2b71faced24a92c571000ca5a50861c44407a0e0bbb986f21053b"
       ],
@@ -43,7 +47,7 @@
       ],
       [
         "src/lib.rs",
-        "46915c8504ceb3cc0d33b5f4975954a0cc3a3c719d09d423e5990d29eeac3d9c"
+        "c3a56a5b03b9cad8177280e158fb7cca0dfe74a31be0fa39b9ca0dea7588bf79"
       ],
       [
         "src/pipeline.rs",
@@ -95,7 +99,7 @@
       ],
       [
         "tests/contract.rs",
-        "aff7521c5ee6a8a190179efaac8951e53bec355390d503169fbc9ff161c72da3"
+        "93dfb250f7bc8c02331e02e992f1ba3ae5dd7d5d0c33117acb0958f7207db228"
       ],
       [
         "tests/e2e_ffmpeg.rs",
@@ -121,10 +125,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 28
+    "passed": 29
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "1707062d9e712a7ca7e1fc71a6745c6a7b2e7ec0dcafb3628c66771f1beac3c8",
-  "tool": "vcue-xtask 0.0.60",
+  "surface_hash": "234060f812ab9a71937309a6419d3ce6bab18b045186014c7019c893a9c9e4de",
+  "tool": "vcue-xtask 0.0.62",
   "version": "0.0.57"
 }

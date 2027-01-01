@@ -1,19 +1,19 @@
 {
   "component": "vcue-job",
-  "content_hash": "6fbd936290e0c91764fae060366505e40be7d842afc6f392856ac40860a17078",
+  "content_hash": "3211f973aade0d2cfb64a3e7c25163c7b0b080c68ce4cca23035f8a824952a9e",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 4.1,
-    "wall_s": 2.37
+    "peak_mib": 4.3,
+    "wall_s": 3.48
   },
   "inputs": {
     "dependencies": [
       {
         "name": "vcue-model",
-        "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff"
+        "surface_hash": "ce3ef90d00c3ce0964bc25e28df8613699096a9a8c180c31894c468859271815"
       }
     ],
     "files": [
@@ -28,6 +28,10 @@
       [
         "src/cluster.rs",
         "860c98c689e176ff105315ca1ddf8868b0cc7e9e23f4f56cd3ae9322451ba1a7"
+      ],
+      [
+        "src/cluster_transport.rs",
+        "2666d44bc24b87a2e26ef35a6ca81bf79bb47d4c22d4139886ab4d895aea94dd"
       ],
       [
         "src/comfyui_adapter.rs",
@@ -59,7 +63,7 @@
       ],
       [
         "src/lib.rs",
-        "711ce7b5731726f7a96d3185036673d957f017918ef58cd06d6ec2a96d76e8b2"
+        "7b4e8950e5bfbb53c9ed2fc429cdd76d25e6e0febbc5a944d91d5d7bd7d98f42"
       ],
       [
         "src/media.rs",
@@ -71,7 +75,7 @@
       ],
       [
         "src/models.rs",
-        "087e2fc6f03d326b73c2b3de3a82e7a278eeb007d4fc1cba48fc3a54f4c503d1"
+        "bb2dcd1a169c0892fef083088fb739289bda2b7845a9d852adeb4607ecf5eb4f"
       ],
       [
         "src/queue.rs",
@@ -79,7 +83,11 @@
       ],
       [
         "src/still_image_graph_builder.rs",
-        "1282cb6d01befdf82b76e41b95e684ad12dfe908cf283845867a7afe47f719a4"
+        "3bf3341898b8fdb633d1928f9018666bf62d855ccb6964e37b41c29b2d75e367"
+      ],
+      [
+        "src/still_providers.rs",
+        "e5b4fe4a56697b9d530bbc395a1ea65891ac9ffcf7980c11cfb1365a4895a7dc"
       ],
       [
         "src/store.rs",
@@ -92,6 +100,10 @@
       [
         "src/time.rs",
         "3a079bae65ff06d6d472e1abbec1514dcf5754153ad7fe93fcac3711268f8002"
+      ],
+      [
+        "src/tts_provider.rs",
+        "18b6f51f79f188a5cd684e28eca533dff96604c76c7b30d78a41b96bdaa52ab4"
       ],
       [
         "tests/comfyui_adapter_e2e.rs",
@@ -115,11 +127,11 @@
       ],
       [
         "tests/still_image_graph_builder.rs",
-        "ada19dbf9802d5ec370caf18bfedfcd6d158d92b846863de88f7a09258d0df71"
+        "93b86d679843df4bc86bdc5dde08a66834b8eed86214a1d1f491dc38261bd348"
       ],
       [
         "tests/tiers_and_models.rs",
-        "b3fc5a090b98fe6ac8e29e574b16d1265b60ae5139f406b665de61bcb2ace88c"
+        "bed52f77538461f76c07b958a77869b933e6e53675bd61406d42ba2b6d8754ed"
       ]
     ],
     "lock": "c3485a5427d82e291bdb2fd53eb11f57120731c1868570040097b40169edd7de",
@@ -129,10 +141,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 30
+    "passed": 33
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "1dc9a56dce288c61970ad1b0f26ed1b7cde05abb36f086b3bfec2dcb83a6ddcb",
-  "tool": "vcue-xtask 0.0.59",
+  "surface_hash": "74f30f77d3d5d600a8bc594a18b91dd04a21f62f91c4a164af3e57dfc22e7e34",
+  "tool": "vcue-xtask 0.0.62",
   "version": "0.0.57"
 }

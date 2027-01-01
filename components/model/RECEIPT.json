@@ -1,13 +1,13 @@
 {
   "component": "vcue-model",
-  "content_hash": "1fa8cd50f573cea30c34b9c186c7bb2fc6ca2f45105b533fa72ce715b158ed9b",
+  "content_hash": "b2d2271e12ca67d13de5455226cb727d41d9cc506fc2601bc902dcb8a8881ba3",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 4.9,
-    "wall_s": 10.42
+    "peak_mib": 4.7,
+    "wall_s": 1.95
   },
   "inputs": {
     "dependencies": [],
@@ -26,7 +26,11 @@
       ],
       [
         "src/cluster.rs",
-        "f4b237de60c0e7fb4886c170622045ad4a286b7c778115142d968babeb99c4b9"
+        "6885deeee1367433b33a818be41ba1f9809c7081fd5829eeae1c5fec27cea5b2"
+      ],
+      [
+        "src/cluster_transport.rs",
+        "1a5d4f6f89d0724ade2fc3c35c859e59924a981765eb0fe58db691e94b681285"
       ],
       [
         "src/io.rs",
@@ -34,7 +38,7 @@
       ],
       [
         "src/lib.rs",
-        "fd154c7693f14a1ff62c6c202d4d0e3b136e8c8592b081e11bd8d4169429adcd"
+        "70a3957af2d2caccdd0f84abdf4d89d4aa457f06b7407f6b8192d5bcadead6ba"
       ],
       [
         "src/story.rs",
@@ -119,7 +123,7 @@
     "passed": 31
   },
   "schema": "vcue.receipt/v1",
-  "surface_hash": "a26fe1521a88328d2f2fb85229af3bd8bc7dcffc536785b045d470b52443c3ff",
-  "tool": "vcue-xtask 0.0.58",
+  "surface_hash": "ce3ef90d00c3ce0964bc25e28df8613699096a9a8c180c31894c468859271815",
+  "tool": "vcue-xtask 0.0.62",
   "version": "0.0.57"
 }

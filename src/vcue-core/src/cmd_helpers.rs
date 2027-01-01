@@ -512,7 +512,7 @@ pub fn default_cluster() -> ComputeClusterConfig {
 }
 
 /// Flags explicitly permitted to appear multiple times on the CLI (accumulated into a JSON array).
-const REPEATABLE_CLI_FLAGS: &[&str] = &["ref", "image", "spec", "jobs"];
+const REPEATABLE_CLI_FLAGS: &[&str] = &["ref", "set_ref", "image", "spec", "jobs"];
 
 /// Command-aware CLI flag parser that allows a leading positional `<workspace>` directory for
 /// `add-set-ref` (in addition to `--root <dir>`) while preserving strict flag checks everywhere.
