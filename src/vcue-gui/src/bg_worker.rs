@@ -198,6 +198,12 @@ impl ProxyPrefetcher {
     pub fn current_req_id(&self) -> u64 { self.req_id }
     pub fn is_busy(&self) -> bool { self.in_flight.is_some() }
 
+    pub fn is_in_flight_for(&self, take_id: &str, video_path: &Path, in_frame: u32, start_frame: u32) -> bool {
+        self.in_flight.as_ref().is_some_and(|(_, tid, p, inf, sf)| {
+            tid == take_id && p == video_path && *inf == in_frame && *sf == start_frame
+        })
+    }
+
     fn cancel_active_decode_child(&self) {
         kill_tracked_process_group(&self.active_decode_pid);
     }

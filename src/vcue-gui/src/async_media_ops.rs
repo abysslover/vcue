@@ -2,11 +2,8 @@
 //! Split from `bg_poll.rs` so every GUI module stays cleanly under the 800-line limit.
 
 use crate::async_media::ExternalDiskDiff;
-use crate::bg_poll::TAMPERED_CANDIDATE_MSG;
-use crate::bg_worker::{
-    CACHED_TAKE_MAX_BYTES, PrefetchDone, PREFETCH_CHUNK_FRAMES, PROXY_RING_CAPACITY_FRAMES,
-    PROXY_RING_MAX_BYTES,
-};
+use crate::bg_poll::{would_evict_frame, TAMPERED_CANDIDATE_MSG};
+use crate::bg_worker::{CACHED_TAKE_MAX_BYTES, PrefetchDone, PROXY_RING_CAPACITY_FRAMES, PROXY_RING_MAX_BYTES};
 use crate::disk_watch::{is_lock_busy_err, PersistOutcome, UndoRedoError, QUIT_FLUSH_LOCK_TIMEOUT};
 use crate::state::WorkbenchState;
 use crate::workspace::resolve_workspace_path;
@@ -571,14 +568,14 @@ impl WorkbenchState {
             .then(|| (mtime_nanos, file_len, take.video.sha256.clone()));
         let total = take.frame_count.max(self.current_shot_frames()).max(1);
         let clamped = frame.min(total.saturating_sub(1));
-        let chunk_start = (clamped / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
-        let count = total.saturating_sub(chunk_start).min(PREFETCH_CHUNK_FRAMES).max(1);
+        let chunk_align = self.active_chunk_align_for(&take.id, &video_path, take.in_frame);
+        let chunk_start = (clamped / chunk_align) * chunk_align;
+        let count = total.saturating_sub(chunk_start).min(chunk_align).max(1);
         self.async_ui.proxy_loading_take_id = Some(take.id.clone());
-        if same_active_verified {
-            self.proxy_prefetcher.bump_generation();
-        } else {
-            self.proxy_prefetcher.reset();
+        if same_active_verified && self.proxy_prefetcher.is_in_flight_for(&take.id, &video_path, take.in_frame, chunk_start) {
+            return false;
         }
+        if same_active_verified { self.proxy_prefetcher.bump_generation(); } else { self.proxy_prefetcher.reset(); }
         self.proxy_prefetcher.request(&take.id, &video_path, verify_req, total, take.in_frame, chunk_start, count);
         false
     }
@@ -664,11 +661,16 @@ impl WorkbenchState {
                             self.proxy_in_frame = in_frame;
                             self.proxy_take_id = active_tid;
                         }
-                        for pf in frames {
-                            win.end_frame = win.end_frame.max(pf.frame_index.saturating_add(1));
-                            win.ring.push(pf.frame_index, pf.into_rgb_frame());
+                        let incoming_meta: Vec<(u32, usize)> = frames.iter().map(|pf| (pf.frame_index, pf.pixels.len())).collect();
+                        let skip_evicting_cur = !incoming_meta.iter().any(|(i, _)| *i == self.playhead_frame)
+                            && would_evict_frame(&win.ring, self.playhead_frame, &incoming_meta);
+                        if !skip_evicting_cur {
+                            for pf in frames {
+                                win.end_frame = win.end_frame.max(pf.frame_index.saturating_add(1));
+                                win.ring.push(pf.frame_index, pf.into_rgb_frame());
+                            }
+                            changed = true;
                         }
-                        changed = true;
                     } else if let Some(lookahead_take) = self
                         .project
                         .takes

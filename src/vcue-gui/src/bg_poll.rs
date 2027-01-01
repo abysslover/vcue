@@ -69,7 +69,82 @@ fn window_uses_hd_frames(win: &ProxyFrameWindow) -> bool {
         .is_some_and(|f| f.width > PROXY_WIDTH || f.height > PROXY_HEIGHT)
 }
 
+pub(crate) fn window_chunk_frames(win: &ProxyFrameWindow) -> u32 {
+    if window_uses_hd_frames(win) {
+        HD_PREFETCH_CHUNK_FRAMES
+    } else {
+        PREFETCH_CHUNK_FRAMES
+    }
+}
+
+/// Returns `true` if pushing `incoming` frames (with known per-frame byte sizes) into FIFO
+/// `ring` would evict `keep_frame`.
+pub(crate) fn would_evict_frame(
+    ring: &FrameRingBuffer,
+    keep_frame: u32,
+    incoming_frames: &[(u32, usize)],
+) -> bool {
+    let mut order: Vec<(u32, usize)> = ring
+        .frame_indices()
+        .into_iter()
+        .filter_map(|idx| ring.get(idx).map(|f| (idx, f.pixels.len())))
+        .collect();
+    if !order.iter().any(|(idx, _)| *idx == keep_frame) {
+        return false;
+    }
+    let max_frames = ring.max_frames();
+    let max_bytes = ring.max_bytes();
+    let mut cur_bytes: usize = order.iter().map(|(_, b)| *b).sum();
+    for &(in_idx, in_bytes) in incoming_frames {
+        if let Some(pos) = order.iter().position(|(idx, _)| *idx == in_idx) {
+            cur_bytes = cur_bytes.saturating_sub(order.remove(pos).1);
+        }
+        if in_bytes > max_bytes {
+            return true;
+        }
+        while !order.is_empty()
+            && (order.len() >= max_frames || cur_bytes.saturating_add(in_bytes) > max_bytes)
+        {
+            let (ev_idx, ev_bytes) = order.remove(0);
+            cur_bytes = cur_bytes.saturating_sub(ev_bytes);
+            if ev_idx == keep_frame {
+                return true;
+            }
+        }
+        order.push((in_idx, in_bytes));
+        cur_bytes = cur_bytes.saturating_add(in_bytes);
+    }
+    false
+}
+
 impl WorkbenchState {
+    pub fn proxy_prefetch_req_id(&self) -> u64 {
+        self.proxy_prefetcher.current_req_id()
+    }
+
+    pub fn proxy_ring_indices(&self) -> Vec<u32> {
+        self.proxy_window
+            .as_ref()
+            .map(|w| w.ring.frame_indices())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn active_chunk_align_for(
+        &self,
+        take_id: &str,
+        video_path: &std::path::Path,
+        in_frame: u32,
+    ) -> u32 {
+        self.proxy_window
+            .as_ref()
+            .filter(|w| {
+                self.proxy_take_id.as_deref() == Some(take_id)
+                    && w.video_path == video_path
+                    && self.proxy_in_frame == in_frame
+            })
+            .map(window_chunk_frames)
+            .unwrap_or(HD_PREFETCH_CHUNK_FRAMES)
+    }
     pub fn has_active_bg_job(&self) -> bool {
         self.bg_job.is_some()
     }
@@ -395,46 +470,60 @@ impl WorkbenchState {
             })
         };
 
-        let known_chunk = self
-            .proxy_window
-            .as_ref()
-            .filter(|w| {
-                self.proxy_take_id.as_deref() == Some(take.id.as_str())
-                    && w.video_path == video_path
-                    && self.proxy_in_frame == take.in_frame
-            })
-            .map(|w| {
-                if window_uses_hd_frames(w) {
-                    HD_PREFETCH_CHUNK_FRAMES
-                } else {
-                    PREFETCH_CHUNK_FRAMES
-                }
-            });
+        let active_win = self.proxy_window.as_ref().filter(|w| {
+            self.proxy_take_id.as_deref() == Some(take.id.as_str())
+                && w.video_path == video_path
+                && self.proxy_in_frame == take.in_frame
+        });
+        let known_chunk = active_win.map(window_chunk_frames);
         let active_chunk = known_chunk.unwrap_or(PREFETCH_CHUNK_FRAMES);
-
-        // Check current chunk first, then lookahead chunk (wrapping cleanly inside active range).
-        let span = range_hi.saturating_sub(range_lo).saturating_add(1).max(1);
-        let rel_cur = cur_frame.saturating_sub(range_lo) % span;
-        let next_rel = (rel_cur + active_chunk) % span;
-        let lookahead_frame = range_lo + next_rel;
+        let chunk_align = known_chunk.unwrap_or(HD_PREFETCH_CHUNK_FRAMES);
 
         let target_frame = if !ring_has(cur_frame) {
             cur_frame
-        } else if !ring_has(lookahead_frame) {
-            lookahead_frame
+        } else if !self.playing {
+            // While paused on a decoded frame, never eagerly prefetch wrapped/next chunks
+            // that could waste decode cycles or evict `cur_frame` from the bounded ring.
+            return;
         } else {
-            let mid_rel = (rel_cur + (active_chunk / 2).max(1)) % span;
-            let mid_frame = range_lo + mid_rel;
-            if !ring_has(mid_frame) {
-                mid_frame
-            } else {
+            // Check forward frames in chronological order (next frame first so partial tail
+            // chunks like 240..243 on a 243-frame HD take are never jumped over), and refuse
+            // any lookahead chunk that would evict `cur_frame`.
+            let span = range_hi.saturating_sub(range_lo).saturating_add(1).max(1);
+            let rel_cur = cur_frame.saturating_sub(range_lo) % span;
+            let candidates = [
+                range_lo + ((rel_cur + 1) % span),
+                range_lo + ((rel_cur + (active_chunk / 2).max(1)) % span),
+                range_lo + ((rel_cur + active_chunk) % span),
+            ];
+            let est_frame_bytes = active_win
+                .and_then(|w| w.ring.frame_indices().first().and_then(|i| w.ring.get(*i)))
+                .map(|f| f.pixels.len())
+                .unwrap_or(0);
+            let Some(picked) = candidates.into_iter().find(|&cand| {
+                if ring_has(cand) {
+                    return false;
+                }
+                let cs = (cand / chunk_align) * chunk_align;
+                let cnt = total.saturating_sub(cs).min(active_chunk).max(1);
+                if let Some(w) = active_win {
+                    if est_frame_bytes > 0 {
+                        let incoming: Vec<(u32, usize)> =
+                            (cs..cs.saturating_add(cnt)).map(|i| (i, est_frame_bytes)).collect();
+                        if would_evict_frame(&w.ring, cur_frame, &incoming) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }) else {
                 return;
-            }
+            };
+            picked
         };
 
         // When take resolution isn't known yet, align to HD_PREFETCH_CHUNK_FRAMES (4) so
         // if the worker clamps an HD take from 8 -> 4 frames, `target_frame` is still covered.
-        let chunk_align = known_chunk.unwrap_or(HD_PREFETCH_CHUNK_FRAMES);
         let chunk_start = (target_frame / chunk_align) * chunk_align;
         let count = total
             .saturating_sub(chunk_start)

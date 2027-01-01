@@ -2,7 +2,7 @@
 //! frame stepping, cross-shot lookahead prefetching, first-frame fallback cache,
 //! clipboard reference copy/jump, and position persistence for `WorkbenchState`.
 
-use crate::bg_worker::PREFETCH_CHUNK_FRAMES;
+use crate::bg_worker::{HD_PREFETCH_CHUNK_FRAMES, PREFETCH_CHUNK_FRAMES};
 use crate::state::{SeamLoopMode, WorkbenchState};
 use crate::workspace::{load_bounded_png_thumbnail, resolve_workspace_path};
 use std::collections::BTreeMap;
@@ -648,7 +648,7 @@ impl WorkbenchState {
             .frame_count
             .max(next_span.duration_frames)
             .max(1);
-        let chunk_start = (next_local / PREFETCH_CHUNK_FRAMES) * PREFETCH_CHUNK_FRAMES;
+        let chunk_start = (next_local / HD_PREFETCH_CHUNK_FRAMES) * HD_PREFETCH_CHUNK_FRAMES;
         let count = total
             .saturating_sub(chunk_start)
             .min(PREFETCH_CHUNK_FRAMES)

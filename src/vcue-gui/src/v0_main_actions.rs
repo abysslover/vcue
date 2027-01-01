@@ -407,20 +407,30 @@ impl WorkbenchState {
             .map(|frame| ((sheet_idx, angle_idx % 5), frame));
     }
 
-    /// Visual-only fallback while playing: hold the nearest prior decoded proxy frame so heavy
-    /// CPU load never flashes a text slate card while the background prefetcher catches up.
+    /// Visual-only fallback for the same verified active take: hold the nearest decoded
+    /// proxy frame in `proxy_window.ring` (both playing and paused during same-take scrub/fetch)
+    /// so the viewport never flashes loading/black/first-frame. Cleared immediately on take
+    /// switch, tamper, or missing MP4.
     pub fn playback_hold_proxy_frame(&self) -> Option<&vcue_splice::RgbFrame> {
-        if !self.playing {
+        let take = self.active_preview_take()?;
+        if self.proxy_take_id.as_deref() != Some(take.id.as_str())
+            || self.proxy_in_frame != take.in_frame
+        {
             return None;
         }
-        let active_id = self.active_preview_take().map(|t| t.id.as_str())?;
-        if self.proxy_take_id.as_deref() != Some(active_id) {
+        let win = self.proxy_window.as_ref()?;
+        if win.video_path != resolve_workspace_path(&self.workspace_dir, &take.video.path) {
             return None;
         }
-        self.proxy_window
-            .as_ref()?
-            .ring
+        win.ring
             .nearest_prior_clean(self.playhead_frame, 0)
+            .or_else(|| {
+                win.ring
+                    .frame_indices()
+                    .into_iter()
+                    .min_by_key(|&idx| (idx.abs_diff(self.playhead_frame), idx))
+                    .and_then(|idx| win.ring.get(idx).map(|f| (idx, f)))
+            })
             .map(|(_, f)| f)
     }
 

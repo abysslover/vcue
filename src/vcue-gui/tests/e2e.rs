@@ -65,6 +65,8 @@ mod r64_video_version_switch_single_playback;
 mod r67_audio_preview_cache_and_boundary;
 #[path = "e2e/r71_hd_native_preview_playback.rs"]
 mod r71_hd_native_preview_playback;
+#[path = "e2e/r74_pause_click_no_flicker.rs"]
+mod r74_pause_click_no_flicker;
 #[path = "e2e/v0_main_screen.rs"]
 mod v0_main_screen;
 #[path = "e2e/v7_review_player.rs"]
