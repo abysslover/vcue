@@ -14,6 +14,7 @@ pub mod model_dispatch;
 pub mod models;
 pub mod queue;
 pub mod still_image_graph_builder;
+pub mod still_providers;
 pub mod store;
 pub mod task;
 pub mod time;
@@ -65,9 +66,21 @@ pub use queue::{
     JobListSummary, JobManager, JobRequest, NoopCrashHook, SubmitReport, DEFAULT_MAX_TRIES,
 };
 pub use still_image_graph_builder::{
-    build_still_image_graph, extract_png_embedded_prompt, validate_still_image_graph_spec,
-    StillImageGraphSpec, DEFAULT_STILL_FILENAME_PREFIX, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_STEPS,
-    DEFAULT_STILL_WIDTH, STILL_CLIP, STILL_LORA, STILL_UNET, STILL_VAE,
+    build_still_graph_for_provider, build_still_image_graph, extract_png_embedded_prompt,
+    validate_still_image_graph_spec, StillImageGraphSpec, DEFAULT_STILL_FILENAME_PREFIX,
+    DEFAULT_STILL_HEIGHT, DEFAULT_STILL_STEPS, DEFAULT_STILL_WIDTH, STILL_CLIP, STILL_LORA,
+    STILL_UNET, STILL_VAE,
+};
+pub use still_providers::{
+    build_p_image_oss_graph, format_p_image_upsampler_template, resolve_p_image_dimensions,
+    submit_ideogram46_http, validate_ideogram46_request, validate_p_image_oss_graph_spec,
+    Ideogram46EditRequest, Ideogram46Transport, PImageOssGraphSpec, PImageQuantProfile,
+    PImageWeights, RegionBbox, StillProviderKind, P_IMAGE_4MP_DEFAULT, P_IMAGE_4MP_SQUARE,
+    P_IMAGE_8MP_16X9, P_IMAGE_8MP_DEFAULT, P_IMAGE_DEFAULT_STEPS, P_IMAGE_MANUAL_SIGMAS,
+    P_IMAGE_MAX_IMAGES, P_IMAGE_TEXT_ENCODER_BF16, P_IMAGE_TEXT_ENCODER_FP8,
+    P_IMAGE_TEXT_ENCODER_INT8, P_IMAGE_TEXT_ENCODER_W4A8, P_IMAGE_UNET_BF16, P_IMAGE_UNET_FP8,
+    P_IMAGE_UNET_INT8, P_IMAGE_UNET_W4A8, P_IMAGE_UPSAMPLER_BF16, P_IMAGE_UPSAMPLER_INT8,
+    P_IMAGE_UPSAMPLER_MAX_LENGTH, P_IMAGE_UPSAMPLER_W4A8, P_IMAGE_VAE_BF16, P_IMAGE_VAE_INT8,
 };
 pub use store::{
     JobHistoryEntry, JobOutput, JobRecord, JobSpec, JobState, JobStore, JobWant, TakeRecord,

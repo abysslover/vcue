@@ -19,29 +19,30 @@ use crate::v4_live_gpu_lock::{
     ServerJobPresence, TempFileGuard, WorkspaceLiveLock, LIVE_GPU_ACTIVE_REL_PATH,
     SUBMISSION_STATE_CONFIRMED, SUBMISSION_STATE_UNCERTAIN,
 };
-use crate::v4_pipeline_backends::{load_or_default_catalog, resolve_workspace_path, slugify_id};
+use crate::v4_pipeline_backends::{load_or_default_catalog, resolve_workspace_path};
+use crate::v4_still_set_refs::{
+    prepare_ideogram46_dry_run, prepare_still_comfy_payload, resolve_effective_still_dims,
+    resolve_shot_still_images, resolve_still_provider, submit_ideogram46_still,
+    PreparedStillPayload, SetRefInheritanceReport,
+};
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
 use crate::v4_workspace_merge::WorkspaceLockGuard;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use vcue_job::crypto::canonical_json;
 use vcue_job::time::now_rfc3339;
 use vcue_job::{
-    build_still_image_graph, resolve_live_gpu_endpoint_for_node, validate_compiled_comfy_graph,
-    validate_no_forbidden_episode, validate_no_reserved_gpu,
-    validate_payload_no_forbidden_episode, ExpectedMediaKind, GpuMachineLock, LiveComfyAdapter,
+    resolve_live_gpu_endpoint_for_node, validate_no_forbidden_episode, validate_no_reserved_gpu,
+    ExpectedMediaKind, GpuMachineLock, Ideogram46EditRequest, LiveComfyAdapter,
     LiveComfySubmitRequest, LiveGpuTimeouts, LivePollError, LivePromptSubmitError,
-    StillImageGraphSpec, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH,
+    PImageQuantProfile, RegionBbox, StillProviderKind, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH,
 };
 use vcue_model::{
-    load_json, sha256_bytes, sha256_file, ComputeClusterConfig, FileRef, GpuRole, Recipe,
-    RoleBoundInput,
+    load_json, sha256_file, ComputeClusterConfig, FileRef, GpuRole, Recipe, RoleBoundInput,
 };
 
 /// Request for a single explicit user-confirmed live GPU still-image generation (`comfy.py::still()`).
@@ -63,6 +64,16 @@ pub struct SingleLiveStillRequest {
     pub target_gpu_role: GpuRole,
     pub explicit_user_confirmed: bool,
     pub timeouts: LiveGpuTimeouts,
+    pub provider: Option<StillProviderKind>,
+    pub quant_profile: Option<PImageQuantProfile>,
+    pub upsample: bool,
+    pub mp: Option<u32>,
+    pub explicit_dims: bool,
+    pub extra_refs: Vec<PathBuf>,
+    pub no_set_ref: bool,
+    pub set_ref_ids: Vec<String>,
+    pub mask_image: Option<PathBuf>,
+    pub region_bbox: Option<RegionBbox>,
 }
 
 impl SingleLiveStillRequest {
@@ -84,6 +95,16 @@ impl SingleLiveStillRequest {
             target_gpu_role: GpuRole::General,
             explicit_user_confirmed: false,
             timeouts: LiveGpuTimeouts::from_env(),
+            provider: None,
+            quant_profile: None,
+            upsample: true,
+            mp: None,
+            explicit_dims: false,
+            extra_refs: Vec::new(),
+            no_set_ref: false,
+            set_ref_ids: Vec::new(),
+            mask_image: None,
+            region_bbox: None,
         }
     }
 
@@ -113,6 +134,16 @@ pub struct LiveStillDryRunReport {
     pub workflow_sha: String,
     pub inputs: Vec<FileRef>,
     pub workflow: Value,
+    #[serde(default)]
+    pub provider: StillProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_profile: Option<PImageQuantProfile>,
+    #[serde(default)]
+    pub upsample: bool,
+    #[serde(default)]
+    pub set_ref_provenance: SetRefInheritanceReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideogram_request: Option<Ideogram46EditRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,15 +160,27 @@ pub struct LiveStillSubmitReport {
     pub resumed_existing_job: bool,
     pub approved_first_frame_unchanged: bool,
     pub uploaded_files: Vec<String>,
+    #[serde(default)]
+    pub provider: StillProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_profile: Option<PImageQuantProfile>,
+    #[serde(default)]
+    pub upsample: bool,
+    #[serde(default)]
+    pub set_ref_provenance: SetRefInheritanceReport,
 }
 
-struct PreparedStill {
-    workflow: Value,
-    workflow_sha: String,
+struct PreflightCtx {
+    endpoint: String,
     prompt: String,
-    inputs: Vec<FileRef>,
-    role_inputs: Vec<RoleBoundInput>,
-    uploaded_files: Vec<String>,
+    prompt_file_ref: Option<FileRef>,
+    resolved_out_abs: Option<PathBuf>,
+    provider: StillProviderKind,
+    quant_profile: PImageQuantProfile,
+    width: u32,
+    height: u32,
+    images: Vec<PathBuf>,
+    set_ref_provenance: SetRefInheritanceReport,
 }
 
 fn resolve_still_prompt(
@@ -160,7 +203,7 @@ fn validate_still_preflight(
     workspace_dir: &Path,
     req: &SingleLiveStillRequest,
     require_confirm: bool,
-) -> Result<(String, String, Option<FileRef>, Option<PathBuf>), String> {
+) -> Result<PreflightCtx, String> {
     if require_confirm && !req.explicit_user_confirmed {
         return Err(
             "live GPU still submission refused: explicit single-click confirmation required"
@@ -170,23 +213,57 @@ fn validate_still_preflight(
     if req.shot_id.is_none() && req.out_path.is_none() {
         return Err("live-gpu-still requires --shot <id> or --out <path.png>".to_string());
     }
-    let resolved_out_abs = if let Some(ref out_p) = req.out_path {
-        Some(validate_safe_user_output_path(
-            workspace_dir,
-            out_p,
-            "png",
-            "--out",
-            &req.images,
-        )?)
-    } else {
-        None
-    };
     let catalog = load_or_default_catalog(workspace_dir)?;
     if !catalog.allow_live_gpu {
         return Err(
             "live GPU still submission refused: ModelCatalog.allow_live_gpu is false".to_string(),
         );
     }
+    let loaded_proj = if let Some(ref sid) = req.shot_id {
+        let (proj, _) = load_v4_workspace(workspace_dir)?;
+        validate_no_forbidden_episode(&proj.chapter.id, &proj.chapter.title, &[], &[])
+            .map_err(|e| e.to_string())?;
+        if proj.shot(sid).is_none() {
+            return Err(format!("unknown shot_id '{sid}'"));
+        }
+        Some(proj)
+    } else {
+        None
+    };
+    let (provider, quant_profile) = resolve_still_provider(
+        &catalog,
+        loaded_proj.as_ref(),
+        req.shot_id.as_deref(),
+        req.provider,
+        req.quant_profile,
+    );
+    let (width, height) = resolve_effective_still_dims(
+        provider,
+        req.mp,
+        req.explicit_dims,
+        req.width,
+        req.height,
+    )?;
+    let resolved_imgs = resolve_shot_still_images(
+        workspace_dir,
+        loaded_proj.as_ref(),
+        req.shot_id.as_deref(),
+        &req.images,
+        &req.extra_refs,
+        req.no_set_ref,
+        &req.set_ref_ids,
+    )?;
+    let resolved_out_abs = if let Some(ref out_p) = req.out_path {
+        Some(validate_safe_user_output_path(
+            workspace_dir,
+            out_p,
+            "png",
+            "--out",
+            &resolved_imgs.images,
+        )?)
+    } else {
+        None
+    };
     let gpu_key = ComputeClusterConfig::gpu_key(&req.target_node_id, req.target_gpu_index);
     validate_no_reserved_gpu(
         &req.target_node_id,
@@ -195,14 +272,12 @@ fn validate_still_preflight(
         req.target_gpu_role,
     )
     .map_err(|e| e.to_string())?;
-
     let cluster_path = workspace_dir.join("vcue_cluster.json");
     if cluster_path.is_file() {
         let cluster: ComputeClusterConfig = load_json(&cluster_path)
             .map_err(|e| format!("invalid {}: {e}", cluster_path.display()))?;
         cluster.validate_gpu_allowed(&req.target_node_id, req.target_gpu_index)?;
     }
-
     let endpoint = resolve_live_gpu_endpoint_for_node(
         &req.target_node_id,
         &req.target_endpoint,
@@ -218,7 +293,7 @@ fn validate_still_preflight(
     if let Some(ref out_abs) = resolved_out_abs {
         guard_paths.push(out_abs.clone());
     }
-    for img in &req.images {
+    for img in &resolved_imgs.images {
         guard_paths.push(resolve_workspace_path(workspace_dir, &img.to_string_lossy()));
     }
     let path_refs: Vec<&Path> = guard_paths.iter().map(PathBuf::as_path).collect();
@@ -226,126 +301,99 @@ fn validate_still_preflight(
     validate_no_forbidden_episode("", "", &path_refs, &[shot_tag, prompt.as_str()])
         .map_err(|e| e.to_string())?;
 
-    if let Some(ref sid) = req.shot_id {
-        let (proj, _) = load_v4_workspace(workspace_dir)?;
-        validate_no_forbidden_episode(&proj.chapter.id, &proj.chapter.title, &[], &[])
-            .map_err(|e| e.to_string())?;
-        if proj.shot(sid).is_none() {
-            return Err(format!("unknown shot_id '{sid}'"));
-        }
-    }
-
-    Ok((endpoint, prompt, prompt_file_ref, resolved_out_abs))
+    Ok(PreflightCtx {
+        endpoint,
+        prompt,
+        prompt_file_ref,
+        resolved_out_abs,
+        provider,
+        quant_profile,
+        width,
+        height,
+        images: resolved_imgs.images,
+        set_ref_provenance: resolved_imgs.provenance,
+    })
 }
 
 fn prepare_still_workflow(
     workspace_dir: &Path,
     req: &SingleLiveStillRequest,
-    prompt: String,
-    prompt_file_ref: Option<FileRef>,
+    ctx: &PreflightCtx,
     upload: Option<(&str, &str, LiveGpuTimeouts, &AtomicBool)>,
-) -> Result<PreparedStill, String> {
-    let mut validated = Vec::with_capacity(req.images.len());
-    for (idx, p) in req.images.iter().enumerate() {
-        let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
-        let (fref, ext, mime) =
-            validate_and_hash_image_file(workspace_dir, &abs, &format!("--image[{idx}]"))?;
-        validated.push((abs, fref, ext, mime));
-    }
-
-    let mut remote_by_key: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut uploaded_files = Vec::new();
-    let mut remote_names = Vec::with_capacity(validated.len());
-    for (abs, fref, ext, mime) in &validated {
-        let cache_key = (fref.sha256.clone(), (*ext).to_string());
-        if let Some(existing) = remote_by_key.get(&cache_key) {
-            remote_names.push(existing.clone());
-            continue;
-        }
-        let target_name = format!("mg_{}.{ext}", &fref.sha256[..20.min(fref.sha256.len())]);
-        let name = if let Some((ep, approved, timeouts, cancel)) = upload {
-            let up = LiveComfyAdapter::upload_image(
-                ep,
-                approved,
-                abs,
-                &target_name,
-                mime,
-                timeouts,
-                cancel,
-            )
-            .map_err(|e| format!("upload still image '{}' failed: {e}", abs.display()))?;
-            uploaded_files.push(up.name.clone());
-            up.name
-        } else {
-            target_name
-        };
-        remote_by_key.insert(cache_key, name.clone());
-        remote_names.push(name);
-    }
-
-    let prefix = match &req.shot_id {
-        Some(sid) => format!("vcue_still_{}", slugify_id(sid)),
-        None => "mg_still".to_string(),
-    };
-    let spec = StillImageGraphSpec {
-        prompt: prompt.clone(),
-        images: remote_names,
-        seed: req.seed,
-        width: req.width,
-        height: req.height,
-        filename_prefix: prefix,
-    };
-    let workflow = build_still_image_graph(&spec).map_err(|e| e.to_string())?;
-    validate_compiled_comfy_graph(&workflow).map_err(|e| e.to_string())?;
-    let canon = canonical_json(&workflow);
-    validate_payload_no_forbidden_episode(&canon).map_err(|e| e.to_string())?;
-    let workflow_sha = sha256_bytes(canon.as_bytes());
-
-    let mut inputs = Vec::new();
-    let mut role_inputs = Vec::new();
-    if let Some(pf) = prompt_file_ref {
-        inputs.push(pf);
-    }
-    for (idx, (_, fref, _, _)) in validated.into_iter().enumerate() {
-        role_inputs.push(RoleBoundInput {
-            role: format!("image:{}", idx + 1),
-            path: fref.path.clone(),
-            sha256: fref.sha256.clone(),
-        });
-        inputs.push(fref);
-    }
-
-    Ok(PreparedStill {
-        workflow,
-        workflow_sha,
-        prompt,
-        inputs,
-        role_inputs,
-        uploaded_files,
-    })
+) -> Result<PreparedStillPayload, String> {
+    prepare_still_comfy_payload(
+        workspace_dir,
+        req.shot_id.as_deref(),
+        ctx.provider,
+        ctx.quant_profile,
+        req.upsample,
+        ctx.width,
+        ctx.height,
+        req.seed,
+        &ctx.prompt,
+        ctx.prompt_file_ref.as_ref(),
+        &ctx.images,
+        upload,
+    )
 }
 
-/// Compiles and validates a `still()` graph without uploading or opening any network socket.
+/// Compiles and validates a still-image graph (`qwen-edit`, `p-image-oss`, or `ideogram-4.6`
+/// request contract) without uploading or opening any network socket.
 pub fn dry_run_single_live_still_job(
     workspace_dir: &Path,
     req: &SingleLiveStillRequest,
 ) -> Result<LiveStillDryRunReport, String> {
     let ws_abs = absolutize_lexical_path(workspace_dir);
-    let (endpoint, prompt, prompt_file_ref, _resolved_out) =
-        validate_still_preflight(&ws_abs, req, false)?;
-    let prepared = prepare_still_workflow(&ws_abs, req, prompt, prompt_file_ref, None)?;
+    let ctx = validate_still_preflight(&ws_abs, req, false)?;
+    if ctx.provider == StillProviderKind::Ideogram46 {
+        let (workflow, workflow_sha, inputs, ideo) = prepare_ideogram46_dry_run(
+            &ws_abs,
+            &ctx.images,
+            &ctx.prompt,
+            ctx.prompt_file_ref.as_ref(),
+            req.mask_image.as_deref(),
+            req.region_bbox,
+            req.seed,
+            ctx.resolved_out_abs.as_deref(),
+            &ctx.endpoint,
+        )?;
+        return Ok(LiveStillDryRunReport {
+            shot_id: req.shot_id.clone(),
+            node_id: req.target_node_id.clone(),
+            gpu_index: req.target_gpu_index,
+            endpoint: ctx.endpoint,
+            prompt: ctx.prompt,
+            seed: req.seed,
+            width: ctx.width,
+            height: ctx.height,
+            workflow_sha,
+            inputs,
+            workflow,
+            provider: ctx.provider,
+            quant_profile: None,
+            upsample: false,
+            set_ref_provenance: ctx.set_ref_provenance,
+            ideogram_request: Some(ideo),
+        });
+    }
+    let prepared = prepare_still_workflow(&ws_abs, req, &ctx, None)?;
     Ok(LiveStillDryRunReport {
         shot_id: req.shot_id.clone(),
         node_id: req.target_node_id.clone(),
         gpu_index: req.target_gpu_index,
-        endpoint,
+        endpoint: ctx.endpoint,
         prompt: prepared.prompt,
         seed: req.seed,
-        width: req.width,
-        height: req.height,
+        width: ctx.width,
+        height: ctx.height,
         workflow_sha: prepared.workflow_sha,
         inputs: prepared.inputs,
         workflow: prepared.workflow,
+        provider: ctx.provider,
+        quant_profile: (ctx.provider == StillProviderKind::PImageOss).then_some(ctx.quant_profile),
+        upsample: ctx.provider == StillProviderKind::PImageOss && req.upsample,
+        set_ref_provenance: ctx.set_ref_provenance,
+        ideogram_request: None,
     })
 }
 
@@ -362,8 +410,11 @@ pub fn submit_single_live_still_job(
     }
     let ws_abs = absolutize_lexical_path(workspace_dir);
     let workspace_dir = ws_abs.as_path();
-    let (endpoint, prompt, prompt_file_ref, resolved_out_abs) =
-        validate_still_preflight(workspace_dir, req, true)?;
+    let ctx = validate_still_preflight(workspace_dir, req, true)?;
+    let endpoint = ctx.endpoint.clone();
+    let prompt = ctx.prompt.clone();
+    let prompt_file_ref = ctx.prompt_file_ref.clone();
+    let resolved_out_abs = ctx.resolved_out_abs.clone();
     let _live_lock = WorkspaceLiveLock::try_acquire(workspace_dir)?;
     let _gpu_machine_lock = GpuMachineLock::try_acquire_for_machine(&req.target_node_id)
         .map_err(|e| e.to_string())?;
@@ -372,14 +423,12 @@ pub fn submit_single_live_still_job(
         .as_ref()
         .map(|p| p.display().to_string());
 
-    // Pre-hash incoming images locally to support strict resume validation (seed, width, height,
-    // ordered reference images, --shot, and --out) before checking work/live_gpu_active.json.
     let mut incoming_shas = Vec::new();
     let mut incoming_roles = Vec::new();
     if let Some(ref pf) = prompt_file_ref {
         incoming_shas.push(pf.sha256.clone());
     }
-    for (idx, p) in req.images.iter().enumerate() {
+    for (idx, p) in ctx.images.iter().enumerate() {
         let abs = resolve_workspace_path(workspace_dir, &p.to_string_lossy());
         let (fref, _, _) =
             validate_and_hash_image_file(workspace_dir, &abs, &format!("--image[{idx}]"))?;
@@ -390,193 +439,188 @@ pub fn submit_single_live_still_job(
         });
         incoming_shas.push(fref.sha256);
     }
+    let steps_val = ctx.provider.default_steps();
     let resume_spec = ResumeMatchSpec {
         shot_id: shot_label,
         tier: "still",
         prompt: &prompt,
-        mode_kind: "still_graph",
+        mode_kind: ctx.provider.mode_kind(),
         endpoint: &endpoint,
         seed: req.seed,
-        steps: Some(vcue_job::DEFAULT_STILL_STEPS),
-        width: Some(req.width),
-        height: Some(req.height),
+        steps: Some(steps_val),
+        width: Some(ctx.width),
+        height: Some(ctx.height),
         frames: None,
         input_sha256s: &incoming_shas,
         role_inputs: &incoming_roles,
         out_path: out_path_key.as_deref(),
     };
 
-    let mut resumed_existing_job = false;
-    let mut existing_job: Option<LiveGpuActiveJob> = None;
-    if let Some(mut prev) = read_active_live_gpu_job(workspace_dir)? {
-        let presence = check_server_still_knows_job(&prev, &endpoint, req.timeouts, &cancel)?;
-        match presence {
-            ServerJobPresence::ConfirmedPresent => {
-                validate_resume_request_matches(&prev, &resume_spec)?;
-                if prev.is_submission_uncertain() {
-                    prev.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
-                    write_active_live_gpu_job(workspace_dir, &prev)?;
-                }
-                resumed_existing_job = true;
-                existing_job = Some(prev);
-            }
-            ServerJobPresence::IndeterminatePresent => {
-                validate_resume_request_matches(&prev, &resume_spec)?;
-                resumed_existing_job = true;
-                existing_job = Some(prev);
-            }
-            ServerJobPresence::ConfirmedAbsent => {
-                if prev.is_submission_uncertain() {
-                    return Err(format!(
-                        "fail-closed: previous live GPU submission '{}' is in '{}' state and not yet visible; keeping {LIVE_GPU_ACTIVE_REL_PATH}. Retry or --discard-active.",
-                        prev.prompt_id, prev.submission_state
-                    ));
-                }
-                clear_active_live_gpu_job(workspace_dir);
-            }
-        }
-    }
-
-    let (server_id, workflow_sha, final_prompt, final_inputs, final_roles, uploaded_files) =
-        if let Some(prev) = existing_job {
-            (
-                prev.prompt_id,
-                prev.workflow_sha,
-                if prev.prompt.is_empty() { prompt } else { prev.prompt },
-                prev.inputs,
-                prev.role_inputs,
-                prev.uploaded_files,
-            )
-        } else {
-            let prepared = prepare_still_workflow(
+    let (server_id, workflow_sha, final_prompt, final_inputs, final_roles, uploaded_files, output_bytes, resumed_existing_job) =
+        if ctx.provider == StillProviderKind::Ideogram46 {
+            let (pid, wf_sha, ins, bytes) = submit_ideogram46_still(
                 workspace_dir,
-                req,
-                prompt,
-                prompt_file_ref,
-                Some((&endpoint, &endpoint, req.timeouts, &cancel)),
+                shot_label,
+                &ctx.images,
+                &prompt,
+                prompt_file_ref.as_ref(),
+                &incoming_roles,
+                req.mask_image.as_deref(),
+                req.region_bbox,
+                req.seed,
+                resolved_out_abs.as_deref(),
+                &endpoint,
+                req.timeouts.read_timeout,
             )?;
-            let client_pid = mint_fresh_prompt_id(
-                "vcue_live_still",
-                &format!("{shot_label}:{}:{}", prepared.workflow_sha, req.seed),
-            );
-            let mut active_rec = LiveGpuActiveJob {
-                prompt_id: client_pid.clone(),
-                shot_id: shot_label.to_string(),
-                tier: "still".to_string(),
-                endpoint: endpoint.clone(),
-                started_at: now_rfc3339(),
-                pid: std::process::id(),
-                submission_state: SUBMISSION_STATE_UNCERTAIN.to_string(),
-                prompt: prepared.prompt.clone(),
-                seed: req.seed,
-                workflow_sha: prepared.workflow_sha.clone(),
-                mode_kind: "still_graph".to_string(),
-                inputs: prepared.inputs.clone(),
-                guidance_used: None,
-                uploaded_files: prepared.uploaded_files.clone(),
-                steps: Some(vcue_job::DEFAULT_STILL_STEPS),
-                width: Some(req.width),
-                height: Some(req.height),
-                frames: None,
-                role_inputs: prepared.role_inputs.clone(),
-                out_path: out_path_key.clone(),
-            };
-            write_active_live_gpu_job(workspace_dir, &active_rec)?;
-
-            let adapter_req = LiveComfySubmitRequest {
-                endpoint_url: endpoint.clone(),
-                approved_endpoint: endpoint.clone(),
-                allow_live_gpu: true,
-                explicit_user_confirmed: req.explicit_user_confirmed,
-                target_node_id: req.target_node_id.clone(),
-                target_gpu_index: req.target_gpu_index,
-                target_gpu_role: req.target_gpu_role,
-                episode_or_chapter_id: String::new(),
-                project_title: String::new(),
-                workspace_path: workspace_dir.to_path_buf(),
-                guidance_path: None,
-                extra_paths: req.images.clone(),
-                extra_tags: vec![shot_label.to_string()],
-                prompt_id: client_pid,
-                workflow: prepared.workflow,
-                expected_media: ExpectedMediaKind::Png,
-                timeouts: req.timeouts,
-            };
-
-            let sid = match LiveComfyAdapter::submit_prompt_classified(&adapter_req, &cancel) {
-                Ok(id) => id,
-                Err(LivePromptSubmitError::RefusedBeforeSend(e)) => {
-                    clear_active_live_gpu_job(workspace_dir);
-                    return Err(e.to_string());
-                }
-                Err(LivePromptSubmitError::ConnectFailed(msg))
-                | Err(LivePromptSubmitError::ClientRejected { message: msg, .. }) => {
-                    clear_active_live_gpu_job(workspace_dir);
-                    return Err(msg);
-                }
-                Err(LivePromptSubmitError::CancelledInFlight(msg)) => {
-                    let confirmed = LiveComfyAdapter::cancel_prompt_after_inflight_post(
-                        &endpoint,
-                        &endpoint,
-                        &active_rec.prompt_id,
-                        req.timeouts,
-                    )
-                    .map(|(_, ok)| ok)
-                    .unwrap_or(false);
-                    if confirmed {
+            (pid, wf_sha, prompt, ins, incoming_roles, Vec::new(), bytes, false)
+        } else {
+            let mut resumed = false;
+            let mut existing_job: Option<LiveGpuActiveJob> = None;
+            if let Some(mut prev) = read_active_live_gpu_job(workspace_dir)? {
+                let presence = check_server_still_knows_job(&prev, &endpoint, req.timeouts, &cancel)?;
+                match presence {
+                    ServerJobPresence::ConfirmedPresent => {
+                        validate_resume_request_matches(&prev, &resume_spec)?;
+                        if prev.is_submission_uncertain() {
+                            prev.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
+                            write_active_live_gpu_job(workspace_dir, &prev)?;
+                        }
+                        resumed = true;
+                        existing_job = Some(prev);
+                    }
+                    ServerJobPresence::IndeterminatePresent => {
+                        validate_resume_request_matches(&prev, &resume_spec)?;
+                        resumed = true;
+                        existing_job = Some(prev);
+                    }
+                    ServerJobPresence::ConfirmedAbsent => {
+                        if prev.is_submission_uncertain() {
+                            return Err(format!(
+                                "fail-closed: previous live GPU submission '{}' is in '{}' state and not yet visible; keeping {LIVE_GPU_ACTIVE_REL_PATH}. Retry or --discard-active.",
+                                prev.prompt_id, prev.submission_state
+                            ));
+                        }
                         clear_active_live_gpu_job(workspace_dir);
                     }
-                    return Err(msg);
                 }
-                Err(LivePromptSubmitError::Uncertain(e)) => {
-                    return Err(format!("POST /prompt uncertain failure: {e}"));
-                }
-            };
-            active_rec.prompt_id = sid.clone();
-            active_rec.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
-            write_active_live_gpu_job(workspace_dir, &active_rec)?;
-            (
-                sid,
-                prepared.workflow_sha,
-                prepared.prompt,
-                prepared.inputs,
-                prepared.role_inputs,
-                prepared.uploaded_files,
-            )
-        };
-
-    let output = match LiveComfyAdapter::poll_and_download_classified(
-        &endpoint,
-        &endpoint,
-        &server_id,
-        ExpectedMediaKind::Png,
-        req.timeouts,
-        &cancel,
-    ) {
-        Ok(out) => out,
-        Err(LivePollError::ExecutionError(m)) | Err(LivePollError::OutputInvalid(m)) => {
-            clear_active_live_gpu_job(workspace_dir);
-            return Err(m);
-        }
-        Err(LivePollError::Cancelled {
-            message,
-            confirmed_cleared,
-        }) => {
-            if confirmed_cleared {
-                clear_active_live_gpu_job(workspace_dir);
             }
-            return Err(message);
-        }
-        Err(LivePollError::Uncertain(m)) => return Err(m),
-    };
+            let (sid, wf_sha, fp, fi, fr, up) = if let Some(prev) = existing_job {
+                (
+                    prev.prompt_id,
+                    prev.workflow_sha,
+                    if prev.prompt.is_empty() { prompt } else { prev.prompt },
+                    prev.inputs,
+                    prev.role_inputs,
+                    prev.uploaded_files,
+                )
+            } else {
+                let prepared = prepare_still_workflow(
+                    workspace_dir,
+                    req,
+                    &ctx,
+                    Some((&endpoint, &endpoint, req.timeouts, &cancel)),
+                )?;
+                let client_pid = mint_fresh_prompt_id(
+                    "vcue_live_still",
+                    &format!("{shot_label}:{}:{}", prepared.workflow_sha, req.seed),
+                );
+                let mut active_rec = LiveGpuActiveJob {
+                    prompt_id: client_pid.clone(),
+                    shot_id: shot_label.to_string(),
+                    tier: "still".to_string(),
+                    endpoint: endpoint.clone(),
+                    started_at: now_rfc3339(),
+                    pid: std::process::id(),
+                    submission_state: SUBMISSION_STATE_UNCERTAIN.to_string(),
+                    prompt: prepared.prompt.clone(),
+                    seed: req.seed,
+                    workflow_sha: prepared.workflow_sha.clone(),
+                    mode_kind: ctx.provider.mode_kind().to_string(),
+                    inputs: prepared.inputs.clone(),
+                    guidance_used: None,
+                    uploaded_files: prepared.uploaded_files.clone(),
+                    steps: Some(steps_val),
+                    width: Some(ctx.width),
+                    height: Some(ctx.height),
+                    frames: None,
+                    role_inputs: prepared.role_inputs.clone(),
+                    out_path: out_path_key.clone(),
+                };
+                write_active_live_gpu_job(workspace_dir, &active_rec)?;
+                let adapter_req = LiveComfySubmitRequest {
+                    endpoint_url: endpoint.clone(),
+                    approved_endpoint: endpoint.clone(),
+                    allow_live_gpu: true,
+                    explicit_user_confirmed: req.explicit_user_confirmed,
+                    target_node_id: req.target_node_id.clone(),
+                    target_gpu_index: req.target_gpu_index,
+                    target_gpu_role: req.target_gpu_role,
+                    episode_or_chapter_id: String::new(),
+                    project_title: String::new(),
+                    workspace_path: workspace_dir.to_path_buf(),
+                    guidance_path: None,
+                    extra_paths: ctx.images.clone(),
+                    extra_tags: vec![shot_label.to_string()],
+                    prompt_id: client_pid,
+                    workflow: prepared.workflow,
+                    expected_media: ExpectedMediaKind::Png,
+                    timeouts: req.timeouts,
+                };
+                let sid = match LiveComfyAdapter::submit_prompt_classified(&adapter_req, &cancel) {
+                    Ok(id) => id,
+                    Err(LivePromptSubmitError::RefusedBeforeSend(e)) => {
+                        clear_active_live_gpu_job(workspace_dir);
+                        return Err(e.to_string());
+                    }
+                    Err(LivePromptSubmitError::ConnectFailed(msg))
+                    | Err(LivePromptSubmitError::ClientRejected { message: msg, .. }) => {
+                        clear_active_live_gpu_job(workspace_dir);
+                        return Err(msg);
+                    }
+                    Err(LivePromptSubmitError::CancelledInFlight(msg)) => {
+                        let confirmed = LiveComfyAdapter::cancel_prompt_after_inflight_post(
+                            &endpoint, &endpoint, &active_rec.prompt_id, req.timeouts,
+                        )
+                        .map(|(_, ok)| ok)
+                        .unwrap_or(false);
+                        if confirmed {
+                            clear_active_live_gpu_job(workspace_dir);
+                        }
+                        return Err(msg);
+                    }
+                    Err(LivePromptSubmitError::Uncertain(e)) => {
+                        return Err(format!("POST /prompt uncertain failure: {e}"));
+                    }
+                };
+                active_rec.prompt_id = sid.clone();
+                active_rec.submission_state = SUBMISSION_STATE_CONFIRMED.to_string();
+                write_active_live_gpu_job(workspace_dir, &active_rec)?;
+                (sid, prepared.workflow_sha, prepared.prompt, prepared.inputs, prepared.role_inputs, prepared.uploaded_files)
+            };
+            let output = match LiveComfyAdapter::poll_and_download_classified(
+                &endpoint, &endpoint, &sid, ExpectedMediaKind::Png, req.timeouts, &cancel,
+            ) {
+                Ok(out) => out,
+                Err(LivePollError::ExecutionError(m)) | Err(LivePollError::OutputInvalid(m)) => {
+                    clear_active_live_gpu_job(workspace_dir);
+                    return Err(m);
+                }
+                Err(LivePollError::Cancelled { message, confirmed_cleared }) => {
+                    if confirmed_cleared {
+                        clear_active_live_gpu_job(workspace_dir);
+                    }
+                    return Err(message);
+                }
+                Err(LivePollError::Uncertain(m)) => return Err(m),
+            };
+            (sid, wf_sha, fp, fi, fr, up, output.bytes, resumed)
+        };
 
     let (tmp_path, mut f) = create_unique_temp_download_file(workspace_dir, "png")?;
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
-    {
-        f.write_all(&output.bytes)
-            .and_then(|()| f.sync_all())
-            .map_err(|e| format!("write temp PNG {}: {e}", tmp_path.display()))?;
-    }
+    f.write_all(&output_bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("write temp PNG {}: {e}", tmp_path.display()))?;
     let probed = match validate_live_media_file(&tmp_path, ExpectedMediaKind::Png, Some(&cancel)) {
         Ok(p) => p,
         Err(e) => {
@@ -586,7 +630,7 @@ pub fn submit_single_live_still_job(
     };
 
     let recipe = Recipe {
-        engine: "comfyui:qwen_image_edit_2511".to_string(),
+        engine: ctx.provider.engine_id().to_string(),
         workflow_sha,
         prompt: final_prompt,
         seed: req.seed,
@@ -605,7 +649,7 @@ pub fn submit_single_live_still_job(
                 &workspace_dir.join("work"),
                 &format!("orphan_still_{sid}"),
                 "png",
-                &output.bytes,
+                &output_bytes,
             ) {
                 Ok(p) => format!("generated PNG preserved at '{}'", p.display()),
                 Err(pe) => format!("failed to preserve PNG under work/: {pe}"),
@@ -660,7 +704,7 @@ pub fn submit_single_live_still_job(
 
     if let Some(ref dest) = resolved_out_abs {
         let (saved_path, collided) =
-            write_still_no_overwrite_or_preserve(workspace_dir, dest, &output.bytes)?;
+            write_still_no_overwrite_or_preserve(workspace_dir, dest, &output_bytes)?;
         if collided {
             let _ = fs::remove_file(&tmp_path);
             tmp_guard.disarm();
@@ -697,5 +741,9 @@ pub fn submit_single_live_still_job(
         resumed_existing_job,
         approved_first_frame_unchanged: approved_unchanged,
         uploaded_files,
+        provider: ctx.provider,
+        quant_profile: (ctx.provider == StillProviderKind::PImageOss).then_some(ctx.quant_profile),
+        upsample: ctx.provider == StillProviderKind::PImageOss && req.upsample,
+        set_ref_provenance: ctx.set_ref_provenance,
     })
 }

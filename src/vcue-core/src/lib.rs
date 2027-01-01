@@ -64,6 +64,7 @@ pub mod v4_sample;
 pub mod v4_script;
 pub mod v4_select_take;
 pub mod v4_spatial_set_refs;
+pub mod v4_still_set_refs;
 pub mod v4_subtitles;
 pub mod v4_take_import;
 pub mod v4_voice_import;
@@ -189,6 +190,10 @@ pub use v4_select_take::{select_shot_take, SelectTakeReport};
 pub use v4_spatial_set_refs::{
     add_set_refs_in_workspace, dry_run_add_set_refs_in_workspace, AddSetRefsReport,
     AddSetRefsRequest, RegisteredSetRefItem, SpatialSetRefInput,
+};
+pub use v4_still_set_refs::{
+    resolve_shot_still_images, resolve_still_provider, ResolvedStillImages,
+    SetRefInheritanceReport,
 };
 pub use v4_take_import::{
     import_take_for_shot, import_take_for_shot_with_config, import_take_for_shot_with_options,

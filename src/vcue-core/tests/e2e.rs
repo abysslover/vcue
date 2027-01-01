@@ -115,6 +115,8 @@ mod v4_r66_spatial_set_refs_cli;
 mod v4_r77_tts_supertonic_and_mae_bridge;
 #[path = "e2e/v4_r6_core_audit.rs"]
 mod v4_r6_core_audit;
+#[path = "e2e/v4_r75_still_providers_and_set_refs.rs"]
+mod v4_r75_still_providers_and_set_refs;
 #[path = "e2e/v4_render_batch_queue_e2e.rs"]
 mod v4_render_batch_queue_e2e;
 #[path = "e2e/v4_segmented_film_e2e.rs"]

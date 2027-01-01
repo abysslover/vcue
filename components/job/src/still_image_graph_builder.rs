@@ -202,6 +202,36 @@ fn insert_node(nodes: &mut Map<String, Value>, id: &str, class_type: &str, input
     );
 }
 
+/// Dispatches ComfyUI still-image graph construction to `qwen-edit` or `p-image-oss`.
+/// Returns an explicit error for `ideogram-4.6` (which uses `Ideogram46EditRequest` instead).
+pub fn build_still_graph_for_provider(
+    provider: crate::still_providers::StillProviderKind,
+    spec: &StillImageGraphSpec,
+    quant_profile: crate::still_providers::PImageQuantProfile,
+    upsample: bool,
+) -> JobResult<Value> {
+    match provider {
+        crate::still_providers::StillProviderKind::QwenEdit => build_still_image_graph(spec),
+        crate::still_providers::StillProviderKind::PImageOss => {
+            let p_spec = crate::still_providers::PImageOssGraphSpec {
+                prompt: spec.prompt.clone(),
+                images: spec.images.clone(),
+                seed: spec.seed,
+                width: spec.width,
+                height: spec.height,
+                filename_prefix: spec.filename_prefix.clone(),
+                quant_profile,
+                upsample,
+                weights: None,
+            };
+            crate::still_providers::build_p_image_oss_graph(&p_spec)
+        }
+        crate::still_providers::StillProviderKind::Ideogram46 => Err(JobError::Task(
+            "ideogram-4.6 does not compile a ComfyUI node graph; use Ideogram46EditRequest".into(),
+        )),
+    }
+}
+
 /// Pure-Rust PNG `tEXt` chunk reader extracting ComfyUI's embedded `"prompt"` JSON, if present.
 pub fn extract_png_embedded_prompt(png_bytes: &[u8]) -> Option<Value> {
     if png_bytes.len() < 8 || &png_bytes[0..8] != b"\x89PNG\r\n\x1a\n" {

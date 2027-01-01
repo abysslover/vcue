@@ -10,12 +10,13 @@ use crate::still_image_correction::{
     CorrectionPromptStyle, SingleLiveStillRequest,
 };
 use crate::v4_live_gpu::{discard_active_live_gpu_record, inspect_active_live_gpu_job};
+use crate::v4_still_set_refs::{format_set_ref_summary, parse_bbox_csv, split_set_ref_ids};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
-use vcue_job::{DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH};
+use vcue_job::{PImageQuantProfile, StillProviderKind, DEFAULT_STILL_HEIGHT, DEFAULT_STILL_WIDTH};
 
 fn collect_string_list(args: &Value, key: &str, flag: &str) -> Result<Vec<String>, String> {
     let Some(val) = args.get(key) else {
@@ -105,6 +106,15 @@ const ALLOWED_LIVE_GPU_STILL_KEYS: &[&str] = &[
     "prompt",
     "style",
     "image",
+    "ref",
+    "no_set_ref",
+    "set_ref",
+    "provider",
+    "profile",
+    "upsample",
+    "mp",
+    "mask",
+    "bbox",
     "seed",
     "start_seed",
     "width",
@@ -378,20 +388,81 @@ pub(crate) fn cmd_live_gpu_still(
         Ok(None) => 1,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    let width = match parse_u32_opt(args, "width", "--width") {
+    let width_opt = match parse_u32_opt(args, "width", "--width") {
         Ok(Some(0)) => {
             return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, "--width must be >= 1")
         }
-        Ok(Some(v)) => v,
-        Ok(None) => DEFAULT_STILL_WIDTH,
+        Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
-    let height = match parse_u32_opt(args, "height", "--height") {
+    let height_opt = match parse_u32_opt(args, "height", "--height") {
         Ok(Some(0)) => {
             return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, "--height must be >= 1")
         }
-        Ok(Some(v)) => v,
-        Ok(None) => DEFAULT_STILL_HEIGHT,
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let explicit_dims = width_opt.is_some() || height_opt.is_some();
+    if width_opt.is_some() != height_opt.is_some() {
+        return CommandOutcome::err(
+            "live-gpu-still",
+            2,
+            opts.dry_run,
+            "specify both --width and --height together",
+        );
+    }
+    let width = width_opt.unwrap_or(DEFAULT_STILL_WIDTH);
+    let height = height_opt.unwrap_or(DEFAULT_STILL_HEIGHT);
+    let extra_refs: Vec<PathBuf> = match collect_string_list(args, "ref", "--ref") {
+        Ok(v) => v.into_iter().map(PathBuf::from).collect(),
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let no_set_ref = match parse_bool_flag(args, "no_set_ref", "--no-set-ref") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let set_ref_ids = match collect_string_list(args, "set_ref", "--set-ref") {
+        Ok(v) => split_set_ref_ids(v),
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let provider_opt = match parse_nonempty_str_opt(args, "provider", "--provider", false) {
+        Ok(Some(raw)) => match StillProviderKind::parse_strict(&raw) {
+            Ok(p) => Some(p),
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e.to_string()),
+        },
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let profile_opt = match parse_nonempty_str_opt(args, "profile", "--profile", false) {
+        Ok(Some(raw)) => match PImageQuantProfile::parse_strict(&raw) {
+            Ok(p) => Some(p),
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e.to_string()),
+        },
+        Ok(None) => None,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let upsample = if args.get("upsample").is_some() {
+        match parse_bool_flag(args, "upsample", "--upsample") {
+            Ok(v) => v,
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        }
+    } else {
+        true
+    };
+    let mp_opt = match parse_u32_opt(args, "mp", "--mp") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let mask_opt = match parse_nonempty_str_opt(args, "mask", "--mask", false) {
+        Ok(v) => v.map(PathBuf::from),
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
+    let bbox_opt = match parse_nonempty_str_opt(args, "bbox", "--bbox", false) {
+        Ok(Some(raw)) => match parse_bbox_csv(&raw) {
+            Ok(b) => Some(b),
+            Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+        },
+        Ok(None) => None,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
 
@@ -449,6 +520,16 @@ pub(crate) fn cmd_live_gpu_still(
     req.explicit_user_confirmed = confirmed;
     req.width = width;
     req.height = height;
+    req.explicit_dims = explicit_dims;
+    req.provider = provider_opt;
+    req.quant_profile = profile_opt;
+    req.upsample = upsample;
+    req.mp = mp_opt;
+    req.extra_refs = extra_refs;
+    req.no_set_ref = no_set_ref;
+    req.set_ref_ids = set_ref_ids;
+    req.mask_image = mask_opt;
+    req.region_bbox = bbox_opt;
     req.shot_id = match parse_nonempty_str_opt(args, "shot", "--shot", false) {
         Ok(v) => v,
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
@@ -503,8 +584,10 @@ pub(crate) fn cmd_live_gpu_still(
                 let graph_pretty = serde_json::to_string_pretty(&rep.workflow)
                     .unwrap_or_else(|_| "{}".into());
                 let human = format!(
-                    "live-gpu-still (dry-run): shot={:?} target={}:gpu{} endpoint={} {}x{} seed={}\n{}",
+                    "live-gpu-still (dry-run): provider={} shot={:?} {} target={}:gpu{} endpoint={} {}x{} seed={}\n{}",
+                    rep.provider.as_str(),
                     rep.shot_id,
+                    format_set_ref_summary(&rep.set_ref_provenance),
                     rep.node_id,
                     rep.gpu_index,
                     rep.endpoint,
@@ -532,8 +615,14 @@ pub(crate) fn cmd_live_gpu_still(
     match submit_single_live_still_job(root, &req, cancel) {
         Ok(rep) => {
             let human = format!(
-                "live-gpu-still: candidate={:?} path={} {}x{} prompt_id={}",
-                rep.candidate_id, rep.image_rel_path, rep.width, rep.height, rep.prompt_id
+                "live-gpu-still: provider={} candidate={:?} {} path={} {}x{} prompt_id={}",
+                rep.provider.as_str(),
+                rep.candidate_id,
+                format_set_ref_summary(&rep.set_ref_provenance),
+                rep.image_rel_path,
+                rep.width,
+                rep.height,
+                rep.prompt_id
             );
             CommandOutcome::ok(
                 "live-gpu-still",
