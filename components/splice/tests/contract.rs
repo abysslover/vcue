@@ -368,3 +368,91 @@ fn preview_dimensions_for_source_preserves_hd_native_and_caps_4k() {
     assert_eq!(w1080 % 2, 0);
     assert_eq!(h1080 % 2, 0);
 }
+
+#[test]
+fn frame_mae_and_silent_first_last_bridge_planning() {
+    use vcue_splice::{
+        compute_frame_mae, detect_seam_mae_jumps, plan_silent_first_last_bridges,
+        BoundaryMaeReport, BridgeSegmentSpec, SilentWindow,
+    };
+
+    let black = RgbFrame::filled(8, 8, [0, 0, 0]);
+    let white = RgbFrame::filled(8, 8, [255, 255, 255]);
+    let slightly_bright = RgbFrame::filled(8, 8, [6, 6, 6]);
+    let other_dim = RgbFrame::filled(4, 4, [0, 0, 0]);
+
+    assert_eq!(compute_frame_mae(&black, &black).unwrap(), 0.0);
+    assert_eq!(compute_frame_mae(&black, &white).unwrap(), 255.0);
+    assert!((compute_frame_mae(&black, &slightly_bright).unwrap() - 6.0).abs() < 1e-9);
+    assert!(matches!(
+        compute_frame_mae(&black, &other_dim),
+        Err(SpliceError::DimensionMismatch { .. })
+    ));
+
+    let frames = vec![black.clone(), slightly_bright.clone(), white.clone()];
+    let jumps = detect_seam_mae_jumps(&frames, 18.0);
+    assert_eq!(jumps.len(), 1);
+    assert_eq!(jumps[0].frame_before, 1);
+    assert_eq!(jumps[0].frame_after, 2);
+    assert!((jumps[0].mae - 249.0).abs() < 1e-9);
+
+    let segs = vec![
+        BridgeSegmentSpec {
+            label: "a".to_string(),
+            video_path: "/work/a.mp4".to_string(),
+            frame_count: 24,
+            fps: 24,
+        },
+        BridgeSegmentSpec {
+            label: "b".to_string(),
+            video_path: "/work/b.mp4".to_string(),
+            frame_count: 24,
+            fps: 24,
+        },
+        BridgeSegmentSpec {
+            label: "c".to_string(),
+            video_path: "/work/c.mp4".to_string(),
+            frame_count: 24,
+            fps: 24,
+        },
+    ];
+    let reports = vec![
+        BoundaryMaeReport {
+            boundary_index: 0,
+            seg_a_path: "/work/a.mp4".to_string(),
+            seg_b_path: "/work/b.mp4".to_string(),
+            seg_a_last_frame: 23,
+            seg_b_first_frame: 0,
+            mae: 4.5,
+            threshold: 18.0,
+            is_jump: false,
+        },
+        BoundaryMaeReport {
+            boundary_index: 1,
+            seg_a_path: "/work/b.mp4".to_string(),
+            seg_b_path: "/work/c.mp4".to_string(),
+            seg_a_last_frame: 23,
+            seg_b_first_frame: 0,
+            mae: 42.0,
+            threshold: 18.0,
+            is_jump: true,
+        },
+    ];
+    let silent = vec![SilentWindow {
+        start_frame: 23,
+        end_frame: 25,
+        reason: "pause".to_string(),
+    }];
+    let spans = plan_silent_first_last_bridges(&segs, &reports, &silent, "/work/anchors", LatentGrid::H3, 20);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].boundary_index, 0);
+    assert!(spans[0].reason.contains("silent_window"));
+    assert_eq!(spans[0].grid_bridge_frames, 22); // snapped up to H3 5 + 17*1
+    assert_eq!(spans[1].boundary_index, 1);
+    assert!(spans[1].reason.contains("mae_jump"));
+    assert_eq!(spans[1].anchor_first_png, "/work/anchors/bridge_01_first.png");
+    assert_eq!(spans[1].anchor_last_png, "/work/anchors/bridge_01_last.png");
+    assert_eq!(spans[1].seg_a_trim_end, 23);
+    assert_eq!(spans[1].seg_b_trim_start, 1);
+    assert!(spans[1].silent_wav_required);
+}

@@ -489,3 +489,285 @@ pub(crate) fn allocate_unique_mock_bridge_rel(
         }
     }
 }
+
+/// Executes `run-stage tts` using a pluggable [`vcue_job::TtsProviderKind`] (`supertonic-3`,
+/// `mock`, or `drop`), optional voice profile override, built-in FFmpeg FX chain (such as
+/// `god_cathedral_v1`), and optional HTTP endpoint override (falling back to `vcue_models.json`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_stage_tts_with_provider(
+    root: &Path,
+    shot_filter: Option<&str>,
+    tier_override: Option<QualityTier>,
+    max_items: Option<usize>,
+    provider_override: Option<&str>,
+    voice_profile_override: Option<&str>,
+    fx_override: Option<&str>,
+    endpoint_override: Option<&str>,
+    dry_run: bool,
+) -> Result<(serde_json::Value, String), String> {
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+    use vcue_job::{execute_tts_synth, TtsProviderKind, TtsSynthRequest, VoiceFxPreset, DEFAULT_TTS_TIMEOUT_SECS};
+    use vcue_model::sha256_bytes;
+    use vcue_splice::find_ffmpeg_bin;
+    use crate::v4_workflow::load_v4_workspace;
+    use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
+
+    let catalog = load_or_default_catalog(root)?;
+    let entry_opt = if let Some(raw_p) = provider_override {
+        catalog.tts_provider(raw_p)
+    } else {
+        catalog.default_tts_provider()
+    };
+    let provider = if let Some(raw_p) = provider_override {
+        TtsProviderKind::parse(raw_p).map_err(|e| e.to_string())?
+    } else if let Some(ent) = entry_opt {
+        TtsProviderKind::parse(&ent.id).map_err(|e| e.to_string())?
+    } else {
+        TtsProviderKind::Mock
+    };
+
+    let fx_raw = fx_override
+        .or_else(|| entry_opt.map(|e| e.fx_chain.as_str()))
+        .unwrap_or("none");
+    let fx_preset = VoiceFxPreset::parse(fx_raw).map_err(|e| e.to_string())?;
+    let voice_profile_default = voice_profile_override
+        .or_else(|| entry_opt.map(|e| e.voice_profile.as_str()))
+        .unwrap_or("default");
+    let endpoint_opt = endpoint_override
+        .map(str::to_string)
+        .or_else(|| entry_opt.and_then(|e| e.endpoint.clone()));
+    let sample_rate = entry_opt.map(|e| e.sample_rate).unwrap_or(48_000);
+
+    if dry_run && !root.join(vcue_model::PROJECT_V4_FILENAME).is_file() {
+        let req = TtsSynthRequest {
+            text: "dry-run sample line".to_string(),
+            speaker: "narrator".to_string(),
+            voice_profile: voice_profile_default.to_string(),
+            fx_preset: fx_preset.clone(),
+            speed: 1.0,
+            seed: 42,
+            sample_rate,
+            output_wav: root.join("audio/tts_dry_run.wav"),
+        };
+        let res = execute_tts_synth(
+            provider,
+            endpoint_opt.as_deref(),
+            &req,
+            None,
+            true,
+            Duration::from_secs(DEFAULT_TTS_TIMEOUT_SECS),
+        )
+        .map_err(|e| e.to_string())?;
+        let data = json!({
+            "status": "dry_run",
+            "stage": "tts_voice",
+            "provider": provider.as_str(),
+            "voice_profile": voice_profile_default,
+            "fx_preset": fx_preset.as_str(),
+            "endpoint": res.plan.endpoint,
+            "plans": [res.plan],
+        });
+        let human = format!(
+            "run-stage tts (dry-run): provider={} voice_profile={} fx={} endpoint={}",
+            provider.as_str(),
+            voice_profile_default,
+            fx_preset.as_str(),
+            res.plan.endpoint.as_deref().unwrap_or("<none>")
+        );
+        return Ok((data, human));
+    }
+
+    let (project_ro, _) = load_v4_workspace(root)?;
+    let mut line_ids = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(sid) = shot_filter {
+        let shot = project_ro
+            .shot(sid)
+            .ok_or_else(|| format!("unknown shot_id '{sid}'"))?;
+        for lr in &shot.lines {
+            if project_ro.line(&lr.line_id).is_some_and(|l| l.needs_voice_audio())
+                && seen.insert(lr.line_id.clone())
+            {
+                line_ids.push(lr.line_id.clone());
+            }
+        }
+    } else {
+        for line in &project_ro.lines {
+            if line.needs_voice_audio() && seen.insert(line.id.clone()) {
+                line_ids.push(line.id.clone());
+            }
+        }
+    }
+    if let Some(limit) = max_items {
+        line_ids.truncate(limit);
+    }
+
+    if dry_run {
+        let mut plans = Vec::new();
+        for line_id in &line_ids {
+            let Some(line) = project_ro.line(line_id) else { continue; };
+            let text = line
+                .tts_text
+                .as_deref()
+                .filter(|_| !line.is_audio_stale_for_text())
+                .unwrap_or(&line.text)
+                .to_string();
+            let tier = tier_override.unwrap_or(QualityTier::Standard);
+            let rel = format!("audio/tts/{}_{}.wav", slugify_id(&line.id), slugify_id(provider.as_str()));
+            let req = TtsSynthRequest {
+                text,
+                speaker: line.speaker.clone(),
+                voice_profile: voice_profile_override
+                    .unwrap_or_else(|| {
+                        if voice_profile_default != "default" {
+                            voice_profile_default
+                        } else if !line.voice_id.is_empty() {
+                            line.voice_id.as_str()
+                        } else {
+                            "default"
+                        }
+                    })
+                    .to_string(),
+                fx_preset: fx_preset.clone(),
+                speed: 1.0,
+                seed: deterministic_seed(&line.id, tier, 0),
+                sample_rate,
+                output_wav: root.join(&rel),
+            };
+            let res = execute_tts_synth(
+                provider,
+                endpoint_opt.as_deref(),
+                &req,
+                None,
+                true,
+                Duration::from_secs(DEFAULT_TTS_TIMEOUT_SECS),
+            )
+            .map_err(|e| e.to_string())?;
+            plans.push(res.plan);
+        }
+        let data = json!({
+            "status": "dry_run",
+            "stage": "tts_voice",
+            "provider": provider.as_str(),
+            "voice_profile": voice_profile_default,
+            "fx_preset": fx_preset.as_str(),
+            "endpoint": endpoint_opt,
+            "plan_count": plans.len(),
+            "plans": plans,
+        });
+        let human = format!(
+            "run-stage tts (dry-run): provider={} voice_profile={} fx={} plans={}",
+            provider.as_str(),
+            voice_profile_default,
+            fx_preset.as_str(),
+            plans.len()
+        );
+        return Ok((data, human));
+    }
+
+    let ffmpeg_bin = find_ffmpeg_bin().ok();
+    let (mut project, mut history, base_project, base_sha) = load_v4_workspace_for_merge(root)?;
+    let pre_snapshot = project.clone();
+    let mut results = Vec::new();
+    let mut mutated = false;
+
+    for line_id in &line_ids {
+        let Some(line_clone) = project.line(line_id).cloned() else { continue; };
+        let tier = tier_override.unwrap_or(QualityTier::Standard);
+        let text = line_clone
+            .tts_text
+            .as_deref()
+            .filter(|_| !line_clone.is_audio_stale_for_text())
+            .unwrap_or(&line_clone.text)
+            .to_string();
+        let slug = slugify_id(&line_clone.id);
+        let pslug = slugify_id(provider.as_str());
+        let rel = loop {
+            let seq = history.allocate_asset_seq();
+            let cand = format!("audio/tts/{slug}_{pslug}_{seq:04}.wav");
+            if !root.join(&cand).exists() {
+                break cand;
+            }
+        };
+        let abs = root.join(&rel);
+        let vp = voice_profile_override
+            .unwrap_or_else(|| {
+                if voice_profile_default != "default" {
+                    voice_profile_default
+                } else if !line_clone.voice_id.is_empty() {
+                    line_clone.voice_id.as_str()
+                } else {
+                    "default"
+                }
+            })
+            .to_string();
+        let req = TtsSynthRequest {
+            text,
+            speaker: line_clone.speaker.clone(),
+            voice_profile: vp,
+            fx_preset: fx_preset.clone(),
+            speed: 1.0,
+            seed: deterministic_seed(&line_clone.id, tier, 0),
+            sample_rate,
+            output_wav: abs.clone(),
+        };
+        let res = execute_tts_synth(
+            provider,
+            endpoint_opt.as_deref(),
+            &req,
+            ffmpeg_bin.as_deref(),
+            false,
+            Duration::from_secs(DEFAULT_TTS_TIMEOUT_SECS),
+        )
+        .map_err(|e| e.to_string())?;
+        let sidecar_rel = format!("{rel}.tts.json");
+        save_json_atomic(&root.join(&sidecar_rel), &res)
+            .map_err(|e| format!("save TTS provenance {sidecar_rel}: {e}"))?;
+        let fref = file_ref_for_rel(root, &rel)?;
+        if let Some(line_mut) = project.line_mut(&line_clone.id) {
+            if line_mut.is_audio_stale_for_text() {
+                line_mut.tts_text = None;
+            }
+            line_mut.audio = Some(fref);
+            line_mut.audio_text_sha256 = Some(sha256_bytes(line_mut.text.as_bytes()));
+            mutated = true;
+        }
+        results.push(json!({
+            "line_id": line_clone.id,
+            "audio_path": rel,
+            "provenance_path": sidecar_rel,
+            "provider": res.plan.provider.as_str(),
+            "voice_profile": res.plan.voice_profile,
+            "fx_preset": res.plan.fx_preset,
+            "fx_applied": res.fx_applied,
+            "raw_sha256": res.raw_sha256,
+            "output_sha256": res.output_sha256,
+            "bytes_written": res.bytes_written,
+        }));
+    }
+
+    if mutated {
+        history.push_undo(format!("TTS 합성 ({})", provider.as_str()), pre_snapshot);
+        save_v4_workspace_pair_merging_disk(root, Some(&base_project), base_sha.as_deref(), &mut project, &mut history)?;
+    }
+
+    let data = json!({
+        "status": "ok",
+        "stage": "tts_voice",
+        "provider": provider.as_str(),
+        "voice_profile": voice_profile_default,
+        "fx_preset": fx_preset.as_str(),
+        "executed_count": results.len(),
+        "results": results,
+    });
+    let human = format!(
+        "run-stage tts ({}): executed={} voice_profile={} fx={}",
+        provider.as_str(),
+        results.len(),
+        voice_profile_default,
+        fx_preset.as_str()
+    );
+    Ok((data, human))
+}

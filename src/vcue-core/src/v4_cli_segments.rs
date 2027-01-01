@@ -16,11 +16,14 @@ use crate::v4_pipeline_backends::resolve_workspace_path;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use vcue_model::QualityTier;
+use vcue_model::{LatentGrid, QualityTier};
 use vcue_splice::{
-    generate_rain_guide_mp4, inject_rain_guide_prompt, RainGuideBase, RainGuideConfig,
-    DEFAULT_RAIN_ALPHA, DEFAULT_RAIN_GUIDE_FPS, DEFAULT_RAIN_GUIDE_HEIGHT,
-    DEFAULT_RAIN_GUIDE_WIDTH, DEFAULT_RAIN_SEED, DEFAULT_RAIN_STREAK_COUNT,
+    detect_video_boundary_mae, emit_bridge_anchor_pngs, find_ffmpeg_bin, generate_rain_guide_mp4,
+    inject_rain_guide_prompt, plan_silent_first_last_bridges, probe_video_info,
+    stitch_segments_with_bridges, BridgeSegmentSpec, RainGuideBase, RainGuideConfig,
+    DEFAULT_BRIDGE_FRAMES, DEFAULT_MAE_JUMP_THRESHOLD, DEFAULT_RAIN_ALPHA, DEFAULT_RAIN_GUIDE_FPS,
+    DEFAULT_RAIN_GUIDE_HEIGHT, DEFAULT_RAIN_GUIDE_WIDTH, DEFAULT_RAIN_SEED,
+    DEFAULT_RAIN_STREAK_COUNT,
 };
 
 fn validate_known_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
@@ -266,23 +269,154 @@ pub(crate) fn cmd_rain_guide(
 }
 
 const ALLOWED_ASSEMBLE_SEGMENTS_KEYS: &[&str] = &[
-    "mode",
-    "plan",
-    "out",
-    "out_jobs",
-    "shot",
-    "tier",
-    "voice",
-    "frames",
-    "fps",
-    "rms_threshold",
-    "split_after",
-    "speech_frames",
-    "speech_start",
-    "na",
-    "nb",
-    "prompt",
+    "mode", "plan", "out", "out_jobs", "shot", "tier", "voice", "frames", "fps", "rms_threshold",
+    "split_after", "speech_frames", "speech_start", "na", "nb", "prompt", "detect_mae_jumps",
+    "mae_threshold", "bridge_silent", "bridge_clip", "bridge_frames", "grid", "anchor_dir",
+    "silent_wav",
 ];
+
+fn parse_bool_opt(args: &Value, key: &str, flag: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            _ => Err(format!("flag {flag} expects boolean true/false, got '{s}'")),
+        },
+        Some(other) => Err(format!("flag {flag} expects boolean, got '{other}'")),
+    }
+}
+
+fn parse_bridge_clips(root: &Path, args: &Value) -> Result<Vec<(usize, PathBuf)>, String> {
+    let Some(val) = args.get("bridge_clip") else { return Ok(Vec::new()); };
+    let entries: Vec<String> = match val {
+        Value::String(s) => s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect(),
+        Value::Array(arr) => arr
+            .iter()
+            .map(|item| item.as_str().map(|s| s.trim().to_string())
+                .ok_or_else(|| "--bridge-clip entries must be strings like 0=path.mp4".to_string()))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err("--bridge-clip expects <idx=path>[,<idx=path>...]".to_string()),
+    };
+    entries.into_iter().map(|entry| {
+        let (idx_s, path_s) = entry.split_once('=')
+            .ok_or_else(|| format!("invalid --bridge-clip '{entry}': expected <idx=path>"))?;
+        let idx = idx_s.trim().parse::<usize>()
+            .map_err(|_| format!("invalid boundary index in --bridge-clip '{entry}'"))?;
+        Ok((idx, resolve_workspace_path(root, path_s.trim())))
+    }).collect()
+}
+
+fn run_mae_and_bridge(
+    root: &Path,
+    plan: &SegmentedFilmPlan,
+    args: &Value,
+    out_raw: &str,
+    opts: &DispatchOptions,
+) -> CommandOutcome {
+    let mae_threshold = match parse_f32_opt(args, "mae_threshold", "--mae-threshold") {
+        Ok(Some(v)) if v >= 0.0 => v as f64,
+        Ok(Some(v)) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, format!("--mae-threshold must be >= 0, got {v}")),
+        Ok(None) => DEFAULT_MAE_JUMP_THRESHOLD,
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let bridge_silent = match parse_bool_opt(args, "bridge_silent", "--bridge-silent") {
+        Ok(b) => b,
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let bridge_frames = match parse_u32_opt(args, "bridge_frames", "--bridge-frames") {
+        Ok(Some(n)) => n.max(5),
+        Ok(None) => DEFAULT_BRIDGE_FRAMES,
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let grid = match parse_str_opt(args, "grid", "--grid") {
+        Ok(Some(g)) if g.eq_ignore_ascii_case("wan") => LatentGrid::Wan,
+        Ok(Some(g)) if g.eq_ignore_ascii_case("h3") => LatentGrid::H3,
+        Ok(None) => LatentGrid::H3,
+        Ok(Some(other)) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, format!("invalid --grid '{other}': expected h3|wan")),
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let anchor_dir_rel = match parse_str_opt(args, "anchor_dir", "--anchor-dir") {
+        Ok(Some(d)) => d,
+        Ok(None) => "work/bridge_anchors".to_string(),
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let silent_wav_opt = match parse_str_opt(args, "silent_wav", "--silent-wav") {
+        Ok(v) => v.map(|s| resolve_workspace_path(root, &s)),
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let bridge_clips = match parse_bridge_clips(root, args) {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+    };
+    let ffmpeg = match find_ffmpeg_bin() {
+        Ok(p) => p,
+        Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e.to_string()),
+    };
+
+    let seg_specs: Vec<BridgeSegmentSpec> = plan.segments.iter().map(|seg| {
+        let p = resolve_workspace_path(root, &seg.part_video);
+        let fc = probe_video_info(&ffmpeg, &p).map(|i| i.frame_count).unwrap_or(seg.render_frames);
+        BridgeSegmentSpec { label: seg.label.clone(), video_path: p.to_string_lossy().to_string(), frame_count: fc, fps: plan.fps }
+    }).collect();
+
+    let mut reports = Vec::new();
+    for idx in 0..seg_specs.len().saturating_sub(1) {
+        match detect_video_boundary_mae(&ffmpeg, Path::new(&seg_specs[idx].video_path), Path::new(&seg_specs[idx + 1].video_path), mae_threshold) {
+            Ok(mut rep) => { rep.boundary_index = idx; reports.push(rep); }
+            Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e.to_string()),
+        }
+    }
+    let jump_count = reports.iter().filter(|r| r.is_jump).count();
+    let anchor_dir_abs = resolve_workspace_path(root, &anchor_dir_rel);
+    let spans = if bridge_silent {
+        plan_silent_first_last_bridges(&seg_specs, &reports, &[], &anchor_dir_abs.to_string_lossy(), grid, bridge_frames)
+    } else {
+        Vec::new()
+    };
+
+    let (mut extracted_anchors, mut bridge_plan_path, mut stitched_with_bridges) = (Vec::new(), None, None);
+    if !opts.dry_run && bridge_silent {
+        if let Err(e) = emit_bridge_anchor_pngs(&ffmpeg, &spans) {
+            return CommandOutcome::err("assemble-segments", 1, false, e.to_string());
+        }
+        for s in &spans {
+            extracted_anchors.push(s.anchor_first_png.clone());
+            extracted_anchors.push(s.anchor_last_png.clone());
+        }
+        let bp_abs = anchor_dir_abs.join("bridge_plan.json");
+        let _ = fs::create_dir_all(&anchor_dir_abs);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&spans) {
+            let _ = fs::write(&bp_abs, bytes);
+            bridge_plan_path = Some(bp_abs.to_string_lossy().to_string());
+        }
+        if !bridge_clips.is_empty() {
+            let out_abs = resolve_workspace_path(root, out_raw);
+            match stitch_segments_with_bridges(&ffmpeg, &seg_specs, &bridge_clips, &out_abs, silent_wav_opt.as_deref()) {
+                Ok(res) => stitched_with_bridges = Some(res),
+                Err(e) => return CommandOutcome::err("assemble-segments", 1, false, e.to_string()),
+            }
+        }
+    }
+
+    let human = format!(
+        "assemble-segments mae-check: boundaries={} jumps={} (thr={:.2}) bridges_planned={} stitched={}",
+        reports.len(), jump_count, mae_threshold, spans.len(), stitched_with_bridges.is_some()
+    );
+    CommandOutcome::ok(
+        "assemble-segments",
+        opts.dry_run,
+        json!({
+            "status": if opts.dry_run { "dry_run" } else { "ok" },
+            "mae_threshold": mae_threshold, "mae_jump_count": jump_count,
+            "boundary_mae_reports": reports, "bridge_spans": spans,
+            "bridge_plan_path": bridge_plan_path, "extracted_anchors": extracted_anchors,
+            "stitched_with_bridges": stitched_with_bridges,
+        }),
+        human,
+    )
+}
 
 fn parse_tier_opt(raw: Option<String>) -> Result<QualityTier, String> {
     match raw.as_deref().map(str::trim) {
@@ -539,6 +673,17 @@ pub(crate) fn cmd_assemble_segments(
                 Ok(p) => p,
                 Err(e) => return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e),
             };
+            let detect_mae = match parse_bool_opt(args, "detect_mae_jumps", "--detect-mae-jumps") {
+                Ok(b) => b,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            };
+            let bridge_silent = match parse_bool_opt(args, "bridge_silent", "--bridge-silent") {
+                Ok(b) => b,
+                Err(e) => return CommandOutcome::err("assemble-segments", 2, opts.dry_run, e),
+            };
+            if detect_mae || bridge_silent {
+                return run_mae_and_bridge(root, &plan, args, &out_raw, opts);
+            }
             if let Some(ref sid) = shot_opt {
                 if let Err(e) = preflight_shot_for_stitch(root, &plan, sid) {
                     return CommandOutcome::err("assemble-segments", 1, opts.dry_run, e);

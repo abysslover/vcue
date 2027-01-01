@@ -17,6 +17,7 @@ pub mod still_image_graph_builder;
 pub mod store;
 pub mod task;
 pub mod time;
+pub mod tts_provider;
 
 pub use cluster::{ClusterDispatcher, ResolvedEndpoint, WorkloadKind};
 pub use comfyui_adapter::{
@@ -51,7 +52,13 @@ pub use model_dispatch::{
     ProductionPhase, ResolvedDropFile,
 };
 pub use models::{
-    ModelBackendKind, ModelCatalog, ModelProfile, ModelStage, MODELS_V1_FILENAME, SCHEMA_MODELS_V1,
+    default_still_providers, default_tts_providers, ModelBackendKind, ModelCatalog, ModelProfile,
+    ModelStage, StillProviderEntry, TtsProviderEntry, MODELS_V1_FILENAME, SCHEMA_MODELS_V1,
+};
+pub use tts_provider::{
+    build_tts_dry_run_plan, execute_tts_synth, resolve_synthesize_url, synthesize_mock_pcm16_wav,
+    validate_wav_header, TtsProviderKind, TtsSynthPlan, TtsSynthRequest, TtsSynthResult,
+    VoiceFxPreset, DEFAULT_TTS_SAMPLE_RATE, DEFAULT_TTS_TIMEOUT_SECS,
 };
 pub use queue::{
     is_forbidden_local_comfyui_url, list_jobs, CollectReport, CrashHook, CrashPoint,

@@ -1,4 +1,5 @@
 pub mod animatic;
+pub mod bridge_mae;
 pub mod ffmpeg_pipe;
 pub mod laplacian;
 pub mod pipeline;
@@ -16,6 +17,13 @@ mod synth_render;
 pub use animatic::{
     normalize_2d_clip_for_v2v, render_2d_animatic_mp4, split_keyframe_frame_counts,
     Animatic2DRequest, Animatic2DResult,
+};
+pub use bridge_mae::{
+    compute_frame_mae, detect_seam_mae_jumps, detect_video_boundary_mae, emit_bridge_anchor_pngs,
+    extract_video_frame_to_png, plan_silent_first_last_bridges, stitch_segments_with_bridges,
+    write_silent_pcm16_wav, BoundaryMaeReport, BridgeSegmentSpec, BridgeStitchResult,
+    SeamJumpEvent, SilentBridgeSpan, SilentWindow, DEFAULT_BRIDGE_FRAMES,
+    DEFAULT_MAE_JUMP_THRESHOLD,
 };
 pub use ffmpeg_pipe::{
     build_assemble_bt709_ledger_cmd, build_extract_bt709_png_ledger_cmd, check_cancelled,

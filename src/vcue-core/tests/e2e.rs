@@ -111,6 +111,8 @@ mod v4_r59_add_shot_cli;
 mod v4_r5_core_audit;
 #[path = "e2e/v4_r66_spatial_set_refs_cli.rs"]
 mod v4_r66_spatial_set_refs_cli;
+#[path = "e2e/v4_r77_tts_supertonic_and_mae_bridge.rs"]
+mod v4_r77_tts_supertonic_and_mae_bridge;
 #[path = "e2e/v4_r6_core_audit.rs"]
 mod v4_r6_core_audit;
 #[path = "e2e/v4_render_batch_queue_e2e.rs"]

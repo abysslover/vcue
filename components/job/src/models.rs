@@ -125,6 +125,63 @@ pub struct ModelProfile {
     pub workload_kind: WorkloadKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TtsProviderEntry {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default = "default_tts_voice_profile")]
+    pub voice_profile: String,
+    #[serde(default = "default_tts_fx_chain")]
+    pub fx_chain: String,
+    #[serde(default = "default_tts_sample_rate")]
+    pub sample_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillProviderEntry {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub default: bool,
+}
+
+fn default_tts_voice_profile() -> String { "default".to_string() }
+fn default_tts_fx_chain() -> String { "none".to_string() }
+fn default_tts_sample_rate() -> u32 { 48_000 }
+
+pub fn default_tts_providers() -> Vec<TtsProviderEntry> {
+    let entry = |id: &str, name: &str, vp: &str, fx: &str, def: bool| TtsProviderEntry {
+        id: id.into(), display_name: name.into(), voice_profile: vp.into(),
+        fx_chain: fx.into(), sample_rate: 48_000, endpoint: None, default: def,
+    };
+    vec![
+        entry("mock", "Mock Synthetic TTS", "default", "none", true),
+        entry("supertonic-3", "Supertonic-3", "god_deep_v1", "god_cathedral_v1", false),
+        entry("drop", "Local File Drop TTS", "default", "none", false),
+    ]
+}
+
+pub fn default_still_providers() -> Vec<StillProviderEntry> {
+    let entry = |id: &str, name: &str, mode: &str, def: bool| StillProviderEntry {
+        id: id.into(), display_name: name.into(), mode: Some(mode.into()), endpoint: None, default: def,
+    };
+    vec![
+        entry("p-image-oss", "P-Image OSS", "txt2img", true),
+        entry("qwen-edit", "Qwen Image Edit", "img_edit", false),
+        entry("ideogram-4.6", "Ideogram 4.6", "txt2img", false),
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelCatalog {
@@ -135,6 +192,10 @@ pub struct ModelCatalog {
     pub active_backend: ModelBackendKind,
     pub local_drop_dir: String,
     pub profiles: Vec<ModelProfile>,
+    #[serde(default = "default_tts_providers")]
+    pub tts_providers: Vec<TtsProviderEntry>,
+    #[serde(default = "default_still_providers")]
+    pub still_providers: Vec<StillProviderEntry>,
 }
 
 impl Default for ModelCatalog {
@@ -159,7 +220,21 @@ impl ModelCatalog {
             active_backend: ModelBackendKind::MockSynthetic,
             local_drop_dir: "drop_inbox".to_string(),
             profiles,
+            tts_providers: default_tts_providers(),
+            still_providers: default_still_providers(),
         }
+    }
+
+    pub fn tts_provider(&self, id: &str) -> Option<&TtsProviderEntry> {
+        self.tts_providers.iter().find(|p| p.id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn default_tts_provider(&self) -> Option<&TtsProviderEntry> {
+        self.tts_providers.iter().find(|p| p.default).or_else(|| self.tts_providers.first())
+    }
+
+    pub fn still_provider(&self, id: &str) -> Option<&StillProviderEntry> {
+        self.still_providers.iter().find(|p| p.id.eq_ignore_ascii_case(id))
     }
 
     pub fn load(path: impl AsRef<Path>) -> JobResult<Self> {
@@ -227,6 +302,21 @@ impl ModelCatalog {
                         stage, tier
                     )));
                 }
+            }
+        }
+        for p in &self.tts_providers {
+            if p.id.trim().is_empty() || p.sample_rate == 0 || contains_middle_dot(&p.id)
+                || contains_middle_dot(&p.display_name) || contains_middle_dot(&p.voice_profile)
+                || contains_middle_dot(&p.fx_chain)
+            {
+                return Err(JobError::Task(format!("invalid tts_provider entry '{}'", p.id)));
+            }
+        }
+        for p in &self.still_providers {
+            if p.id.trim().is_empty() || contains_middle_dot(&p.id)
+                || contains_middle_dot(&p.display_name)
+            {
+                return Err(JobError::Task(format!("invalid still_provider entry '{}'", p.id)));
             }
         }
         Ok(())

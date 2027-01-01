@@ -320,6 +320,21 @@ fn model_catalog_default_pre_gpu_roundtrip_and_validation() {
 }
 
 #[test]
+fn catalog_tts_and_still_providers_defaults_and_legacy_deser() {
+    let cat = ModelCatalog::default_pre_gpu();
+    let st3 = cat.tts_provider("supertonic-3").expect("supertonic-3");
+    assert_eq!((st3.fx_chain.as_str(), st3.sample_rate), ("god_cathedral_v1", 48_000));
+    for id in ["p-image-oss", "qwen-edit", "ideogram-4.6"] { assert!(cat.still_provider(id).is_some()); }
+    let mut legacy = serde_json::to_value(&cat).unwrap();
+    legacy.as_object_mut().unwrap().remove("tts_providers");
+    legacy.as_object_mut().unwrap().remove("still_providers");
+    let loaded: ModelCatalog = serde_json::from_value(legacy).expect("legacy deser");
+    assert_eq!(loaded, cat);
+    assert!(VoiceFxPreset::GodCathedralV1.ffmpeg_filtergraph(48_000).unwrap().contains("aecho="));
+    assert_eq!(TtsProviderKind::parse("supertonic-3").unwrap(), TtsProviderKind::Supertonic3);
+}
+
+#[test]
 fn phased_batch_production_planner_and_gpu_lock() {
     let project = sample_project_multi_tier();
     let mut catalog = ModelCatalog::default_pre_gpu();

@@ -7,7 +7,7 @@ use crate::v4_bgm_ops::{apply_bgm_plan_to_project, BgmPlanFile};
 use crate::v4_import::import_director_to_v4;
 use crate::v4_pipeline::{promote_shot_tier, run_production_phase, run_stage, StageRunRequest};
 use crate::v4_pipeline_audio::run_chapter_prefilter;
-use crate::v4_pipeline_backends::load_or_default_catalog;
+use crate::v4_pipeline_backends::{load_or_default_catalog, run_stage_tts_with_provider};
 use crate::v4_workflow::load_v4_workspace;
 use crate::v4_workspace_merge::{load_v4_workspace_for_merge, save_v4_workspace_pair_merging_disk};
 use serde_json::{json, Value};
@@ -197,15 +197,21 @@ pub(crate) fn cmd_models_status(root: &Path, opts: &DispatchOptions) -> CommandO
         "tier_count": QualityTier::ALL.len(),
         "profile_count": catalog.profiles.len(),
         "profiles": catalog.profiles,
+        "tts_providers": catalog.tts_providers,
+        "still_providers": catalog.still_providers,
     });
+    let tts_ids: Vec<&str> = catalog.tts_providers.iter().map(|p| p.id.as_str()).collect();
+    let still_ids: Vec<&str> = catalog.still_providers.iter().map(|p| p.id.as_str()).collect();
     let human = format!(
-        "models-status: {}x{}={} profiles | active_backend={:?} | allow_live_gpu={} | drop_dir={}",
+        "models-status: {}x{}={} profiles | active_backend={:?} | allow_live_gpu={} | drop_dir={} | tts=[{}] | still=[{}]",
         ModelStage::ALL.len(),
         QualityTier::ALL.len(),
         catalog.profiles.len(),
         catalog.active_backend,
         catalog.allow_live_gpu,
-        catalog.local_drop_dir
+        catalog.local_drop_dir,
+        tts_ids.join(","),
+        still_ids.join(","),
     );
     CommandOutcome::ok("models-status", opts.dry_run, data, human)
 }
@@ -360,6 +366,37 @@ pub(crate) fn cmd_run_stage(root: &Path, args: &Value, opts: &DispatchOptions) -
         .get("limit")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize);
+    let provider_opt = args.get("provider").and_then(|v| v.as_str());
+    let voice_profile_opt = args.get("voice_profile").and_then(|v| v.as_str());
+    let fx_opt = args.get("fx").and_then(|v| v.as_str());
+    let endpoint_opt = args.get("endpoint").and_then(|v| v.as_str());
+
+    let use_tts_provider = stage_opt == Some(ModelStage::TtsVoice)
+        && (provider_opt.is_some()
+            || voice_profile_opt.is_some()
+            || fx_opt.is_some()
+            || endpoint_opt.is_some());
+    if use_tts_provider && !matches!(provider_opt, Some("drop")) {
+        return match run_stage_tts_with_provider(
+            root,
+            shot_id.as_deref(),
+            tier_override,
+            max_items,
+            provider_opt,
+            voice_profile_opt,
+            fx_opt,
+            endpoint_opt,
+            opts.dry_run,
+        ) {
+            Ok((data, human)) => CommandOutcome::ok("run-stage", opts.dry_run, data, human),
+            Err(e) => CommandOutcome::err("run-stage", 1, opts.dry_run, e),
+        };
+    }
+    let backend_override = if matches!(provider_opt, Some("drop")) {
+        Some(ModelBackendKind::LocalFileDrop)
+    } else {
+        backend_override
+    };
 
     if opts.dry_run {
         let data = json!({
