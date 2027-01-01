@@ -471,6 +471,12 @@ impl WorkbenchState {
                 let w = self.theme_choice.word();
                 self.status_line = self.i18n.tf("status.theme_changed", &[("theme", w)]);
             }
+            Action::ToggleCinemaSubtitle => {
+                self.prefs.cinema_subtitle = !self.prefs.cinema_subtitle;
+                self.save_prefs_best_effort();
+                let k = if self.prefs.cinema_subtitle { "v0.subtitle.cinema_on" } else { "v0.subtitle.cinema_off" };
+                self.status_line = self.i18n.t(k).to_string();
+            }
             Action::CycleLanguage => self.action_cycle_language(),
             Action::NewBlankProject => self.action_new_blank_project(),
             Action::OpenProjectFolder => self.action_open_file_picker(FilePickerKind::ProjectFolder),

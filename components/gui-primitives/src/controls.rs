@@ -4,7 +4,7 @@ use crate::pixels::{blit, blit_clipped, rect, rect_border};
 pub use crate::text_edit_paint::{wrap_cols, TextFieldPaint, TextMoveKind, TextZone};
 use crate::{BORDER, FONT_PX};
 use cosmic_text::{
-    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
+    Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
 };
 use std::collections::HashMap;
 
@@ -56,6 +56,7 @@ pub enum Action {
     OpenSheetLightbox(usize, usize),
     CloseSheetLightbox,
     ToggleV0ShotChars,
+    ToggleCinemaSubtitle,
     ToggleVideoExpand,
     SelectCharacter(usize),
     SelectViewAngle(usize),
@@ -288,7 +289,7 @@ pub struct Controls {
     pub text_zones: Vec<TextZone>,
     pub text_scroll: HashMap<TextInputTarget, (f32, f32)>,
     labels: HashMap<(String, bool, u16), (Buffer, f32)>,
-    wrapped: HashMap<(String, bool, u16, u16), (Buffer, usize, f32)>,
+    wrapped: HashMap<(String, bool, u16, u16, bool), (Buffer, usize, f32, f32)>,
     pub scale: f32,
     pub font_px: f32,
     /// Number of unique `cosmic-text` shaping runs performed since startup.
@@ -316,17 +317,18 @@ impl Controls {
         self.font_px = fp;
     }
 
-    fn shape_wrapped_cached(
+    pub(crate) fn shape_wrapped_cached(
         &mut self,
         fs: &mut FontSystem,
         text: &str,
         bold: bool,
         size_pct: u16,
         max_w: f32,
-    ) -> &mut (Buffer, usize, f32) {
+        centered: bool,
+    ) -> &mut (Buffer, usize, f32, f32) {
         let clamped_w = max_w.max(24.0);
         let w_key = clamped_w.round().clamp(24.0, u16::MAX as f32) as u16;
-        let key = (text.to_string(), bold, size_pct, w_key);
+        let key = (text.to_string(), bold, size_pct, w_key, centered);
         let fp = if self.font_px <= 0.0 {
             FONT_PX
         } else {
@@ -343,12 +345,16 @@ impl Controls {
             let attrs = Attrs::new()
                 .family(Family::SansSerif)
                 .weight(if bold { Weight::BOLD } else { Weight::NORMAL });
-            b.set_text(safe_text.as_ref(), &attrs, Shaping::Advanced, None);
+            b.set_text(safe_text.as_ref(), &attrs, Shaping::Advanced, centered.then_some(Align::Center));
             b.shape_until_scroll(fs, false);
-            let lines = b.layout_runs().count().max(1);
-            let total_h = (lines as f32) * lh;
+            let (mut lines, mut max_line_w) = (0usize, 0.0f32);
+            for run in b.layout_runs() {
+                lines += 1;
+                max_line_w = max_line_w.max(run.line_w);
+            }
+            let total_h = (lines.max(1) as f32) * lh;
             *shapes += 1;
-            (b, lines, total_h)
+            (b, lines.max(1), total_h, max_line_w)
         })
     }
 
@@ -361,7 +367,7 @@ impl Controls {
         size_pct: u16,
         max_w: f32,
     ) -> (usize, f32) {
-        let entry = self.shape_wrapped_cached(fs, text, bold, size_pct, max_w);
+        let entry = self.shape_wrapped_cached(fs, text, bold, size_pct, max_w, false);
         (entry.1, entry.2)
     }
 
@@ -387,7 +393,7 @@ impl Controls {
         if y >= max_y || max_w <= 8.0 {
             return 0.0;
         }
-        let entry = self.shape_wrapped_cached(fs, text, bold, size_pct, max_w);
+        let entry = self.shape_wrapped_cached(fs, text, bold, size_pct, max_w, false);
         let consumed_h = entry.2;
         blit_clipped(
             &mut entry.0,

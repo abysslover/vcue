@@ -223,6 +223,7 @@ impl WorkbenchState {
             Action::Quit
                 | Action::ForceQuit
                 | Action::ToggleTheme
+                | Action::ToggleCinemaSubtitle
                 | Action::ToggleDiagnostics
                 | Action::CycleLanguage
                 | Action::OpenProjectFolder

@@ -782,5 +782,8 @@
   "v0.speaker.noah": "Noah",
   "v0.speaker.shem": "Shem",
   "v0.speaker.ham": "Ham",
-  "v0.speaker.japheth": "Japheth"
+  "v0.speaker.japheth": "Japheth",
+  "v0.subtitle.cinema_toggle": "Cinema Sub",
+  "v0.subtitle.cinema_on": "Cinema subtitles ON (centered / large)",
+  "v0.subtitle.cinema_off": "Cinema subtitles OFF (default style)"
 }

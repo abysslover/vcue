@@ -782,5 +782,8 @@
   "v0.speaker.noah": "노아",
   "v0.speaker.shem": "셈",
   "v0.speaker.ham": "함",
-  "v0.speaker.japheth": "야벳"
+  "v0.speaker.japheth": "야벳",
+  "v0.subtitle.cinema_toggle": "영화 자막",
+  "v0.subtitle.cinema_on": "영화 자막 켜짐 (가운데 정렬 / 크게)",
+  "v0.subtitle.cinema_off": "영화 자막 꺼짐 (기본 스타일)"
 }

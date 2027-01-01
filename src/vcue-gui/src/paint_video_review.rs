@@ -7,6 +7,7 @@
 //! 5. Review transport bar (Play/Pause, -1f/+1f, Full/Shot/Range, 1x..1/8x, In/Out/Clear, Jump, Copy Ref)
 
 use crate::paint_video_expand::{active_video_aspect, letterbox_aspect};
+use crate::speaker_palette::active_shot_speaker_color;
 use crate::state::{SeamLoopMode, WorkbenchState};
 use cosmic_text::{FontSystem, SwashCache};
 use vcue_core::{clean_user_facing_direction, ChapterTimeline, ReviewLoopMode};
@@ -394,7 +395,10 @@ pub(crate) fn paint_review_viewport(
     let vp = letterbox_aspect(preview_rect, active_video_aspect(state));
     state.v0.last_video_viewport_rect.set(Some(vp));
 
-    if let Some(frame) = state.current_proxy_frame() {
+    if let Some(frame) = state
+        .current_proxy_frame()
+        .or_else(|| state.playback_hold_proxy_frame())
+    {
         blit_rgb_scaled(
             buf,
             width,
@@ -590,6 +594,17 @@ pub(crate) fn paint_review_viewport(
         1,
         BORDER,
     );
+
+    if state.prefs.cinema_subtitle {
+        let subtitle = state.current_shot_subtitle_text();
+        if !subtitle.is_empty() {
+            let active_spk_col = state.current_shot().and_then(|shot| {
+                active_shot_speaker_color(&state.project, shot, state.playhead_frame, i18n.active_code())
+            });
+            let pct = ((vp[3] - vp[1]) * 0.36).clamp(116.0, 128.0) as u16;
+            controls.draw_cinema_subtitle(fs, swash, buf, width, height, vp, &subtitle, pct, 36.0, active_spk_col);
+        }
+    }
 
     // Bottom-left overlay pills inside viewport (Take tag + local 0-based frame + seam status)
     let cur_tid = state.compare_take_id.as_deref().unwrap_or("");

@@ -127,6 +127,7 @@ pub struct UserPrefs {
     pub last_project_dir: Option<String>,
     pub recent_plans: Vec<String>,
     pub blender_bin: Option<String>,
+    pub cinema_subtitle: bool,
 }
 
 impl Default for UserPrefs {
@@ -141,6 +142,7 @@ impl Default for UserPrefs {
             last_project_dir: None,
             recent_plans: Vec::new(),
             blender_bin: None,
+            cinema_subtitle: false,
         }
     }
 }
@@ -274,6 +276,8 @@ impl UserPrefs {
         out.push_str(",\n  \"recent_plans\": ");
         push_json_string_array(&mut out, &self.recent_plans, MAX_RECENT_PLANS);
         push_json_opt_field(&mut out, "blender_bin", self.blender_bin.as_deref());
+        out.push_str(",\n  \"cinema_subtitle\": ");
+        out.push_str(if self.cinema_subtitle { "true" } else { "false" });
         out.push_str("\n}\n");
         out
     }
@@ -333,6 +337,18 @@ impl UserPrefs {
                 }
                 "blender_bin" => {
                     prefs.blender_bin = parse_optional_string(&mut cur)?;
+                }
+                "cinema_subtitle" => {
+                    cur.skip_ws();
+                    if cur.bytes.get(cur.pos..cur.pos + 4) == Some(b"true") {
+                        cur.pos += 4;
+                        prefs.cinema_subtitle = true;
+                    } else if cur.bytes.get(cur.pos..cur.pos + 5) == Some(b"false") {
+                        cur.pos += 5;
+                        prefs.cinema_subtitle = false;
+                    } else {
+                        return Err(format!("expected boolean at byte {}", cur.pos));
+                    }
                 }
                 _ => {
                     cur.skip_value()?;

@@ -7,6 +7,7 @@ pub mod i18n;
 pub mod meters;
 pub mod pixels;
 pub mod prefs;
+pub mod subtitle_paint;
 pub mod text_edit_paint;
 pub mod theme;
 pub mod timeline_paint;

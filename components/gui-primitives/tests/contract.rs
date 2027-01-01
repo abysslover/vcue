@@ -3,6 +3,8 @@ use vcue_gui_primitives::{
     controls::{wrap_cols, Action, Controls},
     meters::{draw_gpu_slot, draw_mem_meter, GpuSlotSpec, MemLevel, MemMeterSpec},
     pixels::{blend, blit_rgb_scaled, rect},
+    prefs::UserPrefs,
+    subtitle_paint::compute_cinema_subtitle_box,
     theme::{self, Choice, Mode},
     timeline_paint::{
         draw_splice_anchors, draw_timeline_ruler, draw_vad_waveform, format_frame_tc, SegmentBar,
@@ -578,4 +580,91 @@ fn blit_rgb_scaled_exact_1to1_and_smooth_bilinear_interpolation() {
     for pair in row0.windows(2) {
         assert!(pair[0] <= pair[1], "bilinear ramp must be monotonic: {row0:?}");
     }
+}
+
+#[test]
+fn prefs_cinema_subtitle_default_roundtrip_and_backwards_compat() {
+    let def = UserPrefs::default();
+    assert!(!def.cinema_subtitle, "cinema_subtitle must default to false");
+
+    let mut on = UserPrefs::default();
+    on.cinema_subtitle = true;
+    let json_on = on.to_json();
+    assert!(json_on.contains("\"cinema_subtitle\": true"));
+    assert!(UserPrefs::parse_json(&json_on).unwrap().cinema_subtitle);
+
+    let json_off = def.to_json();
+    assert!(json_off.contains("\"cinema_subtitle\": false"));
+    assert!(!UserPrefs::parse_json(&json_off).unwrap().cinema_subtitle);
+
+    // Omitted field from older prefs.json must default to false.
+    let legacy = r#"{ "lang": "ko", "theme": "dark", "recent_projects": [], "recent_plans": [] }"#;
+    let parsed_legacy = UserPrefs::parse_json(legacy).unwrap();
+    assert!(!parsed_legacy.cinema_subtitle);
+}
+
+#[test]
+fn compute_cinema_subtitle_box_centers_and_clamps_strictly() {
+    let vp = [100.0, 50.0, 740.0, 410.0];
+    let vp_cx = (vp[0] + vp[2]) * 0.5;
+
+    for used_w in [20.0, 180.0, 420.0, 900.0] {
+        for bottom_inset in [0.0, 10.0, 36.0, 500.0] {
+            let b = compute_cinema_subtitle_box(vp, used_w, 26.0, bottom_inset);
+            let b_cx = (b[0] + b[2]) * 0.5;
+            assert!(
+                (b_cx - vp_cx).abs() <= 1.0,
+                "box center {b_cx} must match vp center {vp_cx} for used_w={used_w}"
+            );
+            assert!(b[0] >= vp[0] && b[2] <= vp[2], "box X out of vp bounds: {b:?}");
+            assert!(b[1] >= vp[1] && b[3] <= vp[3], "box Y out of vp bounds: {b:?}");
+        }
+    }
+
+    let b = compute_cinema_subtitle_box(vp, 200.0, 24.0, 12.0);
+    assert!((b[3] - (vp[3] - 12.0)).abs() <= 0.5);
+
+    // Tiny viewport stays strictly clamped.
+    let tiny = [10.0, 10.0, 50.0, 32.0];
+    let tb = compute_cinema_subtitle_box(tiny, 120.0, 40.0, 10.0);
+    assert!(tb[0] >= tiny[0] && tb[2] <= tiny[2] && tb[1] >= tiny[1] && tb[3] <= tiny[3]);
+}
+
+#[test]
+fn slide_toggle_and_draw_cinema_subtitle_render_and_cache() {
+    let mut fs = FontSystem::new();
+    let mut swash = SwashCache::new();
+    let mut controls = Controls::default();
+    let (w, h) = (640usize, 360usize);
+    let mut buf = vec![BACKGROUND; w * h];
+    controls.begin(1.0, 14.0);
+
+    let tw = controls.slide_toggle(
+        &mut fs,
+        &mut swash,
+        &mut buf,
+        w,
+        h,
+        20.0,
+        10.0,
+        26.0,
+        "영화 자막",
+        false,
+        Action::ToggleCinemaSubtitle,
+    );
+    assert!(tw > 50.0);
+    assert_eq!(controls.hit_at(25.0, 20.0), Some(Action::ToggleCinemaSubtitle));
+    assert_eq!(controls.hit_at(20.0 + tw - 5.0, 20.0), Some(Action::ToggleCinemaSubtitle));
+
+    let vp = [0.0, 40.0, 640.0, 360.0];
+    let b1 = controls
+        .draw_cinema_subtitle(&mut fs, &mut swash, &mut buf, w, h, vp, "빛이 있으라", 132, 12.0, Some(ACCENT_BLUE))
+        .expect("cinema box");
+    let shapes_after_first = controls.shapes;
+    let b2 = controls
+        .draw_cinema_subtitle(&mut fs, &mut swash, &mut buf, w, h, vp, "빛이 있으라", 132, 12.0, Some(ACCENT_BLUE))
+        .expect("cinema box");
+    assert_eq!(b1, b2);
+    assert_eq!(controls.shapes, shapes_after_first, "cinema subtitle must reuse wrapped cache");
+    assert!((((b1[0] + b1[2]) * 0.5) - 320.0).abs() <= 1.0);
 }

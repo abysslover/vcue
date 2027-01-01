@@ -190,6 +190,15 @@ pub(crate) fn paint_review_control_bars(
             fs, swash, buf, width, height, [bx, y, bx + mark_w, y + row_h],
             mark_lbl, ACCENT_AMBER, color_from_argb(0xFF0A_0D12), Action::MarkHere,
         );
+        bx += mark_w + 6.0;
+    }
+    let tog_lbl = i18n.t("v0.subtitle.cinema_toggle");
+    let tog_need = controls.width(fs, tog_lbl) * 0.84 + 48.0;
+    if bx + tog_need <= right_edge {
+        controls.slide_toggle(
+            fs, swash, buf, width, height, bx, y, row_h,
+            tog_lbl, state.prefs.cinema_subtitle, Action::ToggleCinemaSubtitle,
+        );
     }
 
     // Row 2: Range In/Out/Clear, Jump input + Go, Copy Ref, Undo/Redo/Save

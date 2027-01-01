@@ -308,33 +308,22 @@ fn paint_v0_viewport(
     // Live bottom subtitle overlay inside viewport (with active speaker accent stripe)
     if !subtitle.is_empty() {
         let active_spk_col = state.current_shot().and_then(|shot| {
-            active_shot_speaker_color(
-                &state.project,
-                shot,
-                state.playhead_frame,
-                i18n.active_code(),
-            )
+            active_shot_speaker_color(&state.project, shot, state.playhead_frame, i18n.active_code())
         });
-        let sub_max_w = (outer[2] - outer[0] - 32.0).max(120.0);
-        let (_, sub_h) = controls.measure_wrapped(fs, &subtitle, true, 96, sub_max_w);
-        let box_h = (sub_h + 10.0).min((outer[3] - outer[1]) * 0.34).max(26.0);
-        let sy0 = outer[3] - box_h - 6.0;
-        let sub_box: Rect = [outer[0] + 10.0, sy0, outer[2] - 10.0, outer[3] - 6.0];
-        let (sx, sy, sw, sh) = (
-            sub_box[0] as i32,
-            sub_box[1] as i32,
-            (sub_box[2] - sub_box[0]) as i32,
-            (sub_box[3] - sub_box[1]) as i32,
-        );
-        rect(buf, width, height, sx, sy, sw, sh, 0xFF0A_0D13);
-        rect_border(buf, width, height, sx, sy, sw, sh, 1, 0xFF28_3446);
-        if let Some(spk_col) = active_spk_col {
-            rect(buf, width, height, sx, sy, 4, sh, spk_col);
+        if state.prefs.cinema_subtitle {
+            let pct = ((vp[3] - vp[1]) * 0.34).clamp(124.0, 138.0) as u16;
+            controls.draw_cinema_subtitle(fs, swash, buf, width, height, vp, &subtitle, pct, 10.0, active_spk_col);
+        } else {
+            let sub_max_w = (outer[2] - outer[0] - 32.0).max(120.0);
+            let (_, sub_h) = controls.measure_wrapped(fs, &subtitle, true, 96, sub_max_w);
+            let box_h = (sub_h + 10.0).min((outer[3] - outer[1]) * 0.34).max(26.0);
+            let sub_box: Rect = [outer[0] + 10.0, outer[3] - box_h - 6.0, outer[2] - 10.0, outer[3] - 6.0];
+            let (sx, sy, sw, sh) = (sub_box[0] as i32, sub_box[1] as i32, (sub_box[2] - sub_box[0]) as i32, (sub_box[3] - sub_box[1]) as i32);
+            rect(buf, width, height, sx, sy, sw, sh, 0xFF0A_0D13);
+            rect_border(buf, width, height, sx, sy, sw, sh, 1, 0xFF28_3446);
+            if let Some(spk_col) = active_spk_col { rect(buf, width, height, sx, sy, 4, sh, spk_col); }
+            controls.text_wrapped(fs, swash, buf, width, height, sub_box[0] + 10.0, sub_box[1] + 4.0, sub_max_w - 8.0, sub_box[3] - 2.0, &subtitle, true, 96, color_from_argb(0xFFFF_FFFF));
         }
-        controls.text_wrapped(
-            fs, swash, buf, width, height, sub_box[0] + 10.0, sub_box[1] + 4.0,
-            sub_max_w - 8.0, sub_box[3] - 2.0, &subtitle, true, 96, color_from_argb(0xFFFF_FFFF),
-        );
     }
 
     rect_border(
@@ -602,19 +591,13 @@ fn paint_v0_controls_rows(
         } else {
             SURFACE_ALT
         };
-        controls.button(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            [bx, y0, bx + bw, y0 + row_h],
-            spd.label(),
-            bg,
-            color_from_argb(TEXT_PRIMARY),
-            Action::SetReviewSpeed(spd.code()),
-        );
+        controls.button(fs, swash, buf, width, height, [bx, y0, bx + bw, y0 + row_h], spd.label(), bg, color_from_argb(TEXT_PRIMARY), Action::SetReviewSpeed(spd.code()));
         bx += bw + 2.0;
+    }
+    let tog_lbl = i18n.t("v0.subtitle.cinema_toggle");
+    let tog_need = controls.width(fs, tog_lbl) * 0.84 + 48.0;
+    if bx + 4.0 + tog_need <= right_edge {
+        controls.slide_toggle(fs, swash, buf, width, height, bx + 4.0, y0, row_h, tog_lbl, state.prefs.cinema_subtitle, Action::ToggleCinemaSubtitle);
     }
 
     // Row 2: Shot Characters toggle, Copy Ref, Jump input + Go, clock, active BGM

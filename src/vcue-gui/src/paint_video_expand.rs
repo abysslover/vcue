@@ -12,6 +12,7 @@ use crate::paint_remarks::{
     REMARKS_BAR_HEIGHT,
 };
 use crate::paint_video_anchors::paint_file_picker_overlay;
+use crate::speaker_palette::active_shot_speaker_color;
 use crate::state::WorkbenchState;
 use crate::v4_bgm_actions::format_mm_ss;
 use cosmic_text::{FontSystem, SwashCache};
@@ -367,47 +368,22 @@ fn paint_expanded_viewport(
 
     // Live subtitle overlay near bottom of viewport.
     if !subtitle.is_empty() {
-        let sub_max_w = (vp[2] - vp[0] - 32.0).max(120.0);
-        let (_, sub_h) = controls.measure_wrapped(fs, &subtitle, true, 96, sub_max_w);
-        let box_h = (sub_h + 10.0).min((vp[3] - vp[1]) * 0.28).max(26.0);
-        let sy0 = vp[3] - box_h - 6.0;
-        let sub_box: Rect = [vp[0] + 10.0, sy0, vp[2] - 10.0, vp[3] - 6.0];
-        rect(
-            buf,
-            width,
-            height,
-            sub_box[0] as i32,
-            sub_box[1] as i32,
-            (sub_box[2] - sub_box[0]) as i32,
-            (sub_box[3] - sub_box[1]) as i32,
-            0xFF0A_0D13,
-        );
-        rect_border(
-            buf,
-            width,
-            height,
-            sub_box[0] as i32,
-            sub_box[1] as i32,
-            (sub_box[2] - sub_box[0]) as i32,
-            (sub_box[3] - sub_box[1]) as i32,
-            1,
-            0xFF28_3446,
-        );
-        controls.text_wrapped(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            sub_box[0] + 10.0,
-            sub_box[1] + 4.0,
-            sub_max_w - 8.0,
-            sub_box[3] - 2.0,
-            &subtitle,
-            true,
-            96,
-            color_from_argb(0xFFFF_FFFF),
-        );
+        let active_spk_col = state.current_shot().and_then(|shot| {
+            active_shot_speaker_color(&state.project, shot, state.playhead_frame, i18n.active_code())
+        });
+        if state.prefs.cinema_subtitle {
+            let pct = ((vp[3] - vp[1]) * 0.28).clamp(146.0, 166.0) as u16;
+            controls.draw_cinema_subtitle(fs, swash, buf, width, height, vp, &subtitle, pct, 16.0, active_spk_col);
+        } else {
+            let sub_max_w = (vp[2] - vp[0] - 32.0).max(120.0);
+            let (_, sub_h) = controls.measure_wrapped(fs, &subtitle, true, 96, sub_max_w);
+            let box_h = (sub_h + 10.0).min((vp[3] - vp[1]) * 0.28).max(26.0);
+            let sy0 = vp[3] - box_h - 6.0;
+            let sub_box: Rect = [vp[0] + 10.0, sy0, vp[2] - 10.0, vp[3] - 6.0];
+            rect(buf, width, height, sub_box[0] as i32, sub_box[1] as i32, (sub_box[2] - sub_box[0]) as i32, (sub_box[3] - sub_box[1]) as i32, 0xFF0A_0D13);
+            rect_border(buf, width, height, sub_box[0] as i32, sub_box[1] as i32, (sub_box[2] - sub_box[0]) as i32, (sub_box[3] - sub_box[1]) as i32, 1, 0xFF28_3446);
+            controls.text_wrapped(fs, swash, buf, width, height, sub_box[0] + 10.0, sub_box[1] + 4.0, sub_max_w - 8.0, sub_box[3] - 2.0, &subtitle, true, 96, color_from_argb(0xFFFF_FFFF));
+        }
     }
 
     rect_border(
@@ -693,19 +669,18 @@ fn paint_expanded_control_bar(
         let cur_sec = (state.current_global_frame() as f64) / fps_f;
         let tot_sec = (tl.total_frames() as f64) / fps_f;
         let clock_txt = format!("{} / {}", format_mm_ss(cur_sec), format_mm_ss(tot_sec));
-        controls.text_styled(
-            fs,
-            swash,
-            buf,
-            width,
-            height,
-            bx,
-            y0 + 4.0,
-            right_limit as i32,
-            &clock_txt,
-            true,
-            80,
-            color_from_argb(TEXT_PRIMARY),
+        let clock_w = controls.text_styled(
+            fs, swash, buf, width, height, bx, y0 + 4.0, right_limit as i32,
+            &clock_txt, true, 80, color_from_argb(TEXT_PRIMARY),
+        );
+        bx += clock_w + 10.0;
+    }
+    let tog_lbl = i18n.t("v0.subtitle.cinema_toggle");
+    let tog_need = controls.width(fs, tog_lbl) * 0.84 + 48.0;
+    if bx + tog_need <= right_limit {
+        controls.slide_toggle(
+            fs, swash, buf, width, height, bx, y0, (y1 - y0).max(20.0),
+            tog_lbl, state.prefs.cinema_subtitle, Action::ToggleCinemaSubtitle,
         );
     }
 }
