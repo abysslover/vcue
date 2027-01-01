@@ -123,6 +123,10 @@ pub struct ModelProfile {
     pub requires_keyframe_approval: bool,
     pub require_prefilter_pass: bool,
     pub workload_kind: WorkloadKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub min_vram_gib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub quant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub preferred_resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub source_provenance: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,16 +134,15 @@ pub struct ModelProfile {
 pub struct TtsProviderEntry {
     pub id: String,
     pub display_name: String,
-    #[serde(default = "default_tts_voice_profile")]
-    pub voice_profile: String,
-    #[serde(default = "default_tts_fx_chain")]
-    pub fx_chain: String,
-    #[serde(default = "default_tts_sample_rate")]
-    pub sample_rate: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub default: bool,
+    #[serde(default = "default_tts_voice_profile")] pub voice_profile: String,
+    #[serde(default = "default_tts_fx_chain")] pub fx_chain: String,
+    #[serde(default = "default_tts_sample_rate")] pub sample_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub endpoint: Option<String>,
+    #[serde(default)] pub default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub min_vram_gib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub quant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub preferred_resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub source_provenance: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,38 +150,43 @@ pub struct TtsProviderEntry {
 pub struct StillProviderEntry {
     pub id: String,
     pub display_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    #[serde(default)]
-    pub default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub endpoint: Option<String>,
+    #[serde(default)] pub default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub min_vram_gib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub quant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub preferred_resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub source_provenance: Option<String>,
 }
 
 fn default_tts_voice_profile() -> String { "default".to_string() }
 fn default_tts_fx_chain() -> String { "none".to_string() }
 fn default_tts_sample_rate() -> u32 { 48_000 }
+fn opt_s(s: &str) -> Option<String> { Some(s.to_string()) }
 
 pub fn default_tts_providers() -> Vec<TtsProviderEntry> {
-    let entry = |id: &str, name: &str, vp: &str, fx: &str, def: bool| TtsProviderEntry {
-        id: id.into(), display_name: name.into(), voice_profile: vp.into(),
-        fx_chain: fx.into(), sample_rate: 48_000, endpoint: None, default: def,
+    let e = |id: &str, name: &str, vp: &str, fx: &str, def: bool, vram: u32, q: Option<&str>, prov: Option<&str>| TtsProviderEntry {
+        id: id.into(), display_name: name.into(), voice_profile: vp.into(), fx_chain: fx.into(),
+        sample_rate: 48_000, endpoint: None, default: def, min_vram_gib: Some(vram),
+        quant: q.map(str::to_string), preferred_resolution: None, source_provenance: prov.map(str::to_string),
     };
     vec![
-        entry("mock", "Mock Synthetic TTS", "default", "none", true),
-        entry("supertonic-3", "Supertonic-3", "god_deep_v1", "god_cathedral_v1", false),
-        entry("drop", "Local File Drop TTS", "default", "none", false),
+        e("mock", "Mock Synthetic TTS", "default", "none", true, 0, None, None),
+        e("supertonic-3", "Supertonic-3", "god_deep_v1", "god_cathedral_v1", false, 4, Some("fp16"), Some("supertonic-3-builtin")),
+        e("drop", "Local File Drop TTS", "default", "none", false, 0, None, None),
     ]
 }
 
 pub fn default_still_providers() -> Vec<StillProviderEntry> {
-    let entry = |id: &str, name: &str, mode: &str, def: bool| StillProviderEntry {
+    let e = |id: &str, name: &str, mode: &str, def: bool, vram: u32, q: Option<&str>, prov: &str| StillProviderEntry {
         id: id.into(), display_name: name.into(), mode: Some(mode.into()), endpoint: None, default: def,
+        min_vram_gib: Some(vram), quant: q.map(str::to_string),
+        preferred_resolution: opt_s("1024x1024"), source_provenance: opt_s(prov),
     };
     vec![
-        entry("p-image-oss", "P-Image OSS", "txt2img", true),
-        entry("qwen-edit", "Qwen Image Edit", "img_edit", false),
-        entry("ideogram-4.6", "Ideogram 4.6", "txt2img", false),
+        e("p-image-oss", "P-Image OSS", "txt2img", true, 24, Some("w4a8"), "p-image-oss-builtin"),
+        e("qwen-edit", "Qwen Image Edit", "img_edit", false, 16, Some("fp8"), "qwen-edit-builtin"),
+        e("ideogram-4.6", "Ideogram 4.6", "txt2img", false, 0, None, "ideogram-4.6-api"),
     ]
 }
 
@@ -186,16 +194,14 @@ pub fn default_still_providers() -> Vec<StillProviderEntry> {
 #[serde(deny_unknown_fields)]
 pub struct ModelCatalog {
     pub schema: String,
-    #[serde(default)]
-    pub allow_live_gpu: bool,
-    #[serde(default)]
-    pub active_backend: ModelBackendKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub catalog_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub source_provenance: Option<String>,
+    #[serde(default)] pub allow_live_gpu: bool,
+    #[serde(default)] pub active_backend: ModelBackendKind,
     pub local_drop_dir: String,
     pub profiles: Vec<ModelProfile>,
-    #[serde(default = "default_tts_providers")]
-    pub tts_providers: Vec<TtsProviderEntry>,
-    #[serde(default = "default_still_providers")]
-    pub still_providers: Vec<StillProviderEntry>,
+    #[serde(default = "default_tts_providers")] pub tts_providers: Vec<TtsProviderEntry>,
+    #[serde(default = "default_still_providers")] pub still_providers: Vec<StillProviderEntry>,
 }
 
 impl Default for ModelCatalog {
@@ -216,6 +222,8 @@ impl ModelCatalog {
         }
         Self {
             schema: SCHEMA_MODELS_V1.to_string(),
+            catalog_version: opt_s("0.0.62"),
+            source_provenance: opt_s("vcue-builtin-defaults"),
             allow_live_gpu: false,
             active_backend: ModelBackendKind::MockSynthetic,
             local_drop_dir: "drop_inbox".to_string(),
@@ -304,10 +312,18 @@ impl ModelCatalog {
                 }
             }
         }
+        if self.catalog_version.as_deref().is_some_and(contains_middle_dot)
+            || self.source_provenance.as_deref().is_some_and(contains_middle_dot)
+        {
+            return Err(JobError::Task("catalog metadata contains forbidden U+00B7".to_string()));
+        }
         for p in &self.tts_providers {
             if p.id.trim().is_empty() || p.sample_rate == 0 || contains_middle_dot(&p.id)
                 || contains_middle_dot(&p.display_name) || contains_middle_dot(&p.voice_profile)
                 || contains_middle_dot(&p.fx_chain)
+                || p.quant.as_deref().is_some_and(contains_middle_dot)
+                || p.preferred_resolution.as_deref().is_some_and(contains_middle_dot)
+                || p.source_provenance.as_deref().is_some_and(contains_middle_dot)
             {
                 return Err(JobError::Task(format!("invalid tts_provider entry '{}'", p.id)));
             }
@@ -315,6 +331,9 @@ impl ModelCatalog {
         for p in &self.still_providers {
             if p.id.trim().is_empty() || contains_middle_dot(&p.id)
                 || contains_middle_dot(&p.display_name)
+                || p.quant.as_deref().is_some_and(contains_middle_dot)
+                || p.preferred_resolution.as_deref().is_some_and(contains_middle_dot)
+                || p.source_provenance.as_deref().is_some_and(contains_middle_dot)
             {
                 return Err(JobError::Task(format!("invalid still_provider entry '{}'", p.id)));
             }
@@ -764,5 +783,9 @@ fn build_default_profile(stage: ModelStage, tier: QualityTier) -> ModelProfile {
         requires_keyframe_approval,
         require_prefilter_pass,
         workload_kind,
+        min_vram_gib: Some(estimated_vram_gb),
+        quant: None,
+        preferred_resolution: (width > 0 && height > 0).then(|| format!("{width}x{height}")),
+        source_provenance: None,
     }
 }

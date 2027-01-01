@@ -322,16 +322,18 @@ fn model_catalog_default_pre_gpu_roundtrip_and_validation() {
 #[test]
 fn catalog_tts_and_still_providers_defaults_and_legacy_deser() {
     let cat = ModelCatalog::default_pre_gpu();
+    assert_eq!((cat.catalog_version.as_deref(), cat.source_provenance.as_deref()), (Some("0.0.62"), Some("vcue-builtin-defaults")));
     let st3 = cat.tts_provider("supertonic-3").expect("supertonic-3");
-    assert_eq!((st3.fx_chain.as_str(), st3.sample_rate), ("god_cathedral_v1", 48_000));
-    for id in ["p-image-oss", "qwen-edit", "ideogram-4.6"] { assert!(cat.still_provider(id).is_some()); }
+    assert_eq!((st3.fx_chain.as_str(), st3.sample_rate, st3.min_vram_gib), ("god_cathedral_v1", 48_000, Some(4)));
+    assert_eq!((cat.still_provider("p-image-oss").unwrap().min_vram_gib, cat.still_provider("qwen-edit").unwrap().min_vram_gib), (Some(24), Some(16)));
+    assert!(cat.still_provider("ideogram-4.6").is_some() && cat.profile(ModelStage::VideoShot, QualityTier::Highlight).unwrap().preferred_resolution.as_deref() == Some("1280x720"));
     let mut legacy = serde_json::to_value(&cat).unwrap();
-    legacy.as_object_mut().unwrap().remove("tts_providers");
-    legacy.as_object_mut().unwrap().remove("still_providers");
+    for k in ["tts_providers", "still_providers", "catalog_version", "source_provenance"] { legacy.as_object_mut().unwrap().remove(k); }
+    for p in legacy["profiles"].as_array_mut().unwrap() { for k in ["min_vram_gib", "quant", "preferred_resolution", "source_provenance"] { p.as_object_mut().unwrap().remove(k); } }
     let loaded: ModelCatalog = serde_json::from_value(legacy).expect("legacy deser");
-    assert_eq!(loaded, cat);
-    assert!(VoiceFxPreset::GodCathedralV1.ffmpeg_filtergraph(48_000).unwrap().contains("aecho="));
-    assert_eq!(TtsProviderKind::parse("supertonic-3").unwrap(), TtsProviderKind::Supertonic3);
+    assert!(loaded.catalog_version.is_none() && loaded.tts_provider("supertonic-3").is_some() && loaded.still_provider("p-image-oss").is_some());
+    assert_eq!(serde_json::from_value::<ModelCatalog>(serde_json::to_value(&cat).unwrap()).unwrap(), cat);
+    assert!(VoiceFxPreset::GodCathedralV1.ffmpeg_filtergraph(48_000).unwrap().contains("aecho=") && TtsProviderKind::parse("supertonic-3").unwrap() == TtsProviderKind::Supertonic3);
 }
 
 #[test]
