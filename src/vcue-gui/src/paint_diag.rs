@@ -1,4 +1,4 @@
-//! Diagnostics overlay drawer (`D` key / `Diagnostics (D)` button):
+//! Diagnostics overlay drawer (`D` key / `Diagnostics [d]` button):
 //! Keeps developer telemetry (live VmRSS / 100 MiB memguard bar, FrameRingBuffer bytes,
 //! schema/UUIDs, `H3 22f = 17+5`, Model Plugin Registry 7 stages x 3 tiers, external pre-filter
 //! plugin stubs, audio playback backend, cluster topology with `reserved-llm:gpu7` excluded, and

@@ -246,6 +246,17 @@ pub fn format_set_ref_summary(prov: &SetRefInheritanceReport) -> String {
     }
 }
 
+/// Optional helper returning a concise object-ref inheritance summary for CLI output.
+pub fn format_object_ref_summary(prov: &ObjectRefInheritanceReport) -> String {
+    if prov.suppressed {
+        "objects=suppressed".to_string()
+    } else if prov.inherited_object_ids.is_empty() {
+        "objects=none".to_string()
+    } else {
+        format!("objects=[{}]", prov.inherited_object_ids.join(","))
+    }
+}
+
 /// Resolves effective `(width, height)` for the selected still-image provider.
 /// For `PImageOss`, omitted explicit `--width`/`--height` uses `--mp` (`8` -> `3840x2176`, `4` -> `2720x1536`).
 pub fn resolve_effective_still_dims(

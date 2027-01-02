@@ -216,7 +216,7 @@
   "picker.empty_dir": "이 폴더에 일치하는 파일이나 하위 폴더가 없습니다.",
   "picker.dir_badge": "[폴더]",
   "diag.title": "진단 및 클러스터 작업 대기열",
-  "diag.close": "닫기(D)",
+  "diag.close": "닫기 [d]",
   "diag.refresh": "클러스터 새로고침",
   "diag.memory": "메모리 감시 (<= 100 MiB)",
   "diag.gpu_slots": "GPU 슬롯",

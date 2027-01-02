@@ -10,7 +10,9 @@ use crate::still_image_correction::{
     CorrectionPromptStyle, SingleLiveStillRequest,
 };
 use crate::v4_live_gpu::{discard_active_live_gpu_record, inspect_active_live_gpu_job};
-use crate::v4_still_set_refs::{format_set_ref_summary, parse_bbox_csv, split_set_ref_ids};
+use crate::v4_still_set_refs::{
+    format_object_ref_summary, format_set_ref_summary, parse_bbox_csv, split_set_ref_ids,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -109,6 +111,7 @@ const ALLOWED_LIVE_GPU_STILL_KEYS: &[&str] = &[
     "ref",
     "no_set_ref",
     "set_ref",
+    "no_object_ref",
     "provider",
     "profile",
     "upsample",
@@ -425,6 +428,10 @@ pub(crate) fn cmd_live_gpu_still(
         Ok(v) => split_set_ref_ids(v),
         Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
     };
+    let no_object_ref = match parse_bool_flag(args, "no_object_ref", "--no-object-ref") {
+        Ok(v) => v,
+        Err(e) => return CommandOutcome::err("live-gpu-still", 2, opts.dry_run, e),
+    };
     let provider_opt = match parse_nonempty_str_opt(args, "provider", "--provider", false) {
         Ok(Some(raw)) => match StillProviderKind::parse_strict(&raw) {
             Ok(p) => Some(p),
@@ -528,6 +535,7 @@ pub(crate) fn cmd_live_gpu_still(
     req.extra_refs = extra_refs;
     req.no_set_ref = no_set_ref;
     req.set_ref_ids = set_ref_ids;
+    req.no_object_ref = no_object_ref;
     req.mask_image = mask_opt;
     req.region_bbox = bbox_opt;
     req.shot_id = match parse_nonempty_str_opt(args, "shot", "--shot", false) {
@@ -584,10 +592,11 @@ pub(crate) fn cmd_live_gpu_still(
                 let graph_pretty = serde_json::to_string_pretty(&rep.workflow)
                     .unwrap_or_else(|_| "{}".into());
                 let human = format!(
-                    "live-gpu-still (dry-run): provider={} shot={:?} {} target={}:gpu{} endpoint={} {}x{} seed={}\n{}",
+                    "live-gpu-still (dry-run): provider={} shot={:?} {} {} target={}:gpu{} endpoint={} {}x{} seed={}\n{}",
                     rep.provider.as_str(),
                     rep.shot_id,
                     format_set_ref_summary(&rep.set_ref_provenance),
+                    format_object_ref_summary(&rep.object_ref_provenance),
                     rep.node_id,
                     rep.gpu_index,
                     rep.endpoint,
@@ -615,10 +624,11 @@ pub(crate) fn cmd_live_gpu_still(
     match submit_single_live_still_job(root, &req, cancel) {
         Ok(rep) => {
             let human = format!(
-                "live-gpu-still: provider={} candidate={:?} {} path={} {}x{} prompt_id={}",
+                "live-gpu-still: provider={} candidate={:?} {} {} path={} {}x{} prompt_id={}",
                 rep.provider.as_str(),
                 rep.candidate_id,
                 format_set_ref_summary(&rep.set_ref_provenance),
+                format_object_ref_summary(&rep.object_ref_provenance),
                 rep.image_rel_path,
                 rep.width,
                 rep.height,

@@ -295,3 +295,104 @@ fn objects_cli_dry_run_makes_no_writes() {
 
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn live_gpu_still_dry_run_inherits_linked_object_refs_and_honors_no_object_ref() {
+    use vcue_core::{add_shot_to_project, load_v4_workspace, save_v4_workspace_pair};
+    use vcue_job::ModelCatalog;
+    use vcue_model::{save_json_atomic, QualityTier, ENV_VCUE_GPU_POLICY_PATH};
+    use vcue_splice::{synthesize_keyframe_png, SynthTierStyle};
+
+    let _env_lock = crate::env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let prev_pol = std::env::var(ENV_VCUE_GPU_POLICY_PATH).ok();
+
+    let ws = temp_ws("still_obj_ref");
+    let root = ws.to_str().unwrap();
+    let policy_path = ws.join("gpu_policy.json");
+    fs::write(
+        &policy_path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "reserved_gpus": ["reserved-llm:gpu7"],
+            "approved_endpoint": "http://127.0.0.1:18299"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::env::set_var(ENV_VCUE_GPU_POLICY_PATH, &policy_path);
+
+    create_blank_v4_project(&ws, "Still Object Ref Chapter").expect("create blank workspace");
+    let mut cat = ModelCatalog::default_pre_gpu();
+    cat.allow_live_gpu = true;
+    save_json_atomic(ws.join("vcue_models.json"), &cat).unwrap();
+    let (mut proj, mut hist) = load_v4_workspace(&ws).expect("load ws");
+    let shot_idx = add_shot_to_project(
+        &mut proj,
+        &mut hist,
+        "S01",
+        24,
+        QualityTier::Standard,
+        "Rainy hut exterior",
+    );
+    let shot_id = proj.chapter.shot_ids[shot_idx].clone();
+    save_v4_workspace_pair(&ws, &proj, &hist).expect("save ws");
+
+    let ref_png = ws.join("lantern_master.png");
+    synthesize_keyframe_png(&ref_png, 128, 96, 17, SynthTierStyle::Standard).expect("ref png");
+    let base_png = ws.join("base_frame.png");
+    synthesize_keyframe_png(&base_png, 128, 96, 23, SynthTierStyle::Draft).expect("base png");
+
+    let add = run(&[
+        "objects", "add", "--root", root, "--id", "obj_lantern", "--name", "Brass Lantern",
+        "--category", "prop", "--json",
+    ]);
+    assert!(add.ok, "{}", add.human_text);
+    let add_ref = run(&[
+        "objects", "add-ref", "--root", root, "--id", "obj_lantern",
+        "--label", "lantern_front",
+        "--image", ref_png.to_str().unwrap(), "--json",
+    ]);
+    assert!(add_ref.ok, "{}", add_ref.human_text);
+    let lock = run(&["objects", "lock", "--root", root, "--id", "obj_lantern", "--json"]);
+    assert!(lock.ok, "{}", lock.human_text);
+    let link = run(&[
+        "objects", "link-shot", "--root", root, "--id", "obj_lantern", "--shot", &shot_id, "--json",
+    ]);
+    assert!(link.ok, "{}", link.human_text);
+
+    let inherited = run(&[
+        "live-gpu-still", "--root", root, "--shot", &shot_id,
+        "--image", base_png.to_str().unwrap(),
+        "--prompt", "Keep lantern lit on porch",
+        "--node", "gpu1", "--gpu", "0", "--dry-run", "--json",
+    ]);
+    assert!(inherited.ok, "{}", inherited.human_text);
+    assert_eq!(
+        inherited.data["report"]["object_ref_provenance"]["inherited_object_ids"],
+        serde_json::json!(["obj_lantern"])
+    );
+    assert_eq!(inherited.data["report"]["object_ref_provenance"]["suppressed"], false);
+    assert!(inherited.human_text.contains("objects=[obj_lantern]"), "{}", inherited.human_text);
+    assert_eq!(inherited.data["report"]["inputs"].as_array().unwrap().len(), 2);
+
+    let suppressed = run(&[
+        "live-gpu-still", "--root", root, "--shot", &shot_id,
+        "--image", base_png.to_str().unwrap(),
+        "--prompt", "Keep lantern lit on porch",
+        "--no-object-ref",
+        "--node", "gpu1", "--gpu", "0", "--dry-run", "--json",
+    ]);
+    assert!(suppressed.ok, "{}", suppressed.human_text);
+    assert_eq!(suppressed.data["report"]["object_ref_provenance"]["suppressed"], true);
+    assert_eq!(
+        suppressed.data["report"]["object_ref_provenance"]["inherited_object_ids"],
+        serde_json::json!([])
+    );
+    assert!(suppressed.human_text.contains("objects=suppressed"), "{}", suppressed.human_text);
+    assert_eq!(suppressed.data["report"]["inputs"].as_array().unwrap().len(), 1);
+
+    match prev_pol {
+        Some(v) => std::env::set_var(ENV_VCUE_GPU_POLICY_PATH, v),
+        None => std::env::remove_var(ENV_VCUE_GPU_POLICY_PATH),
+    }
+    let _ = fs::remove_dir_all(&ws);
+}

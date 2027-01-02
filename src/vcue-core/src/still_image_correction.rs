@@ -22,8 +22,8 @@ use crate::v4_live_gpu_lock::{
 use crate::v4_pipeline_backends::{load_or_default_catalog, resolve_workspace_path};
 use crate::v4_still_set_refs::{
     prepare_ideogram46_dry_run, prepare_still_comfy_payload, resolve_effective_still_dims,
-    resolve_shot_still_images, resolve_still_provider, submit_ideogram46_still,
-    PreparedStillPayload, SetRefInheritanceReport,
+    resolve_shot_still_images_with_objects, resolve_still_provider, submit_ideogram46_still,
+    ObjectRefInheritanceReport, PreparedStillPayload, SetRefInheritanceReport,
 };
 use crate::v4_workflow::{load_v4_workspace, save_v4_workspace_pair_unlocked};
 use crate::v4_workspace_merge::WorkspaceLockGuard;
@@ -72,6 +72,7 @@ pub struct SingleLiveStillRequest {
     pub extra_refs: Vec<PathBuf>,
     pub no_set_ref: bool,
     pub set_ref_ids: Vec<String>,
+    pub no_object_ref: bool,
     pub mask_image: Option<PathBuf>,
     pub region_bbox: Option<RegionBbox>,
 }
@@ -103,6 +104,7 @@ impl SingleLiveStillRequest {
             extra_refs: Vec::new(),
             no_set_ref: false,
             set_ref_ids: Vec::new(),
+            no_object_ref: false,
             mask_image: None,
             region_bbox: None,
         }
@@ -142,6 +144,8 @@ pub struct LiveStillDryRunReport {
     pub upsample: bool,
     #[serde(default)]
     pub set_ref_provenance: SetRefInheritanceReport,
+    #[serde(default)]
+    pub object_ref_provenance: ObjectRefInheritanceReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ideogram_request: Option<Ideogram46EditRequest>,
 }
@@ -168,6 +172,8 @@ pub struct LiveStillSubmitReport {
     pub upsample: bool,
     #[serde(default)]
     pub set_ref_provenance: SetRefInheritanceReport,
+    #[serde(default)]
+    pub object_ref_provenance: ObjectRefInheritanceReport,
 }
 
 struct PreflightCtx {
@@ -181,6 +187,7 @@ struct PreflightCtx {
     height: u32,
     images: Vec<PathBuf>,
     set_ref_provenance: SetRefInheritanceReport,
+    object_ref_provenance: ObjectRefInheritanceReport,
 }
 
 fn resolve_still_prompt(
@@ -244,7 +251,7 @@ fn validate_still_preflight(
         req.width,
         req.height,
     )?;
-    let resolved_imgs = resolve_shot_still_images(
+    let (resolved_imgs, object_ref_provenance) = resolve_shot_still_images_with_objects(
         workspace_dir,
         loaded_proj.as_ref(),
         req.shot_id.as_deref(),
@@ -252,6 +259,7 @@ fn validate_still_preflight(
         &req.extra_refs,
         req.no_set_ref,
         &req.set_ref_ids,
+        req.no_object_ref,
     )?;
     let resolved_out_abs = if let Some(ref out_p) = req.out_path {
         Some(validate_safe_user_output_path(
@@ -312,6 +320,7 @@ fn validate_still_preflight(
         height,
         images: resolved_imgs.images,
         set_ref_provenance: resolved_imgs.provenance,
+        object_ref_provenance,
     })
 }
 
@@ -373,6 +382,7 @@ pub fn dry_run_single_live_still_job(
             quant_profile: None,
             upsample: false,
             set_ref_provenance: ctx.set_ref_provenance,
+            object_ref_provenance: ctx.object_ref_provenance,
             ideogram_request: Some(ideo),
         });
     }
@@ -393,6 +403,7 @@ pub fn dry_run_single_live_still_job(
         quant_profile: (ctx.provider == StillProviderKind::PImageOss).then_some(ctx.quant_profile),
         upsample: ctx.provider == StillProviderKind::PImageOss && req.upsample,
         set_ref_provenance: ctx.set_ref_provenance,
+        object_ref_provenance: ctx.object_ref_provenance,
         ideogram_request: None,
     })
 }
@@ -745,5 +756,6 @@ pub fn submit_single_live_still_job(
         quant_profile: (ctx.provider == StillProviderKind::PImageOss).then_some(ctx.quant_profile),
         upsample: ctx.provider == StillProviderKind::PImageOss && req.upsample,
         set_ref_provenance: ctx.set_ref_provenance,
+        object_ref_provenance: ctx.object_ref_provenance,
     })
 }

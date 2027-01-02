@@ -216,7 +216,7 @@
   "picker.empty_dir": "No matching files or folders in this directory.",
   "picker.dir_badge": "[DIR]",
   "diag.title": "Diagnostics & Cluster Queue",
-  "diag.close": "Close (D)",
+  "diag.close": "Close [d]",
   "diag.refresh": "Refresh Cluster",
   "diag.memory": "Memory Guard (<= 100 MiB)",
   "diag.gpu_slots": "GPU Slots",

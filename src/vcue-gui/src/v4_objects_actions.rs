@@ -12,9 +12,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use vcue_core::{
     add_object, add_object_in_project, add_object_ref_image, create_object_gen_request,
-    default_object_profile, default_object_resolution, link_object_shot,
-    load_v4_workspace_recovering_history, toggle_object_lock, update_object_fields, AddObjectInput,
-    ObjectGenRequestInput, ObjectRefInput, OBJECT_GEN_PROVIDERS,
+    default_object_profile, default_object_resolution, find_lico_bin, link_object_shot,
+    load_v4_workspace_recovering_history, normalize_lico_session_name, toggle_object_lock,
+    update_object_fields, workspace_lico_request_id, AddObjectInput, ObjectGenRequestInput,
+    ObjectRefInput, OBJECT_GEN_PROVIDERS,
 };
 use vcue_gui_primitives::controls::{Action, FilePickerKind, TextInputTarget};
 use vcue_model::{FileRef, ObjectAsset, ObjectCategory, ObjectGenRequest, ObjectGenStatus};
@@ -84,9 +85,37 @@ fn default_object_template(cat: ObjectCategory, is_ko: bool, seq: usize) -> (&'s
     }
 }
 
+/// Build the canonical `lico session send` argument list matching `vcue_core::v4_lico_bridge`.
+fn lico_object_request_args(session: &str, request_id: &str) -> [String; 6] {
+    [
+        "session".to_string(),
+        "send".to_string(),
+        session.to_string(),
+        "-".to_string(),
+        "--request-id".to_string(),
+        request_id.to_string(),
+    ]
+}
+
+fn format_lico_object_request_message(
+    obj_id: &str,
+    obj_name: &str,
+    req_id: &str,
+    provider: &str,
+    resolution: &str,
+    prompt: &str,
+    job_rel_path: &str,
+) -> String {
+    format!(
+        "[VCUE Object Gen Request] {req_id}\nObject: {obj_name} ({obj_id})\nProvider: {provider} | Resolution: {resolution}\nJob JSON: {job_rel_path}\nPrompt: {prompt}"
+    )
+}
+
 /// Dispatch a concise object-generation request to a Lico session asynchronously without blocking
 /// the GUI thread or failing local job creation if the `lico` CLI is absent.
+#[allow(clippy::too_many_arguments)]
 fn spawn_lico_object_request_send(
+    workspace_dir: std::path::PathBuf,
     session: String,
     obj_id: String,
     obj_name: String,
@@ -96,14 +125,29 @@ fn spawn_lico_object_request_send(
     prompt: String,
     job_rel_path: String,
 ) {
-    let message = format!(
-        "[VCUE Object Gen Request] {req_id}\nObject: {obj_name} ({obj_id})\nProvider: {provider} | Resolution: {resolution}\nJob JSON: {job_rel_path}\nPrompt: {prompt}"
+    let Some(norm_session) = normalize_lico_session_name(&session) else {
+        return;
+    };
+    let scoped_req_id =
+        workspace_lico_request_id(&workspace_dir, &format!("{obj_id}_{req_id}"), 0);
+    let args = lico_object_request_args(&norm_session, &scoped_req_id);
+    let message = format_lico_object_request_message(
+        &obj_id,
+        &obj_name,
+        &req_id,
+        &provider,
+        &resolution,
+        &prompt,
+        &job_rel_path,
     );
     let _ = std::thread::Builder::new()
         .name("vcue-lico-obj-req".into())
         .spawn(move || {
-            let Ok(mut child) = Command::new("lico")
-                .args(["session", "send", &session, "-", "--request-id", &req_id])
+            let Some(lico_bin) = find_lico_bin() else {
+                return;
+            };
+            let Ok(mut child) = Command::new(lico_bin)
+                .args(&args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -526,9 +570,7 @@ impl WorkbenchState {
             .remarks
             .lico_session
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+            .and_then(normalize_lico_session_name);
 
         if self.is_demo {
             let next_n = obj.requests.len() + 1;
@@ -590,6 +632,7 @@ impl WorkbenchState {
                 if let Some(ref sess) = lico_session {
                     let job_rel = req.job_path.clone().unwrap_or_default();
                     spawn_lico_object_request_send(
+                        self.workspace_dir.clone(),
                         sess.clone(),
                         obj.id.clone(),
                         obj.name.clone(),
@@ -646,5 +689,42 @@ impl WorkbenchState {
             }
             Err(e) => self.status_line = e,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lico_object_request_args_match_bridge_contract() {
+        let ws = std::path::Path::new("ws_sample");
+        let norm = normalize_lico_session_name("@Shot-Art-Gen ").expect("normalized session");
+        let req_id = workspace_lico_request_id(ws, "obj_hut_01_req_0001", 0);
+        assert!(req_id.starts_with("vcue_"));
+        assert!(req_id.ends_with("_obj_hut_01_req_0001"));
+
+        let args = lico_object_request_args(&norm, &req_id);
+        assert_eq!(args[0], "session");
+        assert_eq!(args[1], "send");
+        assert_eq!(args[2], "Shot-Art-Gen");
+        assert_eq!(args[3], "-");
+        assert_eq!(args[4], "--request-id");
+        assert_eq!(args[5], req_id);
+
+        let msg = format_lico_object_request_message(
+            "obj_hut_01",
+            "Conical Hut",
+            "req_0001",
+            "qwen-edit",
+            "1024x1024",
+            "weathered timber hut",
+            "work/object_requests/obj_hut_01_req_0001.json",
+        );
+        assert!(msg.contains("[VCUE Object Gen Request] req_0001"));
+        assert!(msg.contains("Object: Conical Hut (obj_hut_01)"));
+        assert!(msg.contains("Provider: qwen-edit | Resolution: 1024x1024"));
+        assert!(msg.contains("Job JSON: work/object_requests/obj_hut_01_req_0001.json"));
+        assert!(msg.contains("Prompt: weathered timber hut"));
     }
 }

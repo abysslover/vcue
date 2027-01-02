@@ -386,5 +386,24 @@ fn header_tabs_no_overlap_and_shortcut_buttons_no_clip_ko_and_en() {
                 "[{lang}] Video button {key} ('{lbl}') clipped: width={got:.1} < need={need:.1}"
             );
         }
+
+        // 5. Diagnostics overlay close button uses bracketed [d] and fits cleanly
+        state.show_diagnostics = true;
+        let (mut dc, mut dfs) = render_collect(&state, 1280, 800);
+        let close_lbl = state.i18n.t("diag.close");
+        assert!(close_lbl.contains("[d]"), "[{lang}] diag.close missing [d]: {close_lbl}");
+        let got_close = dc
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.action == Action::ToggleDiagnostics)
+            .map(|h| h.rect[2] - h.rect[0])
+            .unwrap_or_else(|| panic!("[{lang}] missing diag.close button"));
+        let need_close = dc.width(&mut dfs, close_lbl) + 8.0;
+        assert!(
+            got_close + 0.5 >= need_close,
+            "[{lang}] diag.close ('{close_lbl}') clipped: width={got_close:.1} < need={need_close:.1}"
+        );
+        state.show_diagnostics = false;
     }
 }
