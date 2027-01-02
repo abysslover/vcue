@@ -67,6 +67,8 @@ pub(crate) fn paint_bgm_studio_panel(
             i18n.t("audio.bgm_main_track")
         )
     };
+    let bgm_gen_lbl = i18n.t("audio.generate_bgm_mock");
+    let bgm_gen_w = (controls.width(fs, bgm_gen_lbl) + 18.0).ceil().max(156.0);
     controls.text_styled(
         fs,
         swash,
@@ -75,7 +77,7 @@ pub(crate) fn paint_bgm_studio_panel(
         height,
         x,
         bounds[1] + 8.0,
-        (bounds[2] - 180.0) as i32,
+        (bounds[2] - bgm_gen_w - 20.0) as i32,
         &header_title,
         true,
         92,
@@ -87,8 +89,8 @@ pub(crate) fn paint_bgm_studio_panel(
         buf,
         width,
         height,
-        [bounds[2] - 168.0, bounds[1] + 6.0, bounds[2] - 12.0, bounds[1] + 28.0],
-        i18n.t("audio.generate_bgm_mock"),
+        [bounds[2] - bgm_gen_w - 12.0, bounds[1] + 6.0, bounds[2] - 12.0, bounds[1] + 28.0],
+        bgm_gen_lbl,
         ACCENT_BLUE,
         color_from_argb(TEXT_PRIMARY),
         Action::GenerateBgmMock,

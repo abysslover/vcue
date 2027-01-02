@@ -49,6 +49,8 @@ pub(crate) fn paint_sheets_tab(
     // Left: Character list + `+ Add Character`
     let cnt_s = state.project.sheets.len().to_string();
     let hdr = i18n.tf("characters.count", &[("count", &cnt_s)]);
+    let add_char_lbl = i18n.t("characters.add");
+    let add_char_w = (controls.width(fs, add_char_lbl) + 16.0).ceil().max(118.0);
     controls.text_styled(
         fs,
         swash,
@@ -57,7 +59,7 @@ pub(crate) fn paint_sheets_tab(
         height,
         left[0] + 12.0,
         left[1] + 10.0,
-        (left[2] - 134.0) as i32,
+        (left[2] - add_char_w - 16.0) as i32,
         &hdr,
         true,
         98,
@@ -69,8 +71,8 @@ pub(crate) fn paint_sheets_tab(
         buf,
         width,
         height,
-        [left[2] - 128.0, left[1] + 8.0, left[2] - 10.0, left[1] + 32.0],
-        i18n.t("characters.add"),
+        [left[2] - add_char_w - 10.0, left[1] + 8.0, left[2] - 10.0, left[1] + 32.0],
+        add_char_lbl,
         ACCENT_BLUE,
         color_from_argb(TEXT_PRIMARY),
         Action::AddCharacter,

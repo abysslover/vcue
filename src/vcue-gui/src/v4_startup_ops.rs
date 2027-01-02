@@ -140,6 +140,7 @@ impl WorkbenchState {
             bgm_ui: BgmUiState::default(),
             remarks: RemarksUiState::default(),
             v0: V0MainState::default(),
+            ux_keys: crate::click_hints::ShortcutUiState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.v0.async_io_enabled = true;

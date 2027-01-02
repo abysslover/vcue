@@ -582,16 +582,17 @@ fn paint_expanded_control_bar(
     bx += 4.0;
 
     let loop_code = state.review.review_loop_mode.code();
-    for (lbl, code) in [
+    for (raw_lbl, code) in [
         (i18n.t("video.review.badge_full"), 0u8),
         (i18n.t("video.review.badge_shot"), 1u8),
         (i18n.t("video.review.badge_range"), 2u8),
     ] {
-        let bw = (controls.width(fs, lbl) + 12.0).clamp(40.0, 62.0);
+        let active = loop_code == code;
+        let lbl = if active { format!("{raw_lbl} [r]") } else { raw_lbl.to_string() };
+        let bw = (controls.width(fs, &lbl) + 12.0).ceil().max(40.0);
         if bx + bw > right_limit {
             break;
         }
-        let active = loop_code == code;
         let bg = if active {
             if code == 2 { ACCENT_AMBER } else { ACCENT_BLUE }
         } else {
@@ -605,7 +606,7 @@ fn paint_expanded_control_bar(
             width,
             height,
             [bx, y0, bx + bw, y1],
-            lbl,
+            &lbl,
             bg,
             color_from_argb(ink),
             Action::SetReviewLoopMode(code),
@@ -642,11 +643,13 @@ fn paint_expanded_control_bar(
 
     let spd_code = state.review.review_speed.code();
     for spd in PlaybackSpeed::ALL {
-        let bw = (controls.width(fs, spd.label()) + 10.0).clamp(28.0, 44.0);
+        let active = spd.code() == spd_code;
+        let lbl = if active { format!("{} [v]", spd.label()) } else { spd.label().to_string() };
+        let bw = (controls.width(fs, &lbl) + 10.0).ceil().max(28.0);
         if bx + bw > right_limit {
             break;
         }
-        let bg = if spd.code() == spd_code {
+        let bg = if active {
             ACCENT_PURPLE
         } else {
             SURFACE_ALT
@@ -658,7 +661,7 @@ fn paint_expanded_control_bar(
             width,
             height,
             [bx, y0, bx + bw, y1],
-            spd.label(),
+            &lbl,
             bg,
             color_from_argb(TEXT_PRIMARY),
             Action::SetReviewSpeed(spd.code()),

@@ -394,7 +394,7 @@ pub(crate) fn paint_gen_request_panel(
     );
     let prov = state.objects_ui.provider();
     let prov_lbl = format!(
-        "{prov} ({} / {})",
+        "{prov} ({} / {}) [k]",
         default_object_profile(prov),
         default_object_resolution(prov)
     );

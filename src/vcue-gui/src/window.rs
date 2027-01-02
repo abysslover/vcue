@@ -6,10 +6,12 @@
 //! - Supports native Korean IME (`WindowEvent::Ime(Preedit/Commit/Disabled)`) and suppresses
 //!   single-key shortcuts whenever a text input or IME composition is active.
 
+use crate::click_hints::{handle_click_hint_key, HintKeyOutcome};
 use crate::paint::render_to_buffer;
 use crate::read_self_rss_kib;
 pub use crate::shortcuts::{
-    map_non_text_ime_shortcut, map_non_text_shortcut_key, NonTextImeShortcutGate,
+    map_non_text_ime_shortcut, map_non_text_shortcut_key, map_workbench_shortcut_key,
+    NonTextImeShortcutGate,
 };
 use crate::state::{WorkbenchState, WorkbenchTab};
 use cosmic_text::{FontSystem, SwashCache};
@@ -541,6 +543,7 @@ impl ApplicationHandler for VcueApp {
 
                 // Pressing Tab from anywhere jumps directly into the always-visible Remark input.
                 if !ctrl && !alt && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab)) {
+                    self.state.ux_keys.hints.deactivate();
                     if (self.state.project_loaded || self.state.is_demo)
                         && self.state.focused_text_input != Some(TextInputTarget::RemarkInput)
                     {
@@ -693,15 +696,26 @@ impl ApplicationHandler for VcueApp {
                 if matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Escape)) {
                     self.drag_mode = TimelineDrag::None;
                 }
-                let maybe_action = map_non_text_shortcut_key(
+                let maybe_action = match handle_click_hint_key(
+                    &mut self.state,
                     event.logical_key.as_ref(),
                     event.physical_key,
-                    self.state.active_tab,
-                    self.state.is_video_expanded(),
-                    self.state.project.chapter.fps,
-                    ctrl,
-                    alt,
-                );
+                ) {
+                    HintKeyOutcome::Dispatch(a) => Some(a),
+                    HintKeyOutcome::Consumed => {
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
+                    HintKeyOutcome::NotActive => map_workbench_shortcut_key(
+                        &self.state,
+                        event.logical_key.as_ref(),
+                        event.physical_key,
+                        ctrl,
+                        alt,
+                    ),
+                };
                 if let Some(act) = maybe_action {
                     let was_playing = self.state.playing;
                     if self.state.apply_action(act) {

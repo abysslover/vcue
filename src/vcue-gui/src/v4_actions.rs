@@ -502,6 +502,7 @@ impl WorkbenchState {
                 if !self.apply_text_cursor_action(other.clone()) && !self.apply_v0_action(other.clone())
                     && !self.apply_review_action(other.clone()) && !self.apply_bgm_action(other.clone())
                     && !self.apply_remarks_action(other.clone()) && !self.apply_object_action(other.clone())
+                    && !self.apply_shortcut_action(other.clone())
                 { let _ = self.apply_blocking_action(other); }
             }
         }
@@ -569,6 +570,7 @@ impl WorkbenchState {
 
     fn action_cancel_active(&mut self) {
         self.pending_quit_confirm = false;
+        if self.cancel_shortcut_ui() { return; }
         if self.focused_text_input.is_some() {
             self.action_blur_text_input();
             return;

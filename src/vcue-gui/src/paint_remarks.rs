@@ -103,7 +103,7 @@ pub(crate) fn paint_remarks_bar(
         i18n.tf("remarks.drawer_btn", &[("count", &cnt_s)])
     };
     let about_lbl = i18n.t(state.remarks.selected_about.i18n_key());
-    let about_w = (controls.width(fs, about_lbl) + 16.0).clamp(52.0, 82.0);
+    let about_w = (controls.width(fs, about_lbl) + 16.0).ceil().max(58.0);
     let about_rect: Rect = [
         tag_rect[2] + 6.0,
         bounds[1] + 6.0,
@@ -132,8 +132,9 @@ pub(crate) fn paint_remarks_bar(
         color_from_argb(about_fg),
         Action::CycleRemarkAbout,
     );
-    let drawer_w = (controls.width(fs, &drawer_lbl) + 20.0).clamp(108.0, 200.0);
-    let send_w = 96.0;
+    let send_lbl = i18n.t("remarks.send");
+    let drawer_w = (controls.width(fs, &drawer_lbl) + 18.0).ceil().max(114.0);
+    let send_w = (controls.width(fs, send_lbl) + 18.0).ceil().max(96.0);
     let drawer_x = bounds[2] - drawer_w - 6.0;
     let send_x = drawer_x - send_w - 6.0;
 
@@ -142,9 +143,9 @@ pub(crate) fn paint_remarks_bar(
     let aux_w = if lico_focused || allow_manual { 22.0 } else { 0.0 };
     let aux_gap = if aux_w > 0.0 { 2.0 } else { 0.0 };
     let lico_box_w = if bounds[2] - bounds[0] >= 1000.0 {
-        148.0
+        176.0
     } else {
-        92.0
+        118.0
     };
     let lico_cluster_x1 = send_x - 6.0;
     let lico_box_x1 = lico_cluster_x1 - aux_w - aux_gap;
@@ -231,8 +232,8 @@ pub(crate) fn paint_remarks_bar(
                     .and_then(|cat| cat.entries.iter().find(|e| e.id == sess))
                     .map(|e| e.display_label(true));
                 match friendly {
-                    Some(lbl) => format!("Lico: {lbl} {chevron}"),
-                    None => format!("Lico: {sess} {chevron}"),
+                    Some(lbl) => format!("Lico: {lbl} [u] {chevron}"),
+                    None => format!("Lico: {sess} [u] {chevron}"),
                 }
             }
             _ => format!("{} {chevron}", i18n.t("remarks.lico_picker.select_btn")),
@@ -328,10 +329,21 @@ pub(crate) fn paint_remarks_bar(
         1,
         if focused { ACCENT_AMBER } else { BORDER },
     );
+    let tab_badge = i18n.t("remarks.tab_hint");
+    let tab_badge_w = if !focused {
+        (controls.width(fs, tab_badge) * 0.74 + 10.0).ceil().max(38.0)
+    } else {
+        0.0
+    };
+    let text_box_rect: Rect = if !focused && input_rect[2] - input_rect[0] > tab_badge_w + 90.0 {
+        [input_rect[0], input_rect[1], input_rect[2] - tab_badge_w - 6.0, input_rect[3]]
+    } else {
+        input_rect
+    };
     let (rem_cur, rem_sel) =
         state.text_cursor_for_paint(TextInputTarget::RemarkInput, &state.remarks.input_text);
     let has_newline = state.remarks.input_text.contains('\n');
-    let avail_text_w = (input_rect[2] - input_rect[0] - 16.0).max(40.0);
+    let avail_text_w = (text_box_rect[2] - text_box_rect[0] - 16.0).max(40.0);
     let flat_preview = has_newline.then(|| state.remarks.input_text.replace('\n', " / "));
     if has_newline && focused {
         controls.text_styled(
@@ -340,9 +352,9 @@ pub(crate) fn paint_remarks_bar(
             buf,
             width,
             height,
-            input_rect[0] + 8.0,
-            input_rect[1] + 5.0,
-            (input_rect[2] - 6.0) as i32,
+            text_box_rect[0] + 8.0,
+            text_box_rect[1] + 5.0,
+            (text_box_rect[2] - 6.0) as i32,
             flat_preview.as_deref().unwrap_or(""),
             true,
             82,
@@ -358,7 +370,7 @@ pub(crate) fn paint_remarks_bar(
             height,
             TextFieldPaint {
                 target: TextInputTarget::RemarkInput,
-                box_rect: input_rect,
+                box_rect: text_box_rect,
                 pad_x: 8.0,
                 pad_y: 5.0,
                 raw_text: &state.remarks.input_text,
@@ -380,6 +392,28 @@ pub(crate) fn paint_remarks_bar(
                 register_hit: true,
             },
         );
+    }
+    if !focused && input_rect[2] - input_rect[0] > tab_badge_w + 90.0 {
+        let bx0 = input_rect[2] - tab_badge_w - 4.0;
+        let by0 = input_rect[1] + 4.0;
+        let bh = (input_rect[3] - input_rect[1] - 8.0).max(16.0);
+        rect(buf, width, height, bx0 as i32, by0 as i32, tab_badge_w as i32, bh as i32, 0xFF2D_2212);
+        rect_border(buf, width, height, bx0 as i32, by0 as i32, tab_badge_w as i32, bh as i32, 1, ACCENT_AMBER);
+        controls.text_styled(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            bx0 + 5.0,
+            by0 + 2.0,
+            (bx0 + tab_badge_w - 2.0) as i32,
+            tab_badge,
+            true,
+            72,
+            color_from_argb(ACCENT_AMBER),
+        );
+        controls.target(input_rect, Action::FocusTextInput(TextInputTarget::RemarkInput));
     }
     if focused
         && !state.remarks.show_drawer
@@ -465,7 +499,7 @@ pub(crate) fn paint_remarks_bar(
         width,
         height,
         [send_x, bounds[1] + 5.0, send_x + send_w, bounds[3] - 5.0],
-        i18n.t("remarks.send"),
+        send_lbl,
         ACCENT_BLUE,
         color_from_argb(TEXT_PRIMARY),
         Action::SubmitRemark,

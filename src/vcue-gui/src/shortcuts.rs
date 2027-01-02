@@ -5,11 +5,12 @@
 //! - `WindowEvent::KeyboardInput` with Korean Jamo (`"ㄹ"`, `"ㅇ"`, ...) or a physical `KeyCode`, or
 //! - fallback `WindowEvent::Ime(Preedit/Commit)` carrying a single Jamo or ASCII character.
 
+use crate::click_hints::{handle_click_hint_ime, HintKeyOutcome};
 use crate::state::{WorkbenchState, WorkbenchTab};
 use std::time::{Duration, Instant};
-use vcue_gui_primitives::controls::{Action, TextInputTarget};
+use vcue_gui_primitives::controls::{Action, FilePickerKind, TextInputTarget};
 use winit::event::Ime;
-use winit::keyboard::{Key, KeyCode, NativeKeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, NativeKeyCode, PhysicalKey};
 
 /// Window within which a `Commit(c)` following `Preedit(c)` is treated as the same keystroke.
 pub const NON_TEXT_IME_DEDUP_WINDOW: Duration = Duration::from_millis(250);
@@ -49,14 +50,24 @@ impl NonTextImeShortcutGate {
                     return None;
                 }
                 let ch = single_char(txt)?;
-                let action = map_non_text_ime_shortcut(
-                    txt,
-                    state.active_tab,
-                    state.is_video_expanded(),
-                    state.project.chapter.fps,
-                    ctrl,
-                    alt,
-                )?;
+                let action = if state.ux_keys.hints.active {
+                    match handle_click_hint_ime(state, txt) {
+                        HintKeyOutcome::Dispatch(a) => Some(a),
+                        HintKeyOutcome::Consumed => {
+                            self.last_preedit = Some((ch, Instant::now()));
+                            return None;
+                        }
+                        HintKeyOutcome::NotActive => None,
+                    }
+                } else {
+                    map_workbench_shortcut_key(
+                        state,
+                        Key::Character(txt),
+                        PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                        ctrl,
+                        alt,
+                    )
+                }?;
                 self.last_preedit = Some((ch, Instant::now()));
                 Some(action)
             }
@@ -72,11 +83,16 @@ impl NonTextImeShortcutGate {
                         return None;
                     }
                 }
-                map_non_text_ime_shortcut(
-                    txt,
-                    state.active_tab,
-                    state.is_video_expanded(),
-                    state.project.chapter.fps,
+                if state.ux_keys.hints.active {
+                    return match handle_click_hint_ime(state, txt) {
+                        HintKeyOutcome::Dispatch(a) => Some(a),
+                        HintKeyOutcome::Consumed | HintKeyOutcome::NotActive => None,
+                    };
+                }
+                map_workbench_shortcut_key(
+                    state,
+                    Key::Character(txt),
+                    PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
                     ctrl,
                     alt,
                 )
@@ -96,7 +112,7 @@ fn single_char(text: &str) -> Option<char> {
 }
 
 /// Map a standard Korean 2-beolsik Jamo character to its underlying QWERTY ASCII key.
-fn hangul_2beolsik_to_ascii(ch: char) -> Option<char> {
+pub(crate) fn hangul_2beolsik_to_ascii(ch: char) -> Option<char> {
     match ch {
         'ㅂ' | 'ㅃ' => Some('q'),
         'ㅈ' | 'ㅉ' => Some('w'),
@@ -129,7 +145,7 @@ fn hangul_2beolsik_to_ascii(ch: char) -> Option<char> {
 }
 
 /// Map physical QWERTY key codes used by workbench shortcuts to lowercase ASCII equivalents.
-fn physical_key_to_ascii(physical_key: PhysicalKey) -> Option<char> {
+pub(crate) fn physical_key_to_ascii(physical_key: PhysicalKey) -> Option<char> {
     let PhysicalKey::Code(code) = physical_key else {
         return None;
     };
@@ -160,6 +176,7 @@ fn physical_key_to_ascii(physical_key: PhysicalKey) -> Option<char> {
         KeyCode::KeyX => Some('x'),
         KeyCode::KeyY => Some('y'),
         KeyCode::KeyZ => Some('z'),
+        KeyCode::Digit0 => Some('0'),
         KeyCode::Digit1 => Some('1'),
         KeyCode::Digit2 => Some('2'),
         KeyCode::Digit3 => Some('3'),
@@ -170,13 +187,16 @@ fn physical_key_to_ascii(physical_key: PhysicalKey) -> Option<char> {
         KeyCode::Digit8 => Some('8'),
         KeyCode::BracketLeft => Some('['),
         KeyCode::BracketRight => Some(']'),
+        KeyCode::Slash => Some('/'),
+        KeyCode::Comma => Some(','),
+        KeyCode::Period => Some('.'),
         _ => None,
     }
 }
 
 /// Resolve a logical/physical key pair into a canonical shortcut character while preserving exact
-/// shifted ASCII punctuation (so e.g. `'{'` never falls back to `'['`).
-fn shortcut_char(logical_key: &Key<&str>, physical_key: PhysicalKey) -> Option<char> {
+/// shifted ASCII punctuation (so e.g. `'{'` never falls back to `'['` and `'?'` never to `'/'`).
+pub(crate) fn shortcut_char(logical_key: &Key<&str>, physical_key: PhysicalKey) -> Option<char> {
     match logical_key {
         Key::Character("\u{1a}") => Some('z'),
         Key::Character(s) => match single_char(s) {
@@ -215,6 +235,153 @@ pub fn map_non_text_ime_shortcut(
     )
 }
 
+/// Context-aware shortcut mapper for the full VCUE workbench (Shortcut Help modal, Remarks
+/// Board drawer, all 8 tabs, Watch/Video review controls, and global keys).
+pub fn map_workbench_shortcut_key(
+    state: &WorkbenchState,
+    logical_key: Key<&str>,
+    physical_key: PhysicalKey,
+    ctrl: bool,
+    alt: bool,
+) -> Option<Action> {
+    if state.ux_keys.show_shortcut_help {
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            return Some(Action::CancelActive);
+        }
+        if !ctrl && !alt {
+            if matches!(logical_key, Key::Named(NamedKey::F1))
+                || shortcut_char(&logical_key, physical_key) == Some('?')
+            {
+                return Some(Action::ToggleShortcutHelp);
+            }
+        }
+        return None;
+    }
+
+    if state.remarks.show_drawer {
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+            return Some(Action::CancelActive);
+        }
+        if !ctrl && !alt && matches!(logical_key, Key::Named(NamedKey::F1)) {
+            return Some(Action::ToggleShortcutHelp);
+        }
+        if !ctrl && !alt {
+            if let Some(ch) = shortcut_char(&logical_key, physical_key) {
+                let expanded = state.remarks.expanded_remark;
+                return match ch {
+                    '/' => Some(Action::ToggleClickHints),
+                    '?' => Some(Action::ToggleShortcutHelp),
+                    'b' => Some(Action::ToggleRemarksDrawer),
+                    '1' => Some(Action::SetRemarksBoardFilter(0)),
+                    '2' => Some(Action::SetRemarksBoardFilter(1)),
+                    '3' => Some(Action::SetRemarksBoardFilter(2)),
+                    '4' => Some(Action::SetRemarksBoardFilter(3)),
+                    '5' => Some(Action::SetRemarksBoardFilter(4)),
+                    '6' => Some(Action::SetRemarksBoardFilter(5)),
+                    'r' => Some(Action::RefreshRemarks),
+                    'w' => expanded.map(Action::WatchRemarkRange),
+                    'v' => expanded.map(Action::CarryForwardRemark),
+                    'x' => expanded.map(Action::ResolveRemark),
+                    'e' => expanded.map(Action::RetryRemarkLico),
+                    _ => None,
+                };
+            }
+        }
+        return None;
+    }
+
+    if !ctrl && !alt && !state.is_video_expanded() && !state.show_diagnostics {
+        if let Some(ch) = shortcut_char(&logical_key, physical_key) {
+            let tab_action = match state.active_tab {
+                WorkbenchTab::Chapter => match ch {
+                    'n' => Some(Action::AddShot),
+                    'e' => Some(Action::AddLine),
+                    'w' => Some(Action::OpenFilePicker(FilePickerKind::Script)),
+                    'j' => Some(Action::NextWorkflowStep),
+                    _ => None,
+                },
+                WorkbenchTab::Characters => match ch {
+                    'n' => Some(Action::AddCharacter),
+                    'e' => Some(Action::GenerateSheetMock(state.selected_sheet)),
+                    'w' => Some(Action::EditSheetFork),
+                    'x' => Some(Action::ToggleSheetLock),
+                    'j' => Some(Action::NextWorkflowStep),
+                    _ => None,
+                },
+                WorkbenchTab::Objects => match ch {
+                    'n' => Some(Action::AddObject(0)),
+                    'w' => Some(Action::AddObject(1)),
+                    'e' => Some(Action::AddObject(2)),
+                    'v' => Some(Action::CycleObjectCategory),
+                    'x' => Some(Action::ToggleObjectLock),
+                    'r' => Some(Action::LinkObjectCurrentShot),
+                    'p' => Some(Action::ImportObjectRefImage),
+                    'k' => Some(Action::CycleObjectProvider),
+                    'g' => Some(Action::RequestObjectGeneration),
+                    'j' => Some(Action::NextWorkflowStep),
+                    _ => None,
+                },
+                WorkbenchTab::Blocking => match ch {
+                    'n' => Some(Action::OpenFilePicker(FilePickerKind::BlockingKeyframe)),
+                    'p' => Some(Action::ToggleBlockingPanZoom),
+                    'r' => Some(Action::RenderBlockingAnimatic2D),
+                    'e' => Some(Action::OpenFilePicker(FilePickerKind::BlockingClipMp4)),
+                    'w' => Some(Action::AddBlockingChar),
+                    'h' => Some(Action::ToggleBlockingRainbow),
+                    'j' => Some(Action::NextWorkflowStep),
+                    _ => None,
+                },
+                WorkbenchTab::Sound => match ch {
+                    'n' => Some(Action::AddLine),
+                    'x' => Some(Action::DeleteLine(state.selected_line)),
+                    'p' => Some(Action::OpenFilePicker(FilePickerKind::VoiceWav)),
+                    'e' => Some(Action::GenerateVoiceMock(state.selected_line)),
+                    'r' => Some(Action::RunAudioPrefilter),
+                    'v' => Some(Action::ToggleAudioOutput),
+                    'w' => Some(Action::GenerateBgmMock),
+                    'j' => Some(Action::NextWorkflowStep),
+                    _ => None,
+                },
+                WorkbenchTab::Export => match ch {
+                    'w' => Some(Action::ExportDraftPreview),
+                    'e' => Some(Action::ExportChapter),
+                    'r' => Some(Action::QueueComfyUiDryRun),
+                    _ => None,
+                },
+                WorkbenchTab::Main | WorkbenchTab::Video => None,
+            };
+            if tab_action.is_some() {
+                return tab_action;
+            }
+        } else {
+            let nav_action = match (&logical_key, state.active_tab) {
+                (Key::Named(NamedKey::ArrowUp), WorkbenchTab::Chapter | WorkbenchTab::Blocking | WorkbenchTab::Export) => {
+                    Some(Action::StepShot(-1))
+                }
+                (Key::Named(NamedKey::ArrowDown), WorkbenchTab::Chapter | WorkbenchTab::Blocking | WorkbenchTab::Export) => {
+                    Some(Action::StepShot(1))
+                }
+                (Key::Named(NamedKey::ArrowUp), WorkbenchTab::Sound) => Some(Action::StepLine(-1)),
+                (Key::Named(NamedKey::ArrowDown), WorkbenchTab::Sound) => Some(Action::StepLine(1)),
+                _ => None,
+            };
+            if nav_action.is_some() {
+                return nav_action;
+            }
+        }
+    }
+
+    map_non_text_shortcut_key(
+        logical_key,
+        physical_key,
+        state.active_tab,
+        state.is_video_expanded(),
+        state.project.chapter.fps,
+        ctrl,
+        alt,
+    )
+}
+
 /// Map a non-text keyboard shortcut press to an `Action`.
 ///
 /// `F` toggles in-window video pane expansion (`Action::ToggleVideoExpand`) and NEVER
@@ -231,8 +398,10 @@ pub fn map_non_text_shortcut_key(
     alt: bool,
 ) -> Option<Action> {
     if let Some(ch) = shortcut_char(&logical_key, physical_key) {
+        let in_watch_video = matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video);
         return match ch {
             'f' if !ctrl && !alt => Some(Action::ToggleVideoExpand),
+            '0' if !ctrl && !alt => Some(Action::SelectTab(0)),
             '1' => Some(Action::SelectTab(0)),
             '2' => Some(Action::SelectTab(1)),
             '3' => Some(Action::SelectTab(2)),
@@ -241,26 +410,37 @@ pub fn map_non_text_shortcut_key(
             '6' => Some(Action::SelectTab(5)),
             '7' => Some(Action::SelectTab(6)),
             '8' => Some(Action::SelectTab(7)),
+            'a' if !ctrl && !alt => Some(Action::CycleRemarkAbout),
+            'b' if !ctrl && !alt => Some(Action::ToggleRemarksDrawer),
+            'u' if !ctrl && !alt => Some(Action::ToggleLicoSessionPicker),
+            'i' if !ctrl && !alt => Some(Action::ImportMarkdownPlan),
+            'o' if !ctrl && !alt => Some(Action::OpenProjectFolder),
+            'l' if !ctrl && !alt => Some(Action::CycleLanguage),
+            '/' if !ctrl && !alt => Some(Action::ToggleClickHints),
+            '?' if !ctrl && !alt => Some(Action::ToggleShortcutHelp),
             'd' => Some(Action::ToggleDiagnostics),
             'm' => Some(Action::MarkHere),
             'z' => Some(Action::Undo),
             'y' => Some(Action::Redo),
             's' => Some(Action::SaveTimeline),
             't' => Some(Action::ToggleTheme),
-            '[' if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
-                Some(Action::SetReviewRangeIn)
+            'r' if !ctrl && !alt && in_watch_video => Some(Action::CycleReviewLoopMode),
+            'v' if !ctrl && !alt && in_watch_video => Some(Action::CycleReviewSpeed),
+            ',' if !ctrl && !alt && in_watch_video => Some(Action::StepReviewSpeed(-1)),
+            '.' if !ctrl && !alt && in_watch_video => Some(Action::StepReviewSpeed(1)),
+            'x' if !ctrl && !alt && in_watch_video => Some(Action::ClearReviewRange),
+            'h' if !ctrl && !alt && in_watch_video => Some(Action::ToggleCinemaSubtitle),
+            'e' if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Main => {
+                Some(Action::ToggleV0ShotChars)
             }
-            ']' if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
-                Some(Action::SetReviewRangeOut)
-            }
-            'g' if !video_expanded
-                && matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) =>
-            {
+            'p' if !ctrl && !alt && in_watch_video => Some(Action::StepShot(-1)),
+            'n' if !ctrl && !alt && in_watch_video => Some(Action::StepShot(1)),
+            '[' if in_watch_video => Some(Action::SetReviewRangeIn),
+            ']' if in_watch_video => Some(Action::SetReviewRangeOut),
+            'g' if !video_expanded && in_watch_video => {
                 Some(Action::FocusTextInput(TextInputTarget::ReviewJumpInput))
             }
-            'c' if matches!(active_tab, WorkbenchTab::Main | WorkbenchTab::Video) => {
-                Some(Action::CopyReviewRef)
-            }
+            'c' if in_watch_video => Some(Action::CopyReviewRef),
             'q' => Some(if ctrl {
                 Action::ForceQuit
             } else {
@@ -271,13 +451,14 @@ pub fn map_non_text_shortcut_key(
     }
 
     match logical_key {
-        Key::Named(winit::keyboard::NamedKey::Escape) => Some(Action::CancelActive),
-        Key::Named(winit::keyboard::NamedKey::Space) => Some(Action::TogglePlay),
-        Key::Named(winit::keyboard::NamedKey::ArrowLeft) => {
+        Key::Named(NamedKey::F1) if !ctrl && !alt => Some(Action::ToggleShortcutHelp),
+        Key::Named(NamedKey::Escape) => Some(Action::CancelActive),
+        Key::Named(NamedKey::Space) => Some(Action::TogglePlay),
+        Key::Named(NamedKey::ArrowLeft) => {
             let step = if ctrl { fps.max(1) as i32 } else { 1 };
             Some(Action::StepFrame(-step))
         }
-        Key::Named(winit::keyboard::NamedKey::ArrowRight) => {
+        Key::Named(NamedKey::ArrowRight) => {
             let step = if ctrl { fps.max(1) as i32 } else { 1 };
             Some(Action::StepFrame(step))
         }

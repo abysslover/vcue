@@ -391,7 +391,8 @@ fn paint_center_column(
         return;
     };
 
-    let next_w = if w < 300.0 { 92.0 } else { 132.0 };
+    let next_lbl = i18n.t("stepper.next_audio");
+    let next_w = (controls.width(fs, next_lbl) + 14.0).ceil().max(if w < 300.0 { 92.0 } else { 132.0 });
     controls.text_styled(
         fs,
         swash,

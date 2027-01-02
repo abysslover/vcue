@@ -49,6 +49,8 @@ mod r72_korean_ime_shortcuts;
 mod r73_cinema_subtitle_toggle;
 #[path = "fast/r79_objects_tab_and_shortcut_labels.rs"]
 mod r79_objects_tab_and_shortcut_labels;
+#[path = "fast/r80_universal_shortcuts_and_click_hints.rs"]
+mod r80_universal_shortcuts_and_click_hints;
 #[path = "fast/v13_v14_v15_ui.rs"]
 mod v13_v14_v15_ui;
 #[path = "fast/v16_native_version_remarks.rs"]

@@ -2,6 +2,7 @@
 //! with Language pack pill (`EN` / `한국어`), welcoming Start Screen dispatch, honest load-error
 //! banner, bottom status bar, and Diagnostics drawer dispatch.
 
+use crate::click_hints::sync_and_paint_click_hints;
 use crate::paint_blocking::paint_blocking_tab;
 use crate::paint_blocking_refs::paint_blocking_set_ref_lightbox_overlay;
 use crate::paint_chapter::paint_chapter_tab;
@@ -14,6 +15,7 @@ use crate::paint_remarks::{
     REMARKS_BAR_HEIGHT,
 };
 use crate::paint_sheets::{paint_sheet_lightbox_overlay, paint_sheets_tab};
+use crate::paint_shortcut_help::paint_shortcut_help_overlay;
 use crate::paint_sound::paint_sound_tab;
 use crate::paint_v0_main::paint_v0_main_tab;
 use crate::paint_video::paint_video_tab;
@@ -49,6 +51,12 @@ pub fn render_to_buffer(
 
     if state.is_video_expanded() {
         paint_expanded_video_mode(state, controls, fs, swash, buf, width, height);
+        if state.ux_keys.show_shortcut_help {
+            paint_shortcut_help_overlay(state, controls, fs, swash, buf, width, height);
+        }
+        if state.ux_keys.hints.active {
+            sync_and_paint_click_hints(state, controls, fs, swash, buf, width, height);
+        }
         return;
     }
 
@@ -217,6 +225,13 @@ pub fn render_to_buffer(
     }
 
     paint_footer(state, controls, fs, swash, buf, width, height, footer_h);
+
+    if state.ux_keys.show_shortcut_help {
+        paint_shortcut_help_overlay(state, controls, fs, swash, buf, width, height);
+    }
+    if state.ux_keys.hints.active {
+        sync_and_paint_click_hints(state, controls, fs, swash, buf, width, height);
+    }
 }
 
 const BACKGROUND_COLOR: u32 = vcue_gui_primitives::BACKGROUND;
@@ -454,7 +469,7 @@ fn paint_header(
         "[Demo]"
     };
     let full_badge = vcue_core::build_ident::top_bar_badge(state.is_demo, demo_tag);
-    let title_owned = if width < 1160 {
+    let title_owned = if compact {
         full_badge.replace(" final)", ")")
     } else {
         full_badge
@@ -466,24 +481,26 @@ fn paint_header(
         TEXT_PRIMARY
     };
     let badge_scale: u16 = if width < 1160 {
-        118
+        106
+    } else if compact {
+        112
     } else if state.is_demo {
-        142
-    } else {
         136
+    } else {
+        132
     };
     let title_w = (controls.width(fs, title) * (badge_scale as f32 / 100.0))
         .ceil()
-        .max(120.0);
-    let title_clip = (14.0 + title_w + 8.0).min(width as f32 * 0.34) as i32;
+        .max(100.0);
+    let title_clip = (12.0 + title_w + 6.0).min(width as f32 * 0.25) as i32;
     controls.text_styled(
         fs,
         swash,
         buf,
         width,
         height,
-        14.0,
-        15.0,
+        12.0,
+        16.0,
         title_clip,
         title,
         true,
@@ -491,36 +508,43 @@ fn paint_header(
         color_from_argb(title_color),
     );
 
-    // Right header buttons: Import .md, Open, Lang pill, Diag [d], Theme [t] (measured dynamically)
+    // Right header buttons: Plan [i], Open [o], Lang [l], Diag [d], Theme [t], Hints [/], [?]
+    let help_lbl = i18n.t("header.shortcuts_btn");
+    let hints_lbl = i18n.t("header.hints");
     let theme_lbl = i18n.t("header.theme");
     let diag_lbl = i18n.t("header.diag_short");
-    let lang_lbl = i18n.active_label();
+    let lang_lbl = format!("{} [l]", i18n.active_label());
     let open_lbl = i18n.t("header.open");
     let imp_lbl = i18n.t("header.import_md");
 
-    let theme_w = (controls.width(fs, theme_lbl) + 10.0).ceil().max(54.0);
-    let diag_w = (controls.width(fs, diag_lbl) + 10.0).ceil().max(54.0);
-    let lang_w = (controls.width(fs, lang_lbl) + 10.0).ceil().max(if compact { 40.0 } else { 46.0 });
-    let open_w = (controls.width(fs, open_lbl) + 10.0).ceil().max(if compact { 42.0 } else { 48.0 });
-    let imp_w = (controls.width(fs, imp_lbl) + 10.0).ceil().max(if width < 1160 { 54.0 } else { 60.0 });
+    let rpad = if compact { 8.5 } else { 10.0 };
+    let help_w = (controls.width(fs, help_lbl) + rpad).ceil().max(26.0);
+    let hints_w = (controls.width(fs, hints_lbl) + rpad).ceil().max(46.0);
+    let theme_w = (controls.width(fs, theme_lbl) + rpad).ceil().max(46.0);
+    let diag_w = (controls.width(fs, diag_lbl) + rpad).ceil().max(44.0);
+    let lang_w = (controls.width(fs, &lang_lbl) + rpad).ceil().max(42.0);
+    let open_w = (controls.width(fs, open_lbl) + rpad).ceil().max(42.0);
+    let imp_w = (controls.width(fs, imp_lbl) + rpad).ceil().max(48.0);
 
-    let btn_gap = 3.0;
-    let theme_x = width as f32 - theme_w - 8.0;
+    let btn_gap = if compact { 2.0 } else { 3.0 };
+    let help_x = width as f32 - help_w - 6.0;
+    let hints_x = help_x - hints_w - btn_gap;
+    let theme_x = hints_x - theme_w - btn_gap;
     let diag_x = theme_x - diag_w - btn_gap;
     let lang_x = diag_x - lang_w - btn_gap;
     let open_x = lang_x - open_w - btn_gap;
     let imp_x = open_x - imp_w - btn_gap;
 
     let title_tw = controls.width(fs, title) * (badge_scale as f32 / 100.0);
-    let mut tx = (14.0 + title_tw + 10.0).min(title_clip as f32 + 4.0).max(if state.is_demo { 132.0 } else { 108.0 });
+    let mut tx = (12.0 + title_tw + 8.0).min(title_clip as f32 + 2.0).max(if state.is_demo { 108.0 } else { 96.0 });
     let tab_gap = 2.0;
-    let max_tabs_right = (imp_x - 6.0).max(tx + 280.0);
+    let max_tabs_right = (imp_x - 5.0).max(tx + 280.0);
     let avail_tabs_w = (max_tabs_right - tx - tab_gap * ((WorkbenchTab::ALL.len() - 1) as f32)).max(240.0);
     let mut raw_widths: Vec<f32> = WorkbenchTab::ALL
         .iter()
         .map(|tab| {
             let lbl = i18n.t(tab.label_key());
-            (controls.width(fs, lbl) + 10.0).ceil().max(48.0)
+            (controls.width(fs, lbl) + 9.0).ceil().max(44.0)
         })
         .collect();
     let total_raw: f32 = raw_widths.iter().sum();
@@ -603,46 +627,37 @@ fn paint_header(
         );
     }
 
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [lang_x, 10.0, lang_x + lang_w, 42.0],
-        i18n.active_label(),
-        0xFF1C_2B42,
-        color_from_argb(TEXT_PRIMARY),
-        Action::CycleLanguage,
-    );
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [diag_x, 10.0, diag_x + diag_w, 42.0],
-        i18n.t("header.diag_short"),
-        if state.show_diagnostics {
-            ACCENT_BLUE
-        } else {
-            SURFACE_ALT
-        },
-        color_from_argb(TEXT_PRIMARY),
-        Action::ToggleDiagnostics,
-    );
-    controls.button(
-        fs,
-        swash,
-        buf,
-        width,
-        height,
-        [theme_x, 10.0, theme_x + theme_w, 42.0],
-        i18n.t("header.theme"),
-        SURFACE_ALT,
-        color_from_argb(TEXT_MUTED),
-        Action::ToggleTheme,
-    );
+    let btns: [(f32, f32, &str, u32, u32, Action); 5] = [
+        (lang_x, lang_w, &lang_lbl, 0xFF1C_2B42, TEXT_PRIMARY, Action::CycleLanguage),
+        (
+            diag_x,
+            diag_w,
+            diag_lbl,
+            if state.show_diagnostics { ACCENT_BLUE } else { SURFACE_ALT },
+            TEXT_PRIMARY,
+            Action::ToggleDiagnostics,
+        ),
+        (theme_x, theme_w, theme_lbl, SURFACE_ALT, TEXT_MUTED, Action::ToggleTheme),
+        (
+            hints_x,
+            hints_w,
+            hints_lbl,
+            if state.ux_keys.hints.active { ACCENT_AMBER } else { SURFACE_ALT },
+            if state.ux_keys.hints.active { 0xFF0A_0D12 } else { TEXT_PRIMARY },
+            Action::ToggleClickHints,
+        ),
+        (
+            help_x,
+            help_w,
+            help_lbl,
+            if state.ux_keys.show_shortcut_help { ACCENT_BLUE } else { SURFACE_ALT },
+            TEXT_PRIMARY,
+            Action::ToggleShortcutHelp,
+        ),
+    ];
+    for (bx, bw, lbl, bg, fg, act) in btns {
+        controls.button(fs, swash, buf, width, height, [bx, 10.0, bx + bw, 42.0], lbl, bg, color_from_argb(fg), act);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -686,8 +701,10 @@ fn paint_footer(
     let summary_lbl = i18n.tf("footer.summary", &[("running", &run_s), ("review", &rev_s)]);
     let right_text = format!("{} | {}", summary_lbl, i18n.t("footer.shortcuts"));
 
-    let right_w = 620.0;
-    let right_x = (width as f32 - right_w - 12.0).max(380.0);
+    let right_w = (controls.width(fs, &right_text) * 0.78 + 18.0)
+        .ceil()
+        .clamp(420.0, (width as f32 * 0.68).max(420.0));
+    let right_x = (width as f32 - right_w - 12.0).max(260.0);
     let left_clip = (right_x as i32 - 14).max(160);
 
     let left_color = if has_save_err {

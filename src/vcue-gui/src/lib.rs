@@ -11,6 +11,7 @@ mod async_startup;
 mod bg_poll;
 pub mod bg_worker;
 mod chapter_mix_worker;
+pub mod click_hints;
 mod disk_save_guard;
 mod disk_watch;
 mod lico_sessions_worker;
@@ -32,6 +33,7 @@ mod paint_objects_panels;
 mod paint_remarks;
 mod paint_remarks_board;
 mod paint_sheets;
+mod paint_shortcut_help;
 mod paint_sound;
 mod paint_sound_bgm;
 mod paint_v0_chars;
@@ -71,6 +73,7 @@ mod v4_project_actions;
 mod v4_remarks_actions;
 mod v4_repair_actions;
 pub mod v4_review_actions;
+mod v4_shortcut_actions;
 mod text_cursor_ops;
 mod v4_text_cursor;
 mod v4_text_input;
@@ -86,8 +89,13 @@ pub use paint_blocking_right::lookup_blocking_sheet_name;
 pub use paint_export::export_audio_summary_display;
 pub use paint_sound::sound_line_prefilter_display;
 pub use paint_welcome::format_recent_project_label;
+pub use click_hints::{
+    generate_hint_codes, handle_click_hint_key, ClickHintsState, HintEntry, HintKeyOutcome,
+    ShortcutUiState,
+};
 pub use shortcuts::{
-    map_non_text_ime_shortcut, map_non_text_shortcut_key, NonTextImeShortcutGate,
+    map_non_text_ime_shortcut, map_non_text_shortcut_key, map_workbench_shortcut_key,
+    NonTextImeShortcutGate,
 };
 pub use objects_state::ObjectsUiState;
 pub use state::{

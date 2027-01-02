@@ -47,20 +47,41 @@ pub(crate) fn paint_2d_animatic_body(
     );
     y += 24.0;
 
-    let bw = ((w - 18.0) / 4.0).max(40.0);
     let pz_lbl = if a2d.motion_pan_zoom {
         format!("[ON] {}", i18n.t("blocking.animatic.pan_zoom"))
     } else {
         i18n.t("blocking.animatic.pan_zoom").to_string()
     };
+    let anim_labels: [&str; 4] = [
+        i18n.t("blocking.animatic.add_kf"),
+        &pz_lbl,
+        i18n.t("blocking.animatic.render"),
+        i18n.t("blocking.animatic.import_clip"),
+    ];
+    let mut anim_w: [f32; 4] = [
+        (controls.width(fs, anim_labels[0]) + 12.0).ceil().max(48.0),
+        (controls.width(fs, anim_labels[1]) + 12.0).ceil().max(48.0),
+        (controls.width(fs, anim_labels[2]) + 12.0).ceil().max(48.0),
+        (controls.width(fs, anim_labels[3]) + 12.0).ceil().max(48.0),
+    ];
+    let avail_anim_w = (w - 18.0).max(160.0);
+    let sum_anim: f32 = anim_w.iter().sum();
+    if sum_anim > avail_anim_w && sum_anim > 1.0 {
+        let sc = avail_anim_w / sum_anim;
+        for bw in &mut anim_w { *bw = (*bw * sc).floor().max(40.0); }
+    }
+    let ax0 = x;
+    let ax1 = ax0 + anim_w[0] + 6.0;
+    let ax2 = ax1 + anim_w[1] + 6.0;
+    let ax3 = ax2 + anim_w[2] + 6.0;
     controls.button(
         fs,
         swash,
         buf,
         width,
         height,
-        [x, y, x + bw, y + 28.0],
-        i18n.t("blocking.animatic.add_kf"),
+        [ax0, y, ax0 + anim_w[0], y + 28.0],
+        anim_labels[0],
         ACCENT_BLUE,
         color_from_argb(TEXT_PRIMARY),
         Action::OpenFilePicker(FilePickerKind::BlockingKeyframe),
@@ -71,8 +92,8 @@ pub(crate) fn paint_2d_animatic_body(
         buf,
         width,
         height,
-        [x + bw + 6.0, y, x + bw * 2.0 + 6.0, y + 28.0],
-        &pz_lbl,
+        [ax1, y, ax1 + anim_w[1], y + 28.0],
+        anim_labels[1],
         if a2d.motion_pan_zoom { STATUS_PASS } else { SURFACE_ALT },
         color_from_argb(if a2d.motion_pan_zoom { 0xFF0A_0D12 } else { TEXT_PRIMARY }),
         Action::ToggleBlockingPanZoom,
@@ -83,8 +104,8 @@ pub(crate) fn paint_2d_animatic_body(
         buf,
         width,
         height,
-        [x + (bw + 6.0) * 2.0, y, x + bw * 3.0 + 12.0, y + 28.0],
-        i18n.t("blocking.animatic.render"),
+        [ax2, y, ax2 + anim_w[2], y + 28.0],
+        anim_labels[2],
         if a2d.keyframes.is_empty() { STATUS_LOCKED } else { ACCENT_AMBER },
         color_from_argb(if a2d.keyframes.is_empty() { TEXT_MUTED } else { 0xFF0A_0D12 }),
         Action::RenderBlockingAnimatic2D,
@@ -95,8 +116,8 @@ pub(crate) fn paint_2d_animatic_body(
         buf,
         width,
         height,
-        [x + (bw + 6.0) * 3.0, y, x + w, y + 28.0],
-        i18n.t("blocking.animatic.import_clip"),
+        [ax3, y, x + w, y + 28.0],
+        anim_labels[3],
         SURFACE_ALT,
         color_from_argb(TEXT_PRIMARY),
         Action::OpenFilePicker(FilePickerKind::BlockingClipMp4),
@@ -293,11 +314,7 @@ pub(crate) fn paint_3d_stage_body(
     );
     tx += b_end + 6.0;
     let add_lbl = i18n.t("blocking.chars.add");
-    let add_w = if compact_stage {
-        (controls.width(fs, add_lbl) + 10.0).clamp(54.0, 84.0)
-    } else {
-        (controls.width(fs, add_lbl) + 18.0).clamp(96.0, 136.0)
-    };
+    let add_w = (controls.width(fs, add_lbl) + 14.0).ceil().max(if compact_stage { 64.0 } else { 96.0 });
     let add_x = (x + w - add_w).max(x);
     if tx + 32.0 <= add_x - 4.0 {
         controls.button(

@@ -382,11 +382,11 @@ fn paint_inspector_topbar(
     } else {
         i18n.t("objects.btn.lock")
     };
-    let cat_lbl = i18n.t(obj.category.label_key());
+    let cat_lbl = format!("{} [v]", i18n.t(obj.category.label_key()));
 
     let link_w = btn_w(controls, fs, link_lbl, 86.0);
     let lock_w = btn_w(controls, fs, lock_lbl, 76.0);
-    let cat_w = btn_w(controls, fs, cat_lbl, 66.0);
+    let cat_w = btn_w(controls, fs, &cat_lbl, 66.0);
     let gap = 5.0;
 
     let link_x = rx1 - link_w;
@@ -461,7 +461,7 @@ fn paint_inspector_topbar(
         width,
         height,
         [cat_x, y, cat_x + cat_w, y + row_h],
-        cat_lbl,
+        &cat_lbl,
         category_color(obj.category),
         color_from_argb(TEXT_PRIMARY),
         Action::CycleObjectCategory,

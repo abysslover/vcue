@@ -50,7 +50,8 @@ pub(crate) fn paint_chapter_tab(
     let ts = &state.tier_summary;
 
     // Left header: Chapter title + total duration + `+ Add Shot` button
-    let add_w = 104.0;
+    let add_lbl = i18n.t("plan.add_shot");
+    let add_w = (controls.width(fs, add_lbl) + 16.0).ceil().max(104.0);
     let ch_title = if state.project.chapter.title.is_empty() {
         i18n.t("plan.header_empty").to_string()
     } else {
@@ -479,9 +480,12 @@ pub(crate) fn paint_chapter_tab(
     let mut ry = right[1] + 10.0;
 
     // Row 1: Import Plan (.md) + Import Script + Next: Characters ->
-    let next_w = 158.0;
-    let imp_md_w = 138.0;
-    let imp_sc_w = 114.0;
+    let next_lbl = i18n.t("stepper.next_characters");
+    let imp_md_lbl = i18n.t("plan.import_md");
+    let imp_sc_lbl = i18n.t("plan.import_script");
+    let next_w = (controls.width(fs, next_lbl) + 16.0).ceil().max(158.0);
+    let imp_md_w = (controls.width(fs, imp_md_lbl) + 16.0).ceil().max(128.0);
+    let imp_sc_w = (controls.width(fs, imp_sc_lbl) + 16.0).ceil().max(108.0);
     controls.button(
         fs,
         swash,

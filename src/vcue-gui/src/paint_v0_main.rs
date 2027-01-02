@@ -528,16 +528,17 @@ fn paint_v0_controls_rows(
     bx += 3.0;
 
     let loop_code = state.review.review_loop_mode.code();
-    for (lbl, code) in [
+    for (raw_lbl, code) in [
         (i18n.t("video.review.badge_full"), 0u8),
         (i18n.t("video.review.badge_shot"), 1u8),
         (i18n.t("video.review.badge_range"), 2u8),
     ] {
-        let bw = (controls.width(fs, lbl) + 12.0).clamp(40.0, 62.0);
+        let active = loop_code == code;
+        let lbl = if active { format!("{raw_lbl} [r]") } else { raw_lbl.to_string() };
+        let bw = (controls.width(fs, &lbl) + 12.0).ceil().max(40.0);
         if bx + bw > right_edge {
             break;
         }
-        let active = loop_code == code;
         let bg = if active {
             if code == 2 { ACCENT_AMBER } else { ACCENT_BLUE }
         } else {
@@ -551,7 +552,7 @@ fn paint_v0_controls_rows(
             width,
             height,
             [bx, y0, bx + bw, y0 + row_h],
-            lbl,
+            &lbl,
             bg,
             color_from_argb(ink),
             Action::SetReviewLoopMode(code),
@@ -583,30 +584,37 @@ fn paint_v0_controls_rows(
 
     let spd_code = state.review.review_speed.code();
     for spd in PlaybackSpeed::ALL {
-        let bw = (controls.width(fs, spd.label()) + 10.0).clamp(28.0, 44.0);
+        let active = spd.code() == spd_code;
+        let lbl = if active { format!("{} [v]", spd.label()) } else { spd.label().to_string() };
+        let bw = (controls.width(fs, &lbl) + 10.0).ceil().max(28.0);
         if bx + bw > right_edge {
             break;
         }
-        let bg = if spd.code() == spd_code {
+        let bg = if active {
             ACCENT_PURPLE
         } else {
             SURFACE_ALT
         };
-        controls.button(fs, swash, buf, width, height, [bx, y0, bx + bw, y0 + row_h], spd.label(), bg, color_from_argb(TEXT_PRIMARY), Action::SetReviewSpeed(spd.code()));
+        controls.button(fs, swash, buf, width, height, [bx, y0, bx + bw, y0 + row_h], &lbl, bg, color_from_argb(TEXT_PRIMARY), Action::SetReviewSpeed(spd.code()));
         bx += bw + 2.0;
     }
     let tog_lbl = i18n.t("v0.subtitle.cinema_toggle");
     let tog_need = controls.width(fs, tog_lbl) * 0.84 + 48.0;
-    if bx + 4.0 + tog_need <= right_edge {
+    let tog_on_row1 = bx + 4.0 + tog_need <= right_edge;
+    if tog_on_row1 {
         controls.slide_toggle(fs, swash, buf, width, height, bx + 4.0, y0, row_h, tog_lbl, state.prefs.cinema_subtitle, Action::ToggleCinemaSubtitle);
     }
 
-    // Row 2: Shot Characters toggle, Copy Ref, Jump input + Go, clock, active BGM
+    // Row 2: Shot Characters toggle, Copy Ref, Jump input + Go, clock, active BGM (+ Cinema toggle fallback)
     let y1 = y0 + row_h + 5.0;
     if y1 + row_h > bottom_edge {
         return;
     }
     bx = lx;
+    if !tog_on_row1 {
+        let tw = controls.slide_toggle(fs, swash, buf, width, height, bx, y1, row_h, tog_lbl, state.prefs.cinema_subtitle, Action::ToggleCinemaSubtitle);
+        bx += tw + 6.0;
+    }
     let char_cnt = state
         .current_shot()
         .map(|s| s.sheet_ids.len())
@@ -617,7 +625,7 @@ fn paint_v0_controls_rows(
     } else {
         i18n.t("v0.shot_chars.btn").to_string()
     };
-    let chars_w = (controls.width(fs, &chars_lbl) + 14.0).clamp(86.0, 148.0);
+    let chars_w = (controls.width(fs, &chars_lbl) + 14.0).ceil().max(86.0);
     controls.button(
         fs,
         swash,

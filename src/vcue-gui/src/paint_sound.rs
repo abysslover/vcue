@@ -54,14 +54,26 @@ fn paint_dialogue_lines(
     bounds: Rect,
 ) {
     let i18n = &state.i18n;
-    // Top action toolbar from right to left (generous widths + concise labels, fits cleanly at 1280px+)
-    let next_w = 128.0;
-    let spk_w = 144.0;
-    let pf_w = 84.0;
-    let gen_w = 104.0;
-    let wav_w = 104.0;
-    let del_w = 96.0;
-    let add_w = 96.0;
+    // Top action toolbar from right to left (measured dynamically so [key] suffixes never clip)
+    let next_lbl = i18n.t("stepper.next_video");
+    let spk_lbl_pre = i18n.tf("audio.speaker_btn", &[("state", state.audio_output_status())]);
+    let pf_lbl = i18n.t("audio.prefilter_short");
+    let gen_lbl = i18n.t("audio.voice_mock_short");
+    let wav_lbl = if state.is_demo {
+        i18n.t("audio.touch_audio")
+    } else {
+        i18n.t("audio.import_wav_short")
+    };
+    let del_lbl = i18n.t("audio.delete_line");
+    let add_lbl = i18n.t("audio.add_line");
+
+    let next_w = (controls.width(fs, next_lbl) + 14.0).ceil().max(116.0);
+    let spk_w = (controls.width(fs, &spk_lbl_pre) + 14.0).ceil().max(120.0);
+    let pf_w = (controls.width(fs, pf_lbl) + 14.0).ceil().max(80.0);
+    let gen_w = (controls.width(fs, gen_lbl) + 14.0).ceil().max(94.0);
+    let wav_w = (controls.width(fs, wav_lbl) + 14.0).ceil().max(94.0);
+    let del_w = (controls.width(fs, del_lbl) + 14.0).ceil().max(88.0);
+    let add_w = (controls.width(fs, add_lbl) + 14.0).ceil().max(88.0);
 
     let next_x = bounds[2] - next_w - 10.0;
     let spk_x = next_x - spk_w - 5.0;

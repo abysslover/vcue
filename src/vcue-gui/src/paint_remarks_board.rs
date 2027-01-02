@@ -191,6 +191,12 @@ pub(crate) fn paint_remarks_drawer_overlay(
     let counts = count_remark_board_statuses_for_project(&state.project, &state.remarks.items);
     let cnt_s = counts.all.to_string();
     let title = i18n.tf("remarks.board.title", &[("count", &cnt_s)]);
+    let close_lbl = i18n.t("remarks.close");
+    let refresh_lbl = i18n.t("remarks.refresh");
+    let close_w = (controls.width(fs, close_lbl) + 16.0).ceil().max(76.0);
+    let refresh_w = (controls.width(fs, refresh_lbl) + 16.0).ceil().max(86.0);
+    let close_x = drawer[2] - 14.0 - close_w;
+    let refresh_x = close_x - 6.0 - refresh_w;
     controls.text_styled(
         fs,
         swash,
@@ -199,7 +205,7 @@ pub(crate) fn paint_remarks_drawer_overlay(
         height,
         x,
         y,
-        (drawer[2] - 190.0) as i32,
+        (refresh_x - 10.0) as i32,
         &title,
         true,
         96,
@@ -211,8 +217,8 @@ pub(crate) fn paint_remarks_drawer_overlay(
         buf,
         width,
         height,
-        [drawer[2] - 182.0, y - 2.0, drawer[2] - 96.0, y + 22.0],
-        i18n.t("remarks.refresh"),
+        [refresh_x, y - 2.0, refresh_x + refresh_w, y + 22.0],
+        refresh_lbl,
         SURFACE_ALT,
         color_from_argb(TEXT_PRIMARY),
         Action::RefreshRemarks,
@@ -223,8 +229,8 @@ pub(crate) fn paint_remarks_drawer_overlay(
         buf,
         width,
         height,
-        [drawer[2] - 90.0, y - 2.0, drawer[2] - 14.0, y + 22.0],
-        i18n.t("remarks.close"),
+        [close_x, y - 2.0, close_x + close_w, y + 22.0],
+        close_lbl,
         SURFACE_ALT,
         color_from_argb(TEXT_PRIMARY),
         Action::ToggleRemarksDrawer,

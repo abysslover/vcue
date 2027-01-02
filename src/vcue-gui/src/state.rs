@@ -122,6 +122,7 @@ pub struct WorkbenchState {
     pub bgm_ui: BgmUiState,
     pub remarks: RemarksUiState,
     pub v0: V0MainState,
+    pub ux_keys: crate::click_hints::ShortcutUiState,
 }
 
 impl Drop for WorkbenchState {
@@ -346,7 +347,7 @@ impl WorkbenchState {
             review: ReviewPlayerState::new(), bgm_preview_candidate_id: None,
             bgm_preview_pos_sec: 0.0, bgm_preview_dur_sec: 0.0, bgm_preview_playing: false,
             bgm_ui: BgmUiState::default(), remarks: RemarksUiState::default(),
-            v0: V0MainState::default(),
+            v0: V0MainState::default(), ux_keys: crate::click_hints::ShortcutUiState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
 
@@ -481,7 +482,7 @@ impl WorkbenchState {
             review: ReviewPlayerState::new(), bgm_preview_candidate_id: None,
             bgm_preview_pos_sec: 0.0, bgm_preview_dur_sec: 0.0, bgm_preview_playing: false,
             bgm_ui: BgmUiState::default(), remarks: RemarksUiState::default(),
-            v0: V0MainState::default(),
+            v0: V0MainState::default(), ux_keys: crate::click_hints::ShortcutUiState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.objects_ui.sync_from_project(&state.project);

@@ -352,6 +352,8 @@ pub(crate) fn paint_chapter_shot_inspector(
             i18n.tf("plan.unassigned_lines", &[("count", &un_s)])
         )
     };
+    let add_line_lbl = i18n.t("plan.add_line");
+    let add_line_w = (controls.width(fs, add_line_lbl) + 16.0).ceil().max(96.0);
     controls.text_styled(
         fs,
         swash,
@@ -360,7 +362,7 @@ pub(crate) fn paint_chapter_shot_inspector(
         height,
         rx,
         ry + 3.0,
-        (rx + rw - 104.0) as i32,
+        (rx + rw - add_line_w - 8.0) as i32,
         &header_txt,
         true,
         88,
@@ -376,8 +378,8 @@ pub(crate) fn paint_chapter_shot_inspector(
         buf,
         width,
         height,
-        [rx + rw - 96.0, ry, rx + rw, ry + 24.0],
-        i18n.t("plan.add_line"),
+        [rx + rw - add_line_w, ry, rx + rw, ry + 24.0],
+        add_line_lbl,
         ACCENT_BLUE,
         color_from_argb(TEXT_PRIMARY),
         Action::AddLine,
