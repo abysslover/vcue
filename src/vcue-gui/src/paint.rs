@@ -462,17 +462,21 @@ fn paint_header(
     rect(buf, width, height, 0, 0, width as i32, header_h as i32, SURFACE);
     hline(buf, width, height, 0, header_h as i32 - 1, width as i32, BORDER);
 
-    let compact = width < 1340;
+    let compact = width < 1380;
     let demo_tag = if i18n.t("app.title_demo").contains("데모") {
         "[데모]"
     } else {
         "[Demo]"
     };
-    let full_badge = vcue_core::build_ident::top_bar_badge(state.is_demo, demo_tag);
     let title_owned = if compact {
-        full_badge.replace(" final)", ")")
+        let dirty_mark = if vcue_core::build_ident::is_dirty() { "*" } else { "" };
+        if state.is_demo {
+            format!("VCUE v{}{dirty_mark} {demo_tag}", vcue_core::build_ident::VERSION)
+        } else {
+            format!("VCUE v{}{dirty_mark}", vcue_core::build_ident::VERSION)
+        }
     } else {
-        full_badge
+        vcue_core::build_ident::top_bar_badge(state.is_demo, demo_tag)
     };
     let title = title_owned.as_str();
     let title_color = if state.is_demo || vcue_core::build_ident::is_dirty() {
@@ -481,9 +485,9 @@ fn paint_header(
         TEXT_PRIMARY
     };
     let badge_scale: u16 = if width < 1160 {
-        106
+        96
     } else if compact {
-        112
+        100
     } else if state.is_demo {
         136
     } else {
@@ -491,8 +495,9 @@ fn paint_header(
     };
     let title_w = (controls.width(fs, title) * (badge_scale as f32 / 100.0))
         .ceil()
-        .max(100.0);
-    let title_clip = (12.0 + title_w + 6.0).min(width as f32 * 0.25) as i32;
+        .max(88.0);
+    let max_title_ratio = if compact { 0.16 } else { 0.25 };
+    let title_clip = (12.0 + title_w + 6.0).min(width as f32 * max_title_ratio) as i32;
     controls.text_styled(
         fs,
         swash,
