@@ -11,10 +11,12 @@ mod comfyui_http;
 pub mod crypto;
 pub mod film_graph_builder;
 pub mod gpu_batch_scheduler;
+pub mod hardware_probe;
 pub mod http;
 pub mod media;
 pub mod model_dispatch;
 pub mod models;
+pub mod pipeline_binder;
 pub mod queue;
 pub mod still_image_graph_builder;
 pub mod still_providers;
@@ -67,6 +69,13 @@ pub use gpu_batch_scheduler::{
     canonical_gpu_machine_name, gpu_machine_lock_path, partition_jobs_into_portions,
     GpuMachineLock, RenderBatchJob, DEFAULT_PORTION_BUDGET_SECS, DEFAULT_PORTION_RELEASE_PAUSE_MS,
 };
+pub use hardware_probe::{
+    classify_vram_gib, filter_and_classify_slots, parse_ncue_json_snapshot, parse_nvidia_smi_csv,
+    probe_cluster_slots, probe_host_and_cluster_gpus, probe_local_gpus, HardwareProbePolicy,
+    HardwareProbeResult, HardwareTier, LocalGpuSample, LocalProbeOutcome, ProbedGpuSlot,
+    RichClusterConfig, PROBE_SOURCE_CLUSTER_CONFIG, PROBE_SOURCE_CPU_FALLBACK,
+    PROBE_SOURCE_NCUE_JSON, PROBE_SOURCE_NVIDIA_SMI,
+};
 pub use model_dispatch::{
     plan_production_phase, prepare_gpu_job_ticket, BatchProductionPlan, ComfyUiPayloadBuilder,
     ComfyUiPayloadRequest, GpuJobTicket, GpuTicketMode, LocalFileDropResolver, PlannedStageJob,
@@ -75,6 +84,11 @@ pub use model_dispatch::{
 pub use models::{
     default_still_providers, default_tts_providers, ModelBackendKind, ModelCatalog, ModelProfile,
     ModelStage, StillProviderEntry, TtsProviderEntry, MODELS_V1_FILENAME, SCHEMA_MODELS_V1,
+};
+pub use pipeline_binder::{
+    apply_probe_to_cluster_config, bind_pipeline_for_hardware, probe_and_bind_pipeline,
+    rank_slots_load_balanced, HardwareBindingReport, ProviderBinding, StageBinding,
+    SCHEMA_HARDWARE_BINDING,
 };
 pub use tts_provider::{
     build_tts_dry_run_plan, execute_tts_synth, resolve_synthesize_url, synthesize_mock_pcm16_wav,
