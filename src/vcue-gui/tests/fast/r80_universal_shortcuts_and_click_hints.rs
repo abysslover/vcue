@@ -579,3 +579,60 @@ fn r80_layout_integrity_1280x800_ko_and_en() {
         state.remarks.show_drawer = false;
     }
 }
+
+#[test]
+fn r80_ime_preedit_commit_dedup_in_click_hints_and_focus_closes_overlays() {
+    use vcue_gui_primitives::controls::TextInputTarget;
+
+    let mut state = WorkbenchState::demo_with_lang(None, Some("ko"));
+    state.use_null_audio_backend();
+    state.apply_action(Action::SelectTab(WorkbenchTab::Objects as usize));
+    state.apply_action(Action::ToggleClickHints);
+    let (_, _) = render_collect(&state, 1280, 800);
+
+    // Partial prefix Preedit("ㅁ") -> Commit("ㅁ") must be deduplicated (typed len stays 1, not 2).
+    let first_code = state.ux_keys.hints.entries.borrow()[0].code.clone();
+    assert!(first_code.starts_with('a') && first_code.len() >= 2);
+    let mut gate = NonTextImeShortcutGate::default();
+    assert_eq!(
+        gate.handle_ime(&mut state, &Ime::Preedit("ㅁ".to_string(), None), false, false),
+        None
+    );
+    assert_eq!(state.ux_keys.hints.typed, "a");
+    assert!(state.ux_keys.hints.active);
+    assert_eq!(
+        gate.handle_ime(&mut state, &Ime::Commit("ㅁ".to_string()), false, false),
+        None
+    );
+    assert_eq!(state.ux_keys.hints.typed, "a");
+    assert!(state.ux_keys.hints.active);
+
+    // Exact match via Preedit("ㅁ") -> Commit("ㅁ") must dispatch once and not leak into normal shortcuts.
+    state.ux_keys.hints.deactivate();
+    state.ux_keys.hints.active = true;
+    state.ux_keys.hints.typed.clear();
+    state.ux_keys.hints.entries.borrow_mut().clear();
+    state.ux_keys.hints.entries.borrow_mut().push(vcue_gui::HintEntry {
+        code: "d".to_string(),
+        rect: [0.0, 0.0, 40.0, 20.0],
+        action: Action::ToggleTheme,
+    });
+    assert_eq!(
+        gate.handle_ime(&mut state, &Ime::Preedit("ㅇ".to_string(), None), false, false),
+        Some(Action::ToggleTheme)
+    );
+    assert!(!state.ux_keys.hints.active);
+    // Immediate Commit("ㅇ") within dedup window must NOT leak into normal shortcut ToggleDiagnostics ('d').
+    assert_eq!(
+        gate.handle_ime(&mut state, &Ime::Commit("ㅇ".to_string()), false, false),
+        None
+    );
+
+    // Focusing RemarkInput (as Tab does) must close both Click-Hint Mode and Shortcut Help.
+    state.ux_keys.hints.active = true;
+    state.ux_keys.show_shortcut_help = true;
+    state.apply_action(Action::FocusTextInput(TextInputTarget::RemarkInput));
+    assert!(!state.ux_keys.hints.active);
+    assert!(!state.ux_keys.show_shortcut_help);
+    assert_eq!(state.focused_text_input, Some(TextInputTarget::RemarkInput));
+}

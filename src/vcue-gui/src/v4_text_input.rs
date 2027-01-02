@@ -191,6 +191,8 @@ impl WorkbenchState {
             self.commit_active_ime_preedit_before_transition();
             self.action_blur_text_input();
         }
+        self.ux_keys.hints.deactivate();
+        self.ux_keys.show_shortcut_help = false;
         self.focused_text_input = Some(target);
         self.ime_preedit = None;
         self.text_edit_session_gen = None;

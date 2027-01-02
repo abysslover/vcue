@@ -253,6 +253,8 @@ impl ApplicationHandler for VcueApp {
             }
             WindowEvent::Ime(ime) => {
                 if self.state.focused_text_input.is_none() {
+                    let prev_hints_active = self.state.ux_keys.hints.active;
+                    let prev_hints_typed = self.state.ux_keys.hints.typed.clone();
                     let act = self.ime_shortcut_gate.handle_ime(
                         &mut self.state,
                         &ime,
@@ -276,6 +278,11 @@ impl ApplicationHandler for VcueApp {
                         }
                     } else {
                         self.sync_os_ime_allowed();
+                        if self.state.ux_keys.hints.active != prev_hints_active
+                            || self.state.ux_keys.hints.typed != prev_hints_typed
+                        {
+                            if let Some(w) = &self.window { w.request_redraw(); }
+                        }
                     }
                     return;
                 }
@@ -543,23 +550,24 @@ impl ApplicationHandler for VcueApp {
 
                 // Pressing Tab from anywhere jumps directly into the always-visible Remark input.
                 if !ctrl && !alt && matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Tab)) {
+                    let overlay_closed =
+                        self.state.ux_keys.hints.active || self.state.ux_keys.show_shortcut_help;
                     self.state.ux_keys.hints.deactivate();
+                    self.state.ux_keys.show_shortcut_help = false;
                     if (self.state.project_loaded || self.state.is_demo)
                         && self.state.focused_text_input != Some(TextInputTarget::RemarkInput)
                     {
                         if self.state.commit_active_ime_preedit_before_transition() {
                             self.reset_os_ime();
                         }
-                        let _ = self
-                            .state
-                            .dispatch_click_with_blur_remap(Action::FocusTextInput(
-                                TextInputTarget::RemarkInput,
-                            ));
+                        let _ = self.state.dispatch_click_with_blur_remap(
+                            Action::FocusTextInput(TextInputTarget::RemarkInput),
+                        );
+                    } else if overlay_closed {
+                        self.state.status_line = self.state.i18n.t("status.ready").to_string();
                     }
                     self.sync_os_ime_allowed();
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
-                    }
+                    if let Some(w) = &self.window { w.request_redraw(); }
                     return;
                 }
 
