@@ -20,6 +20,7 @@ mod segmented_film_stitch;
 pub mod still_image_correction;
 mod still_image_correction_jobs;
 pub mod v4_add_shot;
+pub mod v4_advisor;
 pub mod v4_bgm_duck;
 pub mod v4_bgm_ops;
 mod v4_bgm_validate;
@@ -27,6 +28,7 @@ mod v4_blocking_blender;
 pub mod v4_blocking_ops;
 mod v4_blocking_starter;
 mod v4_cli;
+mod v4_cli_advisor;
 mod v4_cli_batch_queue;
 mod v4_cli_live_gpu;
 mod v4_cli_objects;
@@ -187,6 +189,13 @@ pub use v4_add_shot::{
     add_shot_in_workspace, dry_run_add_shot_in_workspace, format_shot_tc, insert_shot_in_project,
     plan_add_shot_in_project, validate_safe_shot_id, AddShotReport, AddShotRequest,
     ShiftedShotSpan, ShotInsertPosition,
+};
+pub use v4_advisor::{
+    filter_pending_proposals, probe_hardware_for_workspace, probe_hardware_with_samples,
+    probe_local_samples_with_env, run_pipeline_advisor, LicoDiscoveryDispatch,
+    PipelineAdvisorOutcome, ProbeHardwareOutcome, ProbeHardwareRequest, CLUSTER_CONFIG_FILENAME,
+    DISCOVERY_SPEC_FILENAME, ENV_VCUE_PROBE_MOCK_CSV, ENV_VCUE_PROBE_MOCK_NCUE_JSON,
+    ENV_VCUE_PROBE_OFFLINE,
 };
 pub use v4_select_take::{select_shot_take, SelectTakeReport};
 pub use v4_spatial_set_refs::{

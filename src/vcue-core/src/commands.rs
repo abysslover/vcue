@@ -1,15 +1,18 @@
 //! Command dispatcher and CLI argument runner wiring all VCUE Layer-0 and Layer-1 components.
 
 use crate::cmd_helpers::{
-    default_cluster, is_flag_true, parse_cli_flags_for_command, resolve_input_path,
-    resolve_splice_span, run_audio_from_timeline, run_audio_self_test, run_audio_wav,
-    sample_timeline,
+    cmd_import_director, default_cluster, is_flag_true, parse_cli_flags_for_command,
+    resolve_input_path, resolve_splice_span, run_audio_from_timeline, run_audio_self_test,
+    run_audio_wav, sample_timeline,
 };
-use crate::import_director::{import_director_episode, validate_episode_id};
 use crate::registry::{all_commands, find_command, format_command_help_text, format_help_text};
 use crate::v4_cli::{
     cmd_bgm_label, cmd_export_subtitles, cmd_import_plan, cmd_import_take, cmd_import_voice,
     cmd_init_sample, cmd_v4_export, cmd_v4_status,
+};
+use crate::v4_cli_advisor::{
+    cmd_catalog_update, cmd_cluster, cmd_pipeline_advisor, cmd_probe_hardware,
+    parse_advisor_cli_args,
 };
 use crate::v4_cli_batch_queue::cmd_render_batch_queue;
 use crate::v4_cli_live_gpu::cmd_live_gpu_shot;
@@ -152,6 +155,10 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "render-batch-queue" => cmd_render_batch_queue(&root, args, opts),
         "rain-guide" => cmd_rain_guide(&root, args, opts),
         "assemble-segments" => cmd_assemble_segments(&root, args, opts),
+        "probe-hardware" => cmd_probe_hardware(&root, args, opts),
+        "cluster" => cmd_cluster(&root, args, opts),
+        "pipeline-advisor" => cmd_pipeline_advisor(&root, args, opts),
+        "catalog-update" => cmd_catalog_update(&root, args, opts),
         _ => CommandOutcome::err(cmd_id, 2, opts.dry_run, "unhandled command"),
     }
 }
@@ -656,108 +663,32 @@ fn cmd_doctor(root: &Path, opts: &DispatchOptions) -> CommandOutcome {
     }
 }
 
-fn cmd_import_director(root: &Path, args: &Value, opts: &DispatchOptions) -> CommandOutcome {
-    let source = args.get("source").and_then(|v| v.as_str());
-    let episode = args.get("episode").and_then(|v| v.as_str());
-    let out_dir = args
-        .get("out")
-        .and_then(|v| v.as_str())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.to_path_buf());
-
-    if opts.dry_run {
-        if let Some(ep) = episode {
-            if let Err(e) = validate_episode_id(ep) {
-                return CommandOutcome::err("import-director", 1, true, e);
-            }
-        }
-        let data = json!({
-            "status": "dry_run",
-            "source": source,
-            "episode": episode,
-            "out_dir": out_dir.display().to_string(),
-        });
-        let human = format!(
-            "import-director (dry-run): source={} episode={} out={}",
-            source.unwrap_or("<unset>"),
-            episode.unwrap_or("<unset>"),
-            out_dir.display()
-        );
-        return CommandOutcome::ok("import-director", true, data, human);
-    }
-
-    let Some(source_str) = source else {
-        return CommandOutcome::err(
-            "import-director",
-            2,
-            false,
-            "missing required flag --source <03_director_dir>",
-        );
-    };
-    let Some(episode_id) = episode else {
-        return CommandOutcome::err(
-            "import-director",
-            2,
-            false,
-            "missing required flag --episode <episode_id>",
-        );
-    };
-
-    match import_director_episode(Path::new(source_str), episode_id, &out_dir) {
-        Ok(report) => {
-            let human = format!(
-                "import-director ({}): {} chars, {} places, {} props, {} voices, {} bgm | {} segs ({}f, {} must_review), {} cues | gpu7_forbidden={}",
-                report.episode_id,
-                report.characters_count,
-                report.places_count,
-                report.props_count,
-                report.voices_count,
-                report.bgm_cues_count,
-                report.segments_count,
-                report.total_frames,
-                report.must_review_count,
-                report.audio_cues_count,
-                report.reserved_gpu_forbidden
-            );
-            CommandOutcome::ok(
-                "import-director",
-                false,
-                json!({"status": "ok", "report": report}),
-                human,
-            )
-        }
-        Err(e) => CommandOutcome::err("import-director", 1, false, e),
-    }
-}
-
 /// Parse CLI arguments (starting with subcommand name) and return the structured [`CommandOutcome`].
 pub fn run_cli_outcome(raw_args: &[String]) -> CommandOutcome {
     let Some(cmd_id) = raw_args.first().map(String::as_str) else {
         return CommandOutcome::err("", 2, false, "missing command");
     };
-    let (opts, args_val) = if cmd_id == "objects"
+    let parsed = if let Some(advisor_res) = parse_advisor_cli_args(cmd_id, &raw_args[1..]) {
+        advisor_res
+    } else if cmd_id == "objects"
         && matches!(
             raw_args.get(1).map(String::as_str),
             Some("list" | "add" | "add-ref" | "request" | "lock" | "link-shot")
         )
     {
-        match parse_cli_flags_for_command(cmd_id, &raw_args[2..]) {
-            Ok((o, mut v)) => {
-                if let Some(m) = v.as_object_mut() {
-                    m.insert("action".to_string(), json!(raw_args[1]));
-                }
-                (o, v)
+        parse_cli_flags_for_command(cmd_id, &raw_args[2..]).map(|(o, mut v)| {
+            if let Some(m) = v.as_object_mut() {
+                m.insert("action".to_string(), json!(raw_args[1]));
             }
-            Err(msg) => {
-                return CommandOutcome::err(cmd_id, 2, raw_args.iter().any(|a| a == "--dry-run"), msg);
-            }
-        }
+            (o, v)
+        })
     } else {
-        match parse_cli_flags_for_command(cmd_id, &raw_args[1..]) {
-            Ok(parsed) => parsed,
-            Err(msg) => {
-                return CommandOutcome::err(cmd_id, 2, raw_args.iter().any(|a| a == "--dry-run"), msg);
-            }
+        parse_cli_flags_for_command(cmd_id, &raw_args[1..])
+    };
+    let (opts, args_val) = match parsed {
+        Ok(pair) => pair,
+        Err(msg) => {
+            return CommandOutcome::err(cmd_id, 2, raw_args.iter().any(|a| a == "--dry-run"), msg);
         }
     };
     dispatch(cmd_id, &args_val, &opts)

@@ -10,7 +10,8 @@
 //!   or `VCUE_NO_OPEN=1` is set.
 //! - `--render-frame <path.png> [--tab 0..7] [--width W] [--height H] [--root <dir>] [--demo] [--diag] [--json]`:
 //!   renders an offscreen PNG of the native workbench without X11/Wayland and reports live RSS.
-//! - `<subcmd> ...`: delegates directly to `vcue_core::run_cli`.
+//! - `<subcmd> ...` (including `probe-hardware`, `cluster probe`, `pipeline-advisor`, `catalog-update`):
+//!   delegates directly to `vcue_core::run_cli` (`vcue -h` prints full concise CLI help).
 
 use serde_json::json;
 use std::env;

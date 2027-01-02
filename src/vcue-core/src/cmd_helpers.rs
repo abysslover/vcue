@@ -1,6 +1,7 @@
 //! Helper functions for strict CLI workspace validation, audio inspection, and splice coordinates.
 
 use crate::commands::{CommandOutcome, DispatchOptions};
+use crate::import_director::{import_director_episode, validate_episode_id};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use vcue_audio::{
@@ -596,4 +597,82 @@ pub(crate) fn parse_cli_flags_for_command(
         i += 1;
     }
     Ok((opts, Value::Object(kv.into_iter().collect())))
+}
+
+pub(crate) fn cmd_import_director(
+    root: &Path,
+    args: &Value,
+    opts: &DispatchOptions,
+) -> CommandOutcome {
+    let source = args.get("source").and_then(|v| v.as_str());
+    let episode = args.get("episode").and_then(|v| v.as_str());
+    let out_dir = args
+        .get("out")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.to_path_buf());
+
+    if opts.dry_run {
+        if let Some(ep) = episode {
+            if let Err(e) = validate_episode_id(ep) {
+                return CommandOutcome::err("import-director", 1, true, e);
+            }
+        }
+        let data = json!({
+            "status": "dry_run",
+            "source": source,
+            "episode": episode,
+            "out_dir": out_dir.display().to_string(),
+        });
+        let human = format!(
+            "import-director (dry-run): source={} episode={} out={}",
+            source.unwrap_or("<unset>"),
+            episode.unwrap_or("<unset>"),
+            out_dir.display()
+        );
+        return CommandOutcome::ok("import-director", true, data, human);
+    }
+
+    let Some(source_str) = source else {
+        return CommandOutcome::err(
+            "import-director",
+            2,
+            false,
+            "missing required flag --source <03_director_dir>",
+        );
+    };
+    let Some(episode_id) = episode else {
+        return CommandOutcome::err(
+            "import-director",
+            2,
+            false,
+            "missing required flag --episode <episode_id>",
+        );
+    };
+
+    match import_director_episode(Path::new(source_str), episode_id, &out_dir) {
+        Ok(report) => {
+            let human = format!(
+                "import-director ({}): {} chars, {} places, {} props, {} voices, {} bgm | {} segs ({}f, {} must_review), {} cues | gpu7_forbidden={}",
+                report.episode_id,
+                report.characters_count,
+                report.places_count,
+                report.props_count,
+                report.voices_count,
+                report.bgm_cues_count,
+                report.segments_count,
+                report.total_frames,
+                report.must_review_count,
+                report.audio_cues_count,
+                report.reserved_gpu_forbidden
+            );
+            CommandOutcome::ok(
+                "import-director",
+                false,
+                json!({"status": "ok", "report": report}),
+                human,
+            )
+        }
+        Err(e) => CommandOutcome::err("import-director", 1, false, e),
+    }
 }

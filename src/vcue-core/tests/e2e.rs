@@ -121,6 +121,8 @@ mod v4_r76_cluster_transport_and_gpu_lock;
 mod v4_r77_tts_supertonic_and_mae_bridge;
 #[path = "e2e/v4_r78_objects_cli.rs"]
 mod v4_r78_objects_cli;
+#[path = "e2e/v4_r81_hardware_probe_and_catalog_update.rs"]
+mod v4_r81_hardware_probe_and_catalog_update;
 #[path = "e2e/v4_render_batch_queue_e2e.rs"]
 mod v4_render_batch_queue_e2e;
 #[path = "e2e/v4_segmented_film_e2e.rs"]

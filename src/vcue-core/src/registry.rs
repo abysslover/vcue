@@ -238,6 +238,30 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model", "vcue-job", "vcue-audio", "vcue-splice"],
         ),
         spec(
+            "probe-hardware",
+            "Probe host/cluster GPUs via ncue json / nvidia-smi, rank load-balanced slots, and auto-bind pipeline stages",
+            "vcue probe-hardware --root <dir> [--apply] [--dry-run] [--include-remote-ssh] [--json]",
+            &["vcue-job", "vcue-model"],
+        ),
+        spec(
+            "cluster",
+            "Inspect or probe compute cluster nodes (vcue cluster probe) with fail-closed reserved GPU exclusion",
+            "vcue cluster probe --root <dir> [--apply] [--dry-run] [--include-remote-ssh] [--json]",
+            &["vcue-job", "vcue-model"],
+        ),
+        spec(
+            "pipeline-advisor",
+            "Run hardware auto-binding, list pending catalog proposals, and optionally emit/dispatch vcue-worker discovery spec",
+            "vcue pipeline-advisor --root <dir> [--refresh] [--lico-session <name>] [--include-remote-ssh] [--dry-run] [--json]",
+            &["vcue-job", "vcue-model"],
+        ),
+        spec(
+            "catalog-update",
+            "List, review, fail-closed apply, or SHA-256 verified rollback vcue_models.json catalog proposals",
+            "vcue catalog-update list|review|apply|rollback --root <dir> [<proposal_id>] [--to <version_or_sha>] [--dry-run] [--json]",
+            &["vcue-job", "vcue-model"],
+        ),
+        spec(
             "commands",
             "List all registered VCUE commands with usage and component dependencies",
             "vcue commands [--json]",
@@ -305,6 +329,27 @@ pub fn format_command_help_text(spec: &CommandSpec) -> String {
         out.push_str("  request --id <obj>                 Emit a generation job JSON under work/object_requests/\n");
         out.push_str("  lock --id <obj> [--unlock]         Toggle or set canonical lock state\n");
         out.push_str("  link-shot --id <obj> --shot <sid> [--unlink]  Link or unlink a shot\n");
+    } else if spec.id == "probe-hardware" || spec.id == "cluster" {
+        out.push_str("\nOptions:\n");
+        out.push_str("  --root <dir>            Target workspace directory (defaults to cwd)\n");
+        out.push_str("  --apply                 Persist probed_vram_gib / hardware_tier into vcue_cluster.json (preserves reserved_gpus)\n");
+        out.push_str("  --include-remote-ssh    Allow ncue json to probe configured remote SSH nodes\n");
+        out.push_str("  --dry-run               Preview probed hardware binding without writing vcue_cluster.json\n");
+        out.push_str("  --json                  Print structured JSON output\n");
+    } else if spec.id == "pipeline-advisor" {
+        out.push_str("\nOptions:\n");
+        out.push_str("  --root <dir>            Target workspace directory (defaults to cwd)\n");
+        out.push_str("  --refresh               Build and persist read-only vcue-worker discovery spec (.vcue/catalog-proposals/_last_discovery_spec.json)\n");
+        out.push_str("  --lico-session <name>   Optional Lico session to dispatch the read-only discovery prompt on --refresh\n");
+        out.push_str("  --include-remote-ssh    Allow ncue json to probe configured remote SSH nodes\n");
+        out.push_str("  --dry-run               Preview advisor report and discovery spec without writing files or dispatching\n");
+        out.push_str("  --json                  Print structured JSON output\n");
+    } else if spec.id == "catalog-update" {
+        out.push_str("\nActions:\n");
+        out.push_str("  list                                       List pending proposals in .vcue/catalog-proposals/\n");
+        out.push_str("  review <proposal_id>                       Validate proposal, show field diffs, VRAM warnings, and Lico decision card\n");
+        out.push_str("  apply <proposal_id> [--dry-run]            Fail-closed validate, archive current catalog, and apply atomically\n");
+        out.push_str("  rollback [--to <ver_or_sha>] [--dry-run]   SHA-256 verify archive and restore previous vcue_models.json atomically\n");
     }
     out
 }
