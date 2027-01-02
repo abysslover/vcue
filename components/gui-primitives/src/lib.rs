@@ -3,6 +3,7 @@
 //! Zero dependency on OS windowing (`winit`/`softbuffer`), filesystem, network, or other `vcue-*` crates.
 
 pub mod controls;
+pub mod controls_types;
 pub mod i18n;
 pub mod meters;
 pub mod pixels;

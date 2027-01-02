@@ -67,7 +67,7 @@ fn english_is_default_and_korean_switches_cleanly() {
     assert_eq!(i18n.active_code(), "ko");
     assert_eq!(i18n.active_label(), "한국어");
     assert_eq!(i18n.t("header.tab.plan"), "1. 기획");
-    assert_eq!(i18n.t("header.diagnostics"), "진단(D)");
+    assert_eq!(i18n.t("header.diagnostics"), "진단 [d]");
     assert_eq!(i18n.t("export.final_master"), "최종 마스터 내보내기");
 
     // Cycle wraps cleanly between en and ko
@@ -395,4 +395,69 @@ fn updated_controls_enums_cover_all_required_variants() {
         Action::OpenDemoMode,
     ];
     assert_eq!(actions.len(), 24);
+}
+
+#[test]
+fn object_tab_controls_and_renumbered_locales_match_contract() {
+    let picker = FilePickerKind::ObjectRefPng;
+    assert_eq!(picker, FilePickerKind::ObjectRefPng);
+
+    let obj_targets = [
+        TextInputTarget::ObjectName,
+        TextInputTarget::ObjectNotes,
+        TextInputTarget::ObjectPrompt,
+    ];
+    assert_eq!(obj_targets.len(), 3);
+
+    let obj_actions = [
+        Action::SelectObject(0),
+        Action::ScrollObjectList(-1),
+        Action::StepObject(1),
+        Action::PageObject(1),
+        Action::AddObject(0),
+        Action::CycleObjectCategory,
+        Action::SelectObjectRef(0),
+        Action::OpenObjectLightbox(0, 0),
+        Action::CloseObjectLightbox,
+        Action::ToggleObjectLock,
+        Action::ImportObjectRefImage,
+        Action::CycleObjectProvider,
+        Action::LinkObjectCurrentShot,
+        Action::RequestObjectGeneration,
+    ];
+    assert_eq!(obj_actions.len(), 14);
+
+    let en = LangPack::parse_json("en", BUILTIN_EN_JSON).expect("parse en.json");
+    let ko = LangPack::parse_json("ko", BUILTIN_KO_JSON).expect("parse ko.json");
+    assert_eq!(en.entries().get("header.tab.objects").map(String::as_str), Some("3. Objects"));
+    assert_eq!(ko.entries().get("header.tab.objects").map(String::as_str), Some("3. 객체"));
+    assert_eq!(en.entries().get("header.tab.blocking").map(String::as_str), Some("4. Blocking"));
+    assert_eq!(ko.entries().get("header.tab.blocking").map(String::as_str), Some("4. 블로킹"));
+    assert_eq!(en.entries().get("header.tab.web_audio").map(String::as_str), Some("5. Audio"));
+    assert_eq!(ko.entries().get("header.tab.web_audio").map(String::as_str), Some("5. 오디오"));
+    assert_eq!(en.entries().get("header.tab.web_video").map(String::as_str), Some("6. Video"));
+    assert_eq!(ko.entries().get("header.tab.web_video").map(String::as_str), Some("6. 영상"));
+    assert_eq!(en.entries().get("header.tab.web_export").map(String::as_str), Some("7. Export"));
+    assert_eq!(ko.entries().get("header.tab.web_export").map(String::as_str), Some("7. 내보내기"));
+    assert_eq!(en.entries().get("remarks.tab.objects").map(String::as_str), Some("Objects"));
+    assert_eq!(ko.entries().get("remarks.tab.objects").map(String::as_str), Some("객체"));
+    assert_eq!(en.entries().get("characters.next_objects").map(String::as_str), Some("Next: 3. Objects ->"));
+    assert_eq!(ko.entries().get("characters.next_objects").map(String::as_str), Some("다음: 3. 객체 ->"));
+    assert_eq!(en.entries().get("objects.next_blocking").map(String::as_str), Some("Next: 4. Blocking ->"));
+    assert_eq!(ko.entries().get("objects.next_blocking").map(String::as_str), Some("다음: 4. 블로킹 ->"));
+    // Legacy keys kept intact for backward compatibility.
+    assert_eq!(en.entries().get("header.tab.audio").map(String::as_str), Some("3. Audio"));
+    assert_eq!(en.entries().get("header.tab.video").map(String::as_str), Some("4. Video"));
+    assert_eq!(en.entries().get("header.tab.export").map(String::as_str), Some("5. Export"));
+    // Bracketed lowercase keyboard shortcuts on shortcut-backed buttons.
+    assert_eq!(ko.entries().get("video.play").map(String::as_str), Some("재생 [space]"));
+    assert_eq!(en.entries().get("video.play").map(String::as_str), Some("Play [space]"));
+    assert_eq!(ko.entries().get("video.step_back").map(String::as_str), Some("-1f [←]"));
+    assert_eq!(en.entries().get("video.step_fwd").map(String::as_str), Some("+1f [→]"));
+    assert_eq!(ko.entries().get("video.review.jump_btn").map(String::as_str), Some("이동 [g]"));
+    assert_eq!(en.entries().get("video.review.jump_btn").map(String::as_str), Some("Go [g]"));
+    assert_eq!(ko.entries().get("video.expand.open_btn").map(String::as_str), Some("확대 [f]"));
+    assert_eq!(en.entries().get("video.expand.exit_btn").map(String::as_str), Some("Restore [f/esc]"));
+    assert_eq!(ko.entries().get("header.diag_short").map(String::as_str), Some("진단 [d]"));
+    assert_eq!(en.entries().get("header.theme").map(String::as_str), Some("Theme [t]"));
 }

@@ -221,15 +221,17 @@ pub const JS_CORE: &str = r#####"(function () {
       langControl = '<button class="btn btn-sm" data-act="set-lang" data-code="' + esc(nextCode) + '" title="Switch Language">' + esc(curLabel) + "</button>";
     }
 
+    const objects = proj.objects || [];
     const blockingActiveCount = shots.filter((sh) => sh.blocking && sh.blocking.mode && sh.blocking.mode !== "none").length;
     const tabs = [
       { id: "watch", label: t("header.tab.watch", "0. Watch"), count: String(shots.length) },
       { id: "plan", label: t("header.tab.plan", "1. Plan"), count: String(shots.length) },
       { id: "characters", label: t("header.tab.characters", "2. Characters"), count: String(sheets.length) },
-      { id: "blocking", label: t("header.tab.blocking", "3. Blocking"), count: blockingActiveCount + "/" + shots.length },
-      { id: "audio", label: t("header.tab.web_audio", "4. Audio"), count: String(lines.length) },
-      { id: "video", label: t("header.tab.web_video", "5. Video"), count: approvedCount + "/" + shots.length },
-      { id: "export", label: t("header.tab.web_export", "6. Export"), count: readyCount + "/" + shots.length }
+      { id: "objects", label: t("header.tab.objects", "3. Objects"), count: String(objects.length) },
+      { id: "blocking", label: t("header.tab.blocking", "4. Blocking"), count: blockingActiveCount + "/" + shots.length },
+      { id: "audio", label: t("header.tab.web_audio", "5. Audio"), count: String(lines.length) },
+      { id: "video", label: t("header.tab.web_video", "6. Video"), count: approvedCount + "/" + shots.length },
+      { id: "export", label: t("header.tab.web_export", "7. Export"), count: readyCount + "/" + shots.length }
     ];
 
     el.innerHTML =
@@ -557,32 +559,30 @@ pub const JS_CORE: &str = r#####"(function () {
     renderFooter();
     const main = document.getElementById("studio-main");
     if (!main) return;
+    if ((S.showStart || !S.data.project_loaded || S.activeTab !== "watch") && window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
     if (S.showStart || !S.data.project_loaded) {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = renderStartScreen();
     } else if (S.activeTab === "watch") {
       main.innerHTML = window.VCUE.renderWatchTab();
       if (window.VCUE.afterRenderWatchTab) window.VCUE.afterRenderWatchTab();
       if (S.pendingFocusRemark) { const r = document.getElementById("watch-remark-input"); if (r) { S.pendingFocusRemark = false; r.focus(); } }
     } else if (S.activeTab === "plan") {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderPlanTab();
     } else if (S.activeTab === "characters") {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderCharactersTab();
+    } else if (S.activeTab === "objects") {
+      main.innerHTML = window.VCUE.renderObjectsTab
+        ? window.VCUE.renderObjectsTab()
+        : '<div class="card"><div class="section-head"><h2 class="section-title">' + esc(tf("objects.count", { count: ((S.data.project && S.data.project.objects) || []).length }, "Canonical Objects")) + '</h2></div><div class="section-sub">' + esc(t("objects.empty", "No canonical objects yet.")) + "</div></div>";
     } else if (S.activeTab === "blocking") {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderBlockingTab();
       if (window.VCUE.afterRenderBlockingTab) window.VCUE.afterRenderBlockingTab();
     } else if (S.activeTab === "audio") {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderAudioTab();
     } else if (S.activeTab === "video") {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderVideoTab();
       window.VCUE.afterRenderVideoTab();
     } else if (S.activeTab === "export") {
-      if (window.VCUE.onTabLeaveWatch) window.VCUE.onTabLeaveWatch();
       main.innerHTML = window.VCUE.renderExportTab();
     }
     renderModal();
@@ -777,8 +777,8 @@ pub const JS_CORE: &str = r#####"(function () {
       if (isEditableTarget(ev.target) || S.modal) return;
       if (window.VCUE.handleWatchKeydown && window.VCUE.handleWatchKeydown(ev)) return;
       if (ev.key === "d" || ev.key === "D") { S.modal = { type: "diag" }; renderModal(); return; }
-      if (S.data && S.data.project_loaded && !S.showStart && ["0", "1", "2", "3", "4", "5", "6"].includes(ev.key)) {
-        const map = { "0": "watch", "1": "plan", "2": "characters", "3": "blocking", "4": "audio", "5": "video", "6": "export" };
+      if (S.data && S.data.project_loaded && !S.showStart && ["0", "1", "2", "3", "4", "5", "6", "7"].includes(ev.key)) {
+        const map = { "0": "watch", "1": "plan", "2": "characters", "3": "objects", "4": "blocking", "5": "audio", "6": "video", "7": "export" };
         S.activeTab = map[ev.key];
         if (S.activeTab === "watch" && window.VCUE.invalidateWatchData) window.VCUE.invalidateWatchData();
         render();
