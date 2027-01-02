@@ -85,6 +85,7 @@ pub fn empty_project() -> ProjectV4 {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     }
 }
 
@@ -217,6 +218,34 @@ pub fn demo_project() -> ProjectV4 {
             locked: false,
         }],
         sets: Vec::new(),
+        objects: vec![
+            vcue_model::ObjectAsset {
+                id: "obj_stone_altar".to_string(),
+                name: "Stone Altar".to_string(),
+                category: vcue_model::ObjectCategory::Sacred,
+                description: "Rough-hewn limestone covenant altar on wet ridge.".to_string(),
+                prompt: "ancient rough-hewn stone altar after rain, moss seams, cinematic daylight, isolated hero prop".to_string(),
+                state_variants: vec!["dry".to_string(), "rain_wet".to_string()],
+                reference_images: Vec::new(),
+                linked_set_id: None,
+                shot_ids: vec!["shot_01".to_string(), "shot_02".to_string()],
+                locked: false,
+                requests: Vec::new(),
+            },
+            vcue_model::ObjectAsset {
+                id: "obj_noah_cloak".to_string(),
+                name: "Noah Hemp Cloak".to_string(),
+                category: vcue_model::ObjectCategory::GarmentCloth,
+                description: "Heavy weathered hemp outer cloak with cord clasp.".to_string(),
+                prompt: "weathered coarse hemp cloak garment turnaround on neutral background, woven linen texture".to_string(),
+                state_variants: vec!["folded".to_string(), "worn".to_string()],
+                reference_images: Vec::new(),
+                linked_set_id: None,
+                shot_ids: vec!["shot_01".to_string()],
+                locked: false,
+                requests: Vec::new(),
+            },
+        ],
     }
 }
 

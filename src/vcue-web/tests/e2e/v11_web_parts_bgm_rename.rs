@@ -192,6 +192,7 @@ fn setup_v11_web_workspace(ws: &Path) {
         takes,
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save v11 web ws");

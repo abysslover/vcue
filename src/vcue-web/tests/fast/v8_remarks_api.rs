@@ -43,6 +43,7 @@ fn temp_ws(tag: &str) -> PathBuf {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&d, &proj, &ProjectHistoryV4::new()).expect("save ws");
     d

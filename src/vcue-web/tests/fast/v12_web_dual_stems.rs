@@ -209,6 +209,7 @@ fn setup_v12_stems_workspace(ws: &Path) {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save v12 web ws");
 }

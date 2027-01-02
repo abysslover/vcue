@@ -706,6 +706,7 @@ pub const JS_CORE: &str = r#####"(function () {
         if (await handleCoreAction(act, btn)) return;
         if (window.VCUE.handleWatchAction && await window.VCUE.handleWatchAction(act, btn)) return;
         if (window.VCUE.handlePlanCharsAction && await window.VCUE.handlePlanCharsAction(act, btn)) return;
+        if (window.VCUE.handleObjectsAction && await window.VCUE.handleObjectsAction(act, btn)) return;
         if (window.VCUE.handleBlockingAction && await window.VCUE.handleBlockingAction(act, btn)) return;
         if (window.VCUE.handleFirstFrameAction && await window.VCUE.handleFirstFrameAction(act, btn)) return;
         if (window.VCUE.handleBgmCandidateAction && await window.VCUE.handleBgmCandidateAction(act, btn)) return;
@@ -720,20 +721,18 @@ pub const JS_CORE: &str = r#####"(function () {
       const el = ev.target && ev.target.closest ? ev.target.closest("[data-change]") : null;
       if (!el) return;
       const act = el.dataset.change;
-      if (act === "set-lang") {
-        await apiPost("/api/lang", { code: el.value });
-        return;
-      }
+    if (act === "set-lang") { await apiPost("/api/lang", { code: el.value }); return; }
       if (window.VCUE.handlePlanCharsChange && await window.VCUE.handlePlanCharsChange(act, el)) return;
+      if (window.VCUE.handleObjectsChange && await window.VCUE.handleObjectsChange(act, el)) return;
       if (window.VCUE.handleBlockingChange && await window.VCUE.handleBlockingChange(act, el)) return;
       if (window.VCUE.handleAudioVideoChange && await window.VCUE.handleAudioVideoChange(act, el)) return;
     });
-
     document.addEventListener("blur", async (ev) => {
       const el = ev.target && ev.target.closest ? ev.target.closest("[data-blur]") : null;
       if (!el) return;
       const act = el.dataset.blur;
       if (window.VCUE.handlePlanCharsBlur && await window.VCUE.handlePlanCharsBlur(act, el)) return;
+      if (window.VCUE.handleObjectsBlur && await window.VCUE.handleObjectsBlur(act, el)) return;
       if (window.VCUE.handleBlockingBlur && await window.VCUE.handleBlockingBlur(act, el)) return;
       if (window.VCUE.handleAudioVideoBlur && await window.VCUE.handleAudioVideoBlur(act, el)) return;
     }, true);

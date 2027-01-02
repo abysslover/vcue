@@ -7,6 +7,7 @@ use crate::api_edit;
 use crate::api_keyframe;
 use crate::api_live_gpu;
 use crate::api_media_repair;
+use crate::api_objects;
 use crate::api_project;
 use crate::api_remarks;
 use crate::api_watch;
@@ -228,6 +229,11 @@ pub fn dispatch_request(req: &HttpRequest, state: &Arc<Mutex<WebStudioState>>) -
 
     // V8 Director remarks list / add / reply routes
     if let Some(resp) = api_remarks::try_route(method, req, state) {
+        return resp;
+    }
+
+    // Canonical objects (`3. Objects`) list, add, edit, lock, link, ref import, and gen request routes
+    if let Some(resp) = api_objects::try_route(method, req, state) {
         return resp;
     }
 

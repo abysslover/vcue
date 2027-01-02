@@ -262,6 +262,7 @@ fn setup_v10_watch_workspace(ws: &Path) {
         }],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save v10 ws");

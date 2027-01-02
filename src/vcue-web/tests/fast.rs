@@ -13,5 +13,7 @@ mod v12_web_dual_stems;
 mod v13_v14_v15_web;
 #[path = "fast/v17_web_regression.rs"]
 mod v17_web_regression;
+#[path = "fast/v18_web_objects_api.rs"]
+mod v18_web_objects_api;
 #[path = "fast/v8_remarks_api.rs"]
 mod v8_remarks_api;

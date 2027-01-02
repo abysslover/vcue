@@ -101,6 +101,7 @@ fn v13_v14_v15_web_watch_chars_bulletin_board_css_and_prefs_isolation() {
             locked: false,
         }],
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws, &project, &ProjectHistoryV4::new()).expect("save ws");
 

@@ -138,6 +138,7 @@ fn v17_web_watch_speaker_display_and_js_fixes() {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws, &project, &ProjectHistoryV4::new()).expect("save ws");
 

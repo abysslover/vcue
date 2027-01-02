@@ -6,8 +6,8 @@
 
 use crate::{
     ui_css, ui_css_blocking, ui_css_watch, ui_js_audio_video, ui_js_bgm, ui_js_blocking,
-    ui_js_blocking_stage, ui_js_core, ui_js_first_frame, ui_js_live_gpu, ui_js_plan_chars,
-    ui_js_watch, ui_js_watch_panels,
+    ui_js_blocking_stage, ui_js_core, ui_js_first_frame, ui_js_live_gpu, ui_js_objects,
+    ui_js_plan_chars, ui_js_watch, ui_js_watch_panels,
 };
 use std::sync::OnceLock;
 
@@ -72,6 +72,7 @@ pub fn render_app_js() -> &'static str {
                 + ui_js_watch_panels::JS_WATCH_PANELS.len()
                 + ui_js_watch::JS_WATCH.len()
                 + ui_js_plan_chars::JS_PLAN_CHARS.len()
+                + ui_js_objects::JS_OBJECTS.len()
                 + ui_js_blocking_stage::JS_BLOCKING_STAGE.len()
                 + ui_js_blocking::JS_BLOCKING.len()
                 + ui_js_first_frame::JS_FIRST_FRAME.len()
@@ -88,6 +89,8 @@ pub fn render_app_js() -> &'static str {
             out.push_str(ui_js_watch::JS_WATCH);
             out.push('\n');
             out.push_str(ui_js_plan_chars::JS_PLAN_CHARS);
+            out.push('\n');
+            out.push_str(ui_js_objects::JS_OBJECTS);
             out.push('\n');
             out.push_str(ui_js_blocking_stage::JS_BLOCKING_STAGE);
             out.push('\n');
@@ -159,8 +162,17 @@ mod tests {
             "5. Audio",
             "6. Video",
             "7. Export",
+            "characters.next_objects",
+            "objects.next_blocking",
+            "renderObjectsTab",
+            "handleObjectsAction",
+            "/api/v0/objects",
+            "/api/v0/objects/request",
+            "/api/v0/objects/update",
+            "/api/v0/objects/lock",
+            "/api/v0/objects/link-shot",
+            "/api/v0/objects/add-ref",
             "header.tab.blocking",
-            "stepper.next_blocking",
             "renderBlockingTab",
             "afterRenderBlockingTab",
             "BlockingStage",
