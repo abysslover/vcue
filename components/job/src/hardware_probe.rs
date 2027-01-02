@@ -252,7 +252,7 @@ fn parse_ncue_gpu_entry(gpu: &Value, node_id: Option<String>, load_milli: Option
 }
 
 /// Pure-Rust parser for `ncue json` multi-node/GPU telemetry snapshots.
-/// Skips any `.nodes[]` entry whose `status` is `"blocked"` (or not `"ok"`/`"idle"`) fail-closed.
+/// Skips any `.nodes[]` entry whose `status` is `"blocked"` (or not `"ok"`/`"online"`/`"idle"`) fail-closed.
 pub fn parse_ncue_json_snapshot(raw: &str) -> Result<Vec<LocalGpuSample>, String> {
     let root: Value = serde_json::from_str(raw.trim())
         .map_err(|e| format!("invalid ncue json snapshot: {e}"))?;
@@ -277,7 +277,7 @@ pub fn parse_ncue_json_snapshot(raw: &str) -> Result<Vec<LocalGpuSample>, String
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_else(|| "blocked".to_string());
-            if status == "blocked" || (status != "ok" && status != "idle") { continue; }
+            if status == "blocked" || !matches!(status.as_str(), "ok" | "online" | "idle") { continue; }
             let Some(alias) = node.get("alias").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };

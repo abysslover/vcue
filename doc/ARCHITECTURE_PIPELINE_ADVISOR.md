@@ -1,7 +1,7 @@
 # VCUE Forward Architecture: Hardware Auto-Binding & Pipeline Advisor
 
-> Status: Official Forward Architecture Specification (`v0.0.62` schema foundation -> `v0.0.63` runtime automation)
-> Applies to: `vcue` single-binary Rust workbench (`vcue.models/v1`, `vcue_cluster.json`, Lico-linked `vcue-worker`)
+> Status: Implemented Architecture Specification (`v0.0.62` schema foundation -> `v0.0.65` runtime automation & GUI integration)
+> Applies to: `vcue` single-binary Rust workbench (`vcue.models/v1`, `vcue_cluster.json`, `ncue json` telemetry, Lico-linked `vcue-worker`)
 
 This specification codifies two architectural pillars that take VCUE from manually tuned GPU scripts to a self-adapting, continuously updatable AI video production workbench:
 
@@ -17,7 +17,7 @@ Both pillars build directly on the `v0.0.62` backwards-compatible schemas (`vcue
 ```mermaid
 flowchart LR
     subgraph Probe["Pillar 1: Zero-Config Hardware Binding"]
-        P1["Local / Cluster Probe (nvidia-smi, HTTP, SSH, Slurm)"]
+        P1["Local / Cluster Probe (ncue json, nvidia-smi, HTTP, SSH, Slurm)"]
         P2["Reserved GPU Filter (reserved_gpus, gpu_policy.json)"]
         P3["VRAM Tier Classifier (cpu-only / 12gb / 16gb / 24gb / 48gb+)"]
         P4["Auto-Binder (vcue_models.json + vcue_cluster.json)"]
@@ -51,7 +51,7 @@ VCUE eliminates manual wrapper scripts by probing actual compute capacity and bi
 
 Hardware probing runs strictly through pure-Rust logic without intermediate `.sh` or Python wrappers:
 
-1. **Local & cluster discovery**: Inspects local GPU memory and declared cluster nodes in `vcue_cluster.json` across all three native transports:
+1. **Local & cluster discovery**: Inspects local and multi-node GPU telemetry via `ncue json` (preferred, with real-time `free_vram_gib`, `util_pct`, and `load_1` load-balancing and fail-closed exclusion of `blocked`/offline nodes), falling back cleanly to `nvidia-smi` CSV and then `cpu-only` on hosts without GPUs, combined with declared cluster nodes in `vcue_cluster.json` across all three native transports:
    - `http`: Direct ComfyUI / TTS HTTP endpoint health and device memory probe.
    - `ssh-tunnel`: Deterministic `ssh -N -L ...` port-forward specification (`ssh_host`, `remote_endpoint`, `local_forward_port`).
    - `slurm-srun`: Deterministic `ssh <slurm_host> srun ...` execution specification (`slurm_partition`, `slurm_gres`, `slurm_mem_gb`, `slurm_cpus`, `remote_work_dir`).
@@ -196,34 +196,36 @@ No proposal is ever auto-applied silently in production workspaces. Updates foll
 4. **Atomic apply**: Serializes the merged catalog and writes it via `save_json_atomic` (temp file + fsync + atomic rename) to `vcue_models.json`. Active in-flight render jobs retain the snapshot they started with, so updates never corrupt running queues.
 5. **Instant rollback**: `vcue catalog-update rollback [--to <catalog_version_or_sha>]` validates the archived snapshot's SHA-256 and atomically restores it to `vcue_models.json` with zero downtime and full audit provenance.
 
-### 3.5 Planned CLI Surface (`v0.0.63`)
+### 3.5 Delivered CLI & Diagnostics GUI Surface (`v0.0.65`)
 
 ```sh
-vcue probe-hardware --root /work/project [--apply] [--json]
-vcue cluster probe --root /work/project [--apply] [--json]
-vcue pipeline-advisor --root /work/project [--refresh] [--json]
+vcue probe-hardware --root /work/project [--apply] [--include-remote-ssh] [--dry-run] [--json]
+vcue cluster probe --root /work/project [--apply] [--include-remote-ssh] [--dry-run] [--json]
+vcue pipeline-advisor --root /work/project [--refresh] [--lico-session <name>] [--dry-run] [--json]
 vcue catalog-update list --root /work/project [--json]
-vcue catalog-update review <proposal_id> --root /work/project [--json]
-vcue catalog-update apply <proposal_id> --root /work/project [--dry-run] [--json]
-vcue catalog-update rollback --root /work/project [--to <version>] [--json]
+vcue catalog-update review <proposal_id> --root /work/project [--vram <gib>] [--json]
+vcue catalog-update apply <proposal_id> --root /work/project [--dry-run] [--vram <gib>] [--json]
+vcue catalog-update rollback --root /work/project [--to <version_or_sha>] [--dry-run] [--json]
 ```
+
+In the native desktop workbench (`vcue`), the **Diagnostics (`[d]`)** overlay renders a non-blocking **Hardware Auto-Binding / Pipeline Advisor** panel displaying the probed VRAM tier badge, probe source (`ncue-json` / `nvidia-smi` / `cluster-config` / `cpu-fallback`), load-balanced lead slot, bound still/TTS providers, catalog version, and pending proposal count (refreshed asynchronously off the UI thread).
 
 All commands follow the repository's single-binary Rust contract, support `--json` and `--dry-run`, and never require external Python or shell wrappers.
 
 ---
 
-## 4. Roadmap: `v0.0.62` Foundation vs `v0.0.63` Automation
+## 4. Roadmap: `v0.0.62` Foundation -> `v0.0.65` Delivered Automation
 
-| Capability Area | `v0.0.62` (Delivered Now) | `v0.0.63` (Next Milestone) |
+| Capability Area | `v0.0.62` Foundation | `v0.0.65` (Delivered) |
 | --- | --- | --- |
-| Still-image providers | Pluggable `p-image-oss` (`PH3ImageConditioning`, `upsample`, 4MP/8MP, `int8`/`fp8`/`w4a8`/`bf16`), `qwen-edit`, `ideogram-4.6` | Auto-select optimal still provider + quant from probed `hardware_tier` |
-| Spatial set continuity | `SpatialSet` master auto-inheritance (`add-set-ref -> live-gpu-still`) with `--no-set-ref` / `--set-ref` / `--ref` | Automatic view-angle matching combined with hardware resolution budget |
-| Cluster transports | Native `vcue_cluster.json` transport profiles (`http` / `ssh-tunnel` / `slurm-srun`) + `reserved_gpus` hard guard | Live `vcue probe-hardware` / `vcue cluster probe` probing across all 3 transports |
-| Concurrent GPU locking | Independent `(node_id, gpu_index)` locks in `render-batch-queue` / `live-gpu` | Dynamic multi-GPU work-stealing scheduler backed by probed VRAM slots |
+| Still-image providers | Pluggable `p-image-oss` (`PH3ImageConditioning`, `upsample`, 4MP/8MP, `int8`/`fp8`/`w4a8`/`bf16`), `qwen-edit`, `ideogram-4.6` | Auto-select optimal still provider + quant from probed `hardware_tier` via `bind_pipeline_for_hardware` |
+| Spatial set & object continuity | `SpatialSet` master auto-inheritance (`add-set-ref -> live-gpu-still`) with `--no-set-ref` / `--set-ref` / `--ref` | Canonical `3. Objects` tab + `vcue objects` CLI integrated into `live-gpu-still` and hardware-bound pipelines |
+| Cluster transports & probing | Native `vcue_cluster.json` transport profiles (`http` / `ssh-tunnel` / `slurm-srun`) + `reserved_gpus` hard guard | Live `ncue json` multi-node/GPU load-balanced probing + `nvidia-smi` / `cpu-only` fallback via `vcue probe-hardware` / `vcue cluster probe` |
+| Concurrent GPU locking | Independent `(node_id, gpu_index)` locks in `render-batch-queue` / `live-gpu` | Real-time load-balanced slot ranking (`free_vram_gib DESC`, `util_pct ASC`, `load_1 ASC`) with fail-closed reserved-GPU exclusion |
 | TTS & voice FX | `Supertonic-3` provider + built-in `god_cathedral_v1` FFmpeg FX chain + SHA-256 provenance | Advisor-managed TTS model/voice-profile updates via `CatalogUpdateProposal` |
-| Seam QA & repair | Pure-Rust `MAE` pop/jump detection + silent-span `first+last` bridge planning/stitching | Automated advisor tuning of bridge model/quant selection per VRAM tier |
-| Forward catalog schema | Backwards-compatible `min_vram_gib`, `quant`, `preferred_resolution`, `catalog_version`, `source_provenance` on `vcue_models.json` | Live `vcue-worker` discovery + `pipeline-advisor` + `catalog-update review\|apply\|rollback` |
-| Forward cluster schema | Backwards-compatible `probed_vram_gib` / `hardware_tier` fields prepared on `vcue_cluster.json` | First-run auto-probe writer + Lico Dashboard proposal review card integration |
+| Seam QA & repair | Pure-Rust `MAE` pop/jump detection + silent-span `first+last` bridge planning/stitching | Hardware-tier-aware stage binding for `video_shot` and `video_repair_bridge` |
+| Forward catalog schema | Backwards-compatible `min_vram_gib`, `quant`, `preferred_resolution`, `catalog_version`, `source_provenance` on `vcue_models.json` | Delivered `vcue pipeline-advisor [--refresh]` + transactional `vcue catalog-update list\|review\|apply\|rollback` with SHA-256 ledger & instant rollback |
+| Forward cluster schema & GUI | Backwards-compatible `probed_vram_gib` / `hardware_tier` fields prepared on `vcue_cluster.json` | Safe `--apply` cluster metadata persistence + non-blocking Diagnostics (`[d]`) Hardware Advisor GUI panel + Lico Decision Card export |
 
 ---
 

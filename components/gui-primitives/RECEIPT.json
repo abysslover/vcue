@@ -1,13 +1,13 @@
 {
   "component": "vcue-gui-primitives",
-  "content_hash": "c2bbcfa341ddd6007ed4731f96bd7f3f7ccbc4c03be6e8db8fdb0da61a4ec2b0",
+  "content_hash": "f0ad7696ed34d7bcbe25db38a93761d18ed8f8d7c6a5d637b14ab2914035983a",
   "cost": {
     "budget": {
       "mib": 100,
       "seconds": 15
     },
-    "peak_mib": 14.6,
-    "wall_s": 0.6
+    "peak_mib": 14.1,
+    "wall_s": 0.36
   },
   "inputs": {
     "dependencies": [],
@@ -70,7 +70,7 @@
       ],
       [
         "tests/i18n_contract.rs",
-        "dd2192eb7c14766441a320dd7d3af6ae707ee3c40a2c45cc2f2a3db5746b14a3"
+        "69e84110cc3411c3e7296c7d8bc85f017a79082faf29c9cd01e97239dd94a148"
       ]
     ],
     "lock": "3579c5a8c693bb78bb5bb2fdabf592495264daaf22854b3faf6fae05ccf14b28",
@@ -80,10 +80,10 @@
   "result": {
     "failed": 0,
     "ignored": 0,
-    "passed": 22
+    "passed": 23
   },
   "schema": "vcue.receipt/v1",
   "surface_hash": "0811bfe7cf7bf8550b7e7d656617efe3595fe42af61c88414a4bdf0a3a48a46d",
-  "tool": "vcue-xtask 0.0.64",
+  "tool": "vcue-xtask 0.0.65",
   "version": "0.0.57"
 }

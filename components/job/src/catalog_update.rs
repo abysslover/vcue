@@ -70,8 +70,9 @@ pub fn validate_catalog_proposal(
     })
 }
 
-/// Scans `.vcue/catalog-proposals/*.json` and returns summaries deterministically sorted by
-/// `proposal_id`.
+/// Scans `.vcue/catalog-proposals/*.json` (skipping internal `_`-prefixed and hidden `.`-prefixed
+/// helper files such as `_last_discovery_spec.json`) and returns summaries deterministically
+/// sorted by `proposal_id`.
 pub fn list_catalog_proposals(
     workspace_root: &Path,
 ) -> Result<Vec<CatalogProposalSummary>, String> {
@@ -85,6 +86,9 @@ pub fn list_catalog_proposals(
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !n.starts_with('_') && !n.starts_with('.'))
                 && p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("json"))

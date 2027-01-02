@@ -45,11 +45,12 @@ jobs:
         shell: bash
         run: |
           cargo xtask test --fast
-      - name: Run library unit tests (Windows)
+      - name: Run library and hardware/catalog tests (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           cargo test --workspace --lib --locked
+          cargo test --locked -p vcue-job --test hardware_autobind --test catalog_update
       - name: Build release binary and stage artifact
         shell: bash
         run: |
@@ -57,6 +58,34 @@ jobs:
           mkdir -p target/release-assets
           cp "${{ matrix.bin_path }}" "target/release-assets/${{ matrix.artifact_name }}"
           "target/release-assets/${{ matrix.artifact_name }}" --version
+      - name: Run cross-platform CLI PoC smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/release-assets/${{ matrix.artifact_name }}"
+          POC_DIR="target/poc-smoke"
+          POC_PLAN="target/poc-smoke-plan.md"
+          rm -rf "$POC_DIR" "$POC_PLAN"
+          cat > "$POC_PLAN" <<'EOF'
+          # PoC Smoke Chapter
+
+          ## Characters
+
+          | Character | ID | Key | Age | Outfit | Voice |
+          |---|---|---|---|---|---|
+          | **Noah** | `chr_noah` | `noah` | 33 | Raw hemp tunic | M1 |
+
+          ## Scene 1 (10s)
+          Narrator: At dawn by the courtyard well.
+          EOF
+          "$BIN" --version
+          "$BIN" --help > /dev/null
+          "$BIN" import-plan --plan "$POC_PLAN" --out "$POC_DIR" --json > /dev/null
+          VCUE_PROBE_OFFLINE=1 "$BIN" probe-hardware --root "$POC_DIR" --json > /dev/null
+          VCUE_PROBE_OFFLINE=1 "$BIN" pipeline-advisor --root "$POC_DIR" --json > /dev/null
+          "$BIN" catalog-update list --root "$POC_DIR" --json > /dev/null
+          "$BIN" objects list --root "$POC_DIR" --json > /dev/null
+          rm -rf "$POC_DIR" "$POC_PLAN"
       - name: Verify hermetic deploy readiness
         shell: bash
         run: |

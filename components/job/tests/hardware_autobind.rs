@@ -253,7 +253,7 @@ fn parse_ncue_json_snapshot_skips_blocked_nodes_and_preserves_telemetry() {
         "nodes": [
             {
                 "alias": "farm-a",
-                "status": "ok",
+                "status": "online",
                 "load_1": 2.40,
                 "cpu_pct": 12.0,
                 "gpus": [
@@ -279,13 +279,23 @@ fn parse_ncue_json_snapshot_skips_blocked_nodes_and_preserves_telemetry() {
                 "gpus": [
                     { "index": 0, "name": "RTX A6000", "util_pct": 0, "mem_used_mib": 0, "mem_total_mib": 49140 }
                 ]
+            },
+            {
+                "alias": "offline-node",
+                "status": "offline",
+                "load_1": 0.00,
+                "cpu_pct": 0.0,
+                "gpus": [
+                    { "index": 0, "name": "RTX A6000", "util_pct": 0, "mem_used_mib": 0, "mem_total_mib": 49140 }
+                ]
             }
         ]
     });
 
     let samples = parse_ncue_json_snapshot(&raw.to_string()).expect("parse ncue json");
-    // blocked-node MUST be skipped (fail-closed)
+    // blocked-node and offline-node MUST be skipped (fail-closed)
     assert!(!samples.iter().any(|s| s.node_id.as_deref() == Some("blocked-node")));
+    assert!(!samples.iter().any(|s| s.node_id.as_deref() == Some("offline-node")));
     assert_eq!(samples.len(), 5);
 
     let local_gpu = samples.iter().find(|s| s.node_id.is_none()).expect("local gpu");

@@ -570,15 +570,27 @@ fn list_proposals_sorting_and_worker_discovery_spec_without_disk_catalog() {
     assert!(spec_a.prompt_text.contains("NEVER mutate vcue_models.json"));
     assert!(!spec_a.prompt_text.contains('\u{00B7}'));
 
-    // Deterministic sorted listing + malformed JSON surfacing
+    // Deterministic sorted listing + malformed JSON surfacing + skipping internal helper files
     write_proposal(&ws, &base_proposal("prop-b", "2027.01.02.2", &default_sha, vec![sample_still_update()]));
     write_proposal(&ws, &base_proposal("prop-a", "2027.01.02.1", &default_sha, vec![sample_still_update()]));
     fs::write(ws.join(PROPOSALS_REL_DIR).join("prop-c-broken.json"), "{ not valid json")
         .expect("write broken");
+    fs::write(
+        ws.join(PROPOSALS_REL_DIR).join("_last_discovery_spec.json"),
+        serde_json::to_string_pretty(&spec_a).expect("serialize discovery spec"),
+    )
+    .expect("write _last_discovery_spec.json");
+    fs::write(
+        ws.join(PROPOSALS_REL_DIR).join(".hidden_tmp.json"),
+        "{ not a proposal }",
+    )
+    .expect("write hidden helper");
 
     let list = list_catalog_proposals(&ws).expect("list");
     let ids: Vec<&str> = list.iter().map(|s| s.proposal_id.as_str()).collect();
     assert_eq!(ids, vec!["prop-a", "prop-b", "prop-c-broken"]);
+    assert!(!ids.contains(&"_last_discovery_spec"));
+    assert!(!ids.contains(&".hidden_tmp"));
     assert!(list[0].parse_error.is_none());
     assert!(list[1].parse_error.is_none());
     assert!(list[2].parse_error.is_some());
