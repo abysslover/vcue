@@ -191,6 +191,7 @@ fn build_four_shot_project(ws: &Path) -> (ProjectV4, ProjectHistoryV4) {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     project.validate().expect("valid seeded project");
     (project, ProjectHistoryV4::new())

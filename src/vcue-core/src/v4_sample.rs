@@ -599,6 +599,7 @@ pub fn create_gen09_sample_project(out_dir: &Path) -> Result<SampleProjectReport
         repairs: Vec::new(),
         sheets: vec![sheet_shem, sheet_japheth],
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     project

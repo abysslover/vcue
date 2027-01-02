@@ -29,6 +29,7 @@ mod v4_blocking_starter;
 mod v4_cli;
 mod v4_cli_batch_queue;
 mod v4_cli_live_gpu;
+mod v4_cli_objects;
 mod v4_cli_pipeline;
 mod v4_cli_segments;
 mod v4_cli_still;
@@ -43,6 +44,7 @@ pub mod v4_lico_bridge;
 pub mod v4_lico_sessions_config;
 mod v4_lico_verify;
 pub mod v4_live_gpu;
+pub mod v4_objects;
 mod v4_live_gpu_film;
 mod v4_live_gpu_lock;
 mod v4_live_gpu_workflow;
@@ -192,8 +194,15 @@ pub use v4_spatial_set_refs::{
     AddSetRefsRequest, RegisteredSetRefItem, SpatialSetRefInput,
 };
 pub use v4_still_set_refs::{
-    resolve_shot_still_images, resolve_still_provider, ResolvedStillImages,
-    SetRefInheritanceReport,
+    resolve_shot_still_images, resolve_shot_still_images_with_objects, resolve_still_provider,
+    ResolvedStillImages, SetRefInheritanceReport,
+};
+pub use v4_objects::{
+    add_object, add_object_in_project, add_object_ref_image, create_object_gen_request,
+    default_object_profile, default_object_resolution, link_object_shot, next_object_provider,
+    parse_image_dimensions, resolve_shot_object_refs, toggle_object_lock, update_object_fields,
+    AddObjectInput, ObjectGenRequestInput, ObjectRefInheritanceReport, ObjectRefInput,
+    OBJECT_GEN_PROVIDERS, OBJECT_REQUESTS_REL_DIR, SCHEMA_OBJECT_GEN_JOB,
 };
 pub use v4_take_import::{
     import_take_for_shot, import_take_for_shot_with_config, import_take_for_shot_with_options,

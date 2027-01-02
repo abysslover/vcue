@@ -687,6 +687,7 @@ mod tests {
             ],
             repairs: Vec::new(),
             sets: Vec::new(),
+            objects: Vec::new(),
         }
     }
 

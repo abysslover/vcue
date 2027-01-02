@@ -112,6 +112,7 @@ fn draft_export_succeeds_with_zero_films_using_shot_id_slates_while_final_blocks
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut hist = ProjectHistoryV4::new();
     let cand = import_chapter_bgm_candidate(&ws, &mut proj, &mut hist, &bgm_src, "A", 1, "", "", 5)

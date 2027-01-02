@@ -578,6 +578,7 @@ fn create_project_from_markdown_plan_inner(
         repairs: Vec::new(),
         sheets,
         sets,
+        objects: Vec::new(),
     };
     project
         .validate()

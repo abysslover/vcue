@@ -275,6 +275,7 @@ fn sample_project_with_blocking() -> ProjectV4 {
         repairs: vec![],
         sheets: vec![],
         sets: altar_and_tent_sets(),
+        objects: Vec::new(),
     }
 }
 

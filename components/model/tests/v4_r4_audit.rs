@@ -153,6 +153,7 @@ fn build_r4_disk_project(root: &Path) -> ProjectV4 {
         repairs: vec![],
         sheets: vec![],
         sets: vec![],
+        objects: Vec::new(),
     }
 }
 

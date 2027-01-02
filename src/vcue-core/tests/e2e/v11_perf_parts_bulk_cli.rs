@@ -146,6 +146,7 @@ fn test_1_history_externalization_size_roundtrip_and_legacy_migration() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut history = ProjectHistoryV4::new();
 
@@ -347,6 +348,7 @@ fn test_2_bulk_changed_only_take_and_voice_import() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws, &proj, &ProjectHistoryV4::new()).expect("seed ws");
 
@@ -594,6 +596,7 @@ fn test_4_part_hierarchy_waveform_borders_and_per_part_export() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws, &project, &ProjectHistoryV4::new()).expect("save 2-part ws");
 
@@ -699,6 +702,7 @@ fn test_5_bgm_label_cli_and_undo() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut history = ProjectHistoryV4::new();
 

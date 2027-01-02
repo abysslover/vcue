@@ -141,7 +141,7 @@ fn seed_valid_workspace(name: &str) -> PathBuf {
 #[test]
 fn all_vcue_commands_registered_and_dispatch_cleanly() {
     let cmds = all_commands();
-    assert_eq!(cmds.len(), 36);
+    assert_eq!(cmds.len(), 37);
     let root = seed_valid_workspace("all_commands");
     let opts = DispatchOptions {
         json: true,
@@ -171,8 +171,8 @@ fn all_vcue_commands_registered_and_dispatch_cleanly() {
             assert_eq!(out.exit_code, 2);
             continue;
         }
-        if spec.id == "add-shot" {
-            // Requires a v4 project workspace (vcue_project.json) even in --dry-run to plan timeline shifts
+        if spec.id == "add-shot" || spec.id == "objects" {
+            // Requires a v4 project workspace (vcue_project.json) even in --dry-run
             assert!(!out.ok, "{} must fail on non-v4 workspace", spec.id);
             assert_eq!(out.exit_code, 1);
             continue;

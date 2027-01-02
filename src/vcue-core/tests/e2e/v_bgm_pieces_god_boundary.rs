@@ -193,6 +193,7 @@ fn bgm_pieces_inside_god_shots_gaps_and_four_equal_power_crossings() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut history = ProjectHistoryV4::new();
 

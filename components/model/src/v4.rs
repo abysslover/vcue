@@ -5,6 +5,9 @@ pub use crate::io::{sha256_bytes, sha256_file};
 pub use crate::v4_bgm::{BgmDip, BgmMixConfig};
 pub use crate::v4_blocking::{ShotBlocking, SpatialSet, SpatialSetReferenceImage};
 pub use crate::v4_impact::{ChangeImpactReport, StaleStatus};
+pub use crate::v4_objects::{
+    ObjectAsset, ObjectCategory, ObjectGenRequest, ObjectGenStatus, ObjectRefImage,
+};
 pub use crate::v4_parts::{effective_part_label, effective_shot_part_label, part_label_matches};
 pub use crate::v4_tiers::QualityTier;
 
@@ -516,6 +519,8 @@ pub struct ProjectV4 {
     pub sheets: Vec<Sheet>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<SpatialSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectAsset>,
 }
 
 /// Dynamically computed shot span on the chapter timeline. Never persisted in JSON.
@@ -582,6 +587,14 @@ impl ProjectV4 {
 
     pub fn set_mut(&mut self, id: &str) -> Option<&mut SpatialSet> {
         self.sets.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn object(&self, id: &str) -> Option<&ObjectAsset> {
+        self.objects.iter().find(|o| o.id == id)
+    }
+
+    pub fn object_mut(&mut self, id: &str) -> Option<&mut ObjectAsset> {
+        self.objects.iter_mut().find(|o| o.id == id)
     }
 
     /// Walks `parent_take_id` (and linked repair base take) recursively with a cycle guard,

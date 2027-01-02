@@ -414,6 +414,7 @@ fn p0_5_export_respects_take_in_frame_without_preroll_leak() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     let out_mp4 = dir.join("exports/in_frame_white.mp4");

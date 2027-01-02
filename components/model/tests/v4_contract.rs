@@ -232,6 +232,7 @@ fn sample_project() -> ProjectV4 {
             locked: true,
         }],
         sets: vec![],
+        objects: Vec::new(),
     }
 }
 

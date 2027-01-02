@@ -712,6 +712,7 @@ pub fn import_director_to_v4(
         repairs: Vec::new(),
         sheets,
         sets,
+        objects: Vec::new(),
     };
 
     project

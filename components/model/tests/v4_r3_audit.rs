@@ -230,6 +230,7 @@ fn build_disk_project(root: &Path) -> ProjectV4 {
             locked: true,
         }],
         sets: vec![],
+        objects: Vec::new(),
     }
 }
 

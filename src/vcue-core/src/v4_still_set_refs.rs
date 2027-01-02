@@ -202,6 +202,38 @@ pub fn split_set_ref_ids(raw_values: Vec<String>) -> Vec<String> {
     out
 }
 
+pub use crate::v4_objects::{resolve_shot_object_refs, ObjectRefInheritanceReport};
+
+/// Resolves canonical `SpatialSet` and linked `ObjectAsset` reference images for `shot_id`
+/// and merges them in deduplicated order after explicit `--image` paths and before `--ref` paths.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_shot_still_images_with_objects(
+    workspace_dir: &Path,
+    project: Option<&ProjectV4>,
+    shot_id: Option<&str>,
+    explicit_images: &[PathBuf],
+    extra_refs: &[PathBuf],
+    no_set_ref: bool,
+    selected_set_ref_ids: &[String],
+    no_object_ref: bool,
+) -> Result<(ResolvedStillImages, ObjectRefInheritanceReport), String> {
+    let (obj_paths, obj_report) =
+        resolve_shot_object_refs(workspace_dir, project, shot_id, no_object_ref)?;
+    let mut combined_refs = Vec::with_capacity(obj_paths.len() + extra_refs.len());
+    combined_refs.extend(obj_paths);
+    combined_refs.extend_from_slice(extra_refs);
+    let resolved = resolve_shot_still_images(
+        workspace_dir,
+        project,
+        shot_id,
+        explicit_images,
+        &combined_refs,
+        no_set_ref,
+        selected_set_ref_ids,
+    )?;
+    Ok((resolved, obj_report))
+}
+
 /// Optional helper returning a concise provenance summary line for CLI output.
 pub fn format_set_ref_summary(prov: &SetRefInheritanceReport) -> String {
     match (&prov.set_id, prov.suppressed) {

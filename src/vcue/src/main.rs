@@ -1,5 +1,5 @@
 //! Unified single-binary `vcue` entrypoint.
-//! - Default (no args, `--native`, or `[--root <dir>] [--tab 0..5] [--lang <code>] [--demo] [--diag] [--foreground]`):
+//! - Default (no args, `--native`, or `[--root <dir>] [--tab 0..7] [--lang <code>] [--demo] [--diag] [--foreground]`):
 //!   prints the localized CLI help hint (`vcue -h`), spawns the pure-Rust native `winit` +
 //!   `softbuffer` + `cosmic-text` desktop workbench in a detached session (so the terminal
 //!   returns immediately and closing the terminal does not send SIGHUP to the GUI), and exits 0.
@@ -8,7 +8,7 @@
 //!   launches the Local Web Studio server on `127.0.0.1:18195` (auto-fallback if busy), prints
 //!   the studio URL, and opens the default browser via detached `xdg-open` unless `--no-open`
 //!   or `VCUE_NO_OPEN=1` is set.
-//! - `--render-frame <path.png> [--tab 0..5] [--width W] [--height H] [--root <dir>] [--demo] [--diag] [--json]`:
+//! - `--render-frame <path.png> [--tab 0..7] [--width W] [--height H] [--root <dir>] [--demo] [--diag] [--json]`:
 //!   renders an offscreen PNG of the native workbench without X11/Wayland and reports live RSS.
 //! - `<subcmd> ...`: delegates directly to `vcue_core::run_cli`.
 

@@ -117,6 +117,7 @@ pub fn create_blank_v4_project(
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     project
         .validate()

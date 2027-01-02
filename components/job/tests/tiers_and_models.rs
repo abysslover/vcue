@@ -258,6 +258,7 @@ fn sample_project_multi_tier() -> ProjectV4 {
             locked: false,
         }],
         sets: vec![],
+        objects: Vec::new(),
     }
 }
 

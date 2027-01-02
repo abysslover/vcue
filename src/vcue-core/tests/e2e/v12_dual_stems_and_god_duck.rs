@@ -279,6 +279,7 @@ fn test_1_smooth_god_ducking_gap_merge_long_recovery_and_quiet_lift() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     project.validate().expect("valid project");
 
@@ -401,6 +402,7 @@ fn test_2_explicit_bgm_dip_and_cli_import_bgm_plan_with_undo() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut history = ProjectHistoryV4::new();
     let cand = import_chapter_bgm_candidate(
@@ -634,6 +636,7 @@ fn test_3_export_separate_stems_and_dual_db_scale_waveform() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     project.validate().expect("valid project");
 

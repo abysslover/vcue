@@ -11,6 +11,7 @@ pub mod v4_display;
 pub mod v4_history;
 pub mod v4_impact;
 mod v4_impact_check;
+pub mod v4_objects;
 pub mod v4_parts;
 pub mod v4_remarks;
 pub mod v4_tiers;
@@ -37,6 +38,9 @@ pub use v4_blocking::*;
 pub use v4_display::*;
 pub use v4_history::*;
 pub use v4_impact::*;
+pub use v4_objects::{
+    ObjectAsset, ObjectCategory, ObjectGenRequest, ObjectGenStatus, ObjectRefImage,
+};
 pub use v4_remarks::{
     RemarkAbout, RemarkContext, RemarkEntry, RemarkStatus, RemarkTakeRef, RemarksFile,
     RemarksStore, REMARKS_V1_FILENAME, SCHEMA_REMARKS_V1,

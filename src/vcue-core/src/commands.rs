@@ -13,6 +13,7 @@ use crate::v4_cli::{
 };
 use crate::v4_cli_batch_queue::cmd_render_batch_queue;
 use crate::v4_cli_live_gpu::cmd_live_gpu_shot;
+use crate::v4_cli_objects::cmd_objects;
 use crate::v4_cli_segments::{cmd_assemble_segments, cmd_rain_guide};
 use crate::v4_cli_still::cmd_live_gpu_still;
 use crate::v4_cli_pipeline::{
@@ -135,6 +136,7 @@ pub fn dispatch(cmd_id: &str, args: &Value, opts: &DispatchOptions) -> CommandOu
         "select-take" => cmd_select_take(&root, args, opts),
         "add-shot" => cmd_add_shot(&root, args, opts),
         "add-set-ref" => cmd_add_set_ref(&root, args, opts),
+        "objects" => cmd_objects(&root, args, opts),
         "import-voice" => cmd_import_voice(&root, args, opts),
         "import-bgm-plan" => cmd_import_bgm_plan(&root, args, opts),
         "bgm-label" => cmd_bgm_label(&root, args, opts),
@@ -733,11 +735,29 @@ pub fn run_cli_outcome(raw_args: &[String]) -> CommandOutcome {
     let Some(cmd_id) = raw_args.first().map(String::as_str) else {
         return CommandOutcome::err("", 2, false, "missing command");
     };
-    let (opts, args_val) = match parse_cli_flags_for_command(cmd_id, &raw_args[1..]) {
-        Ok(parsed) => parsed,
-        Err(msg) => {
-            let dry = raw_args.iter().any(|a| a == "--dry-run");
-            return CommandOutcome::err(cmd_id, 2, dry, msg);
+    let (opts, args_val) = if cmd_id == "objects"
+        && matches!(
+            raw_args.get(1).map(String::as_str),
+            Some("list" | "add" | "add-ref" | "request" | "lock" | "link-shot")
+        )
+    {
+        match parse_cli_flags_for_command(cmd_id, &raw_args[2..]) {
+            Ok((o, mut v)) => {
+                if let Some(m) = v.as_object_mut() {
+                    m.insert("action".to_string(), json!(raw_args[1]));
+                }
+                (o, v)
+            }
+            Err(msg) => {
+                return CommandOutcome::err(cmd_id, 2, raw_args.iter().any(|a| a == "--dry-run"), msg);
+            }
+        }
+    } else {
+        match parse_cli_flags_for_command(cmd_id, &raw_args[1..]) {
+            Ok(parsed) => parsed,
+            Err(msg) => {
+                return CommandOutcome::err(cmd_id, 2, raw_args.iter().any(|a| a == "--dry-run"), msg);
+            }
         }
     };
     dispatch(cmd_id, &args_val, &opts)

@@ -123,6 +123,7 @@ fn build_workspace(dir: &Path) -> (ProjectV4, ProjectHistoryV4) {
             locked: false,
         }],
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let history = ProjectHistoryV4::new();
     save_v4_workspace_pair(dir, &project, &history).expect("save workspace");

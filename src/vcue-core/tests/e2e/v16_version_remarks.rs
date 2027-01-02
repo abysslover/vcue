@@ -152,6 +152,7 @@ fn seed_two_shot_ws(ws: &PathBuf) -> (String, String) {
         takes: vec![tk_v1],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &project, &ProjectHistoryV4::new()).expect("save ws");
     ("tk_v1".to_string(), v1_rel.to_string())

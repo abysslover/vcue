@@ -171,6 +171,7 @@ fn seed_three_tier_workspace(dir: &Path) {
             },
         ],
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     let history = ProjectHistoryV4::new();

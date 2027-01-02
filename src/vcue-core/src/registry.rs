@@ -142,6 +142,12 @@ pub fn all_commands() -> Vec<CommandSpec> {
             &["vcue-model"],
         ),
         spec(
+            "objects",
+            "Manage canonical object assets (buildings, garments/cloth, props, sacred items, nature), master refs, locks, shot links, and generation requests",
+            "vcue objects list|add|add-ref|request|lock|link-shot --root <dir> [options] [--dry-run] [--json]",
+            &["vcue-model"],
+        ),
+        spec(
             "import-voice",
             "Import one voice WAV or a directory of line/shot WAVs non-destructively with undo history",
             "vcue import-voice --root <dir> (--line <id> --audio <file.wav> | --dir <folder>) [--changed-only] [--json] [--dry-run]",
@@ -291,6 +297,14 @@ pub fn format_command_help_text(spec: &CommandSpec) -> String {
         out.push_str("  --replace                   Update existing reference image(s) matching the same id\n");
         out.push_str("  --dry-run                   Validate and preview planned additions without writing to disk\n");
         out.push_str("  --json                      Print structured JSON output\n");
+    } else if spec.id == "objects" {
+        out.push_str("\nActions:\n");
+        out.push_str("  list                               List canonical objects (optional --category <cat>)\n");
+        out.push_str("  add --name <text>                  Create a canonical object (--category building|garment_cloth|prop|sacred|nature)\n");
+        out.push_str("  add-ref --id <obj> --label <l> --image <p>  Copy and SHA-256 verify a master reference image\n");
+        out.push_str("  request --id <obj>                 Emit a generation job JSON under work/object_requests/\n");
+        out.push_str("  lock --id <obj> [--unlock]         Toggle or set canonical lock state\n");
+        out.push_str("  link-shot --id <obj> --shot <sid> [--unlink]  Link or unlink a shot\n");
     }
     out
 }
@@ -306,7 +320,7 @@ pub fn format_help_text() -> String {
     out.push_str(
         "  vcue [--foreground]                    Launch native desktop workbench GUI (detached by default)\n",
     );
-    out.push_str("  vcue --render-frame <path.png> [--tab 0..4]  Render offscreen GUI frame PNG + RSS\n");
+    out.push_str("  vcue --render-frame <path.png> [--tab 0..7]  Render offscreen GUI frame PNG + RSS\n");
     out.push_str("  vcue <command> [options]               Run headless CLI command\n\n");
     out.push_str("Global flags: --json  --dry-run  --root <dir>  --version  --help\n\n");
     out.push_str("Commands:\n");

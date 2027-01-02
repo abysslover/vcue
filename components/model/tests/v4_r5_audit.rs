@@ -145,6 +145,7 @@ fn base_project() -> ProjectV4 {
         repairs: vec![],
         sheets: vec![],
         sets: vec![],
+        objects: Vec::new(),
     }
 }
 

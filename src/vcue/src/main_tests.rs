@@ -320,6 +320,16 @@ fn cli_subcommands_do_not_match_studio_launch() {
         ])),
         None
     );
+    assert_eq!(
+        parse_launch_mode(&sv(&[
+            "objects",
+            "list",
+            "--root",
+            "dir",
+            "--json"
+        ])),
+        None
+    );
     assert_eq!(parse_launch_mode(&sv(&["--help"])), None);
     assert_eq!(parse_launch_mode(&sv(&["--version"])), None);
     assert_eq!(

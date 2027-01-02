@@ -90,6 +90,7 @@ fn setup_tts_workspace(ws: &Path) {
         repairs: vec![],
         sheets: vec![],
         sets: vec![],
+        objects: Vec::new(),
     };
     let history = ProjectHistoryV4::default();
     save_v4_workspace_pair(ws, &project, &history).unwrap();

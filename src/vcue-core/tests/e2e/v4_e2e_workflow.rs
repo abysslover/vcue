@@ -591,6 +591,7 @@ fn v3_planned_shot_duration_preserved_and_export_follows_selected_take_span() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     // 1. Shorter 158f take on 209f planned shot -> exports 158 + 48 = 206f cleanly
