@@ -357,6 +357,7 @@ fn build_gen09_a2_audio_workspace(ws: &Path) -> ProjectV4 {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     proj.validate().expect("valid proj");
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save ws");

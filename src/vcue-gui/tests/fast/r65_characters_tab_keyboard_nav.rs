@@ -124,6 +124,7 @@ fn build_n_sheet_workspace(ws: &Path, count: usize) {
         },
         sheets,
         sets: Vec::new(),
+        objects: Vec::new(),
         lines: Vec::new(),
         shots: Vec::new(),
         takes: Vec::new(),

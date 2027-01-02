@@ -81,6 +81,7 @@ fn write_simple_project(ws: &Path, chapter_id: &str, title: &str, shot_id: &str,
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save simple workspace");
 }
@@ -369,6 +370,7 @@ fn r57_md_import_into_large_workspace_skips_sync_wav_rescan_and_stays_fast() {
         }],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws, &proj, &ProjectHistoryV4::new()).expect("save large ws");
 
@@ -556,6 +558,7 @@ fn r57_waveform_disk_cache_hits_and_invalidates_on_wav_change() {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws, &proj, &ProjectHistoryV4::new()).expect("save ws");
 

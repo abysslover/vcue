@@ -373,6 +373,7 @@ fn build_multi_version_workspace(ws: &Path, shot_frames: u32) -> ProjectV4 {
             chosen_take_id: None,
         }],
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save ws");
     proj

@@ -202,6 +202,7 @@ fn build_two_part_workspace(dir: &Path) {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
 
     save_v4_workspace_pair(dir, &proj, &ProjectHistoryV4::new()).expect("save workspace");

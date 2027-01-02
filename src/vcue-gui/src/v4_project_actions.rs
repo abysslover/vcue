@@ -243,6 +243,7 @@ impl WorkbenchState {
         self.blocking_ui.shot_scroll = 0;
         self.blocking_ui.blender_probed = false;
         self.blocking_ui.reset_set_ref_viewer();
+        self.objects_ui.reset();
         self.dirty = false;
         self.note_non_text_mutation();
 
@@ -338,6 +339,8 @@ impl WorkbenchState {
         self.bgm_prefilter_cache.clear();
         self.sheet_view_cache.clear();
         self.blocking_ui.reset_set_ref_viewer();
+        self.objects_ui.reset();
+        self.objects_ui.sync_from_project(&self.project);
         self.change_impact = self.project.compute_change_impact();
         self.line_timing_violations =
             validate_chapter_line_timings(&self.workspace_dir, &self.project);

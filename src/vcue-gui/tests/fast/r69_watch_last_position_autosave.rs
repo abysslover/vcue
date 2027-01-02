@@ -98,6 +98,7 @@ fn seed_watch_workspace(ws: &Path, shot_count: usize, frames_per_shot: u32) -> P
         },
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
         lines: Vec::new(),
         shots,
         takes: Vec::new(),

@@ -432,7 +432,9 @@ fn spawn_external_picker_child(
             | FilePickerKind::CandidateMp4
             | FilePickerKind::BlockingClipMp4 => "*.mp4",
             FilePickerKind::KeyframePng => "*.png",
-            FilePickerKind::ShotFirstFrame => "*.png *.jpg *.jpeg *.webp",
+            FilePickerKind::ShotFirstFrame | FilePickerKind::ObjectRefPng => {
+                "*.png *.jpg *.jpeg *.webp"
+            }
             FilePickerKind::BlockingKeyframe => "*.png *.jpg *.jpeg",
             FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => "*",
         };

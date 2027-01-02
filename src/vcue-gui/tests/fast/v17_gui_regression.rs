@@ -88,6 +88,7 @@ fn seed_v17_ws(ws: &PathBuf) {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &project, &ProjectHistoryV4::new()).expect("save ws");
 }

@@ -167,6 +167,7 @@ fn physical_key_to_ascii(physical_key: PhysicalKey) -> Option<char> {
         KeyCode::Digit5 => Some('5'),
         KeyCode::Digit6 => Some('6'),
         KeyCode::Digit7 => Some('7'),
+        KeyCode::Digit8 => Some('8'),
         KeyCode::BracketLeft => Some('['),
         KeyCode::BracketRight => Some(']'),
         _ => None,
@@ -239,6 +240,7 @@ pub fn map_non_text_shortcut_key(
             '5' => Some(Action::SelectTab(4)),
             '6' => Some(Action::SelectTab(5)),
             '7' => Some(Action::SelectTab(6)),
+            '8' => Some(Action::SelectTab(7)),
             'd' => Some(Action::ToggleDiagnostics),
             'm' => Some(Action::MarkHere),
             'z' => Some(Action::Undo),
@@ -298,6 +300,26 @@ pub fn map_non_text_shortcut_key(
             if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Characters =>
         {
             Some(Action::PageSheet(1))
+        }
+        Key::Named(winit::keyboard::NamedKey::ArrowUp)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Objects =>
+        {
+            Some(Action::StepObject(-1))
+        }
+        Key::Named(winit::keyboard::NamedKey::ArrowDown)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Objects =>
+        {
+            Some(Action::StepObject(1))
+        }
+        Key::Named(winit::keyboard::NamedKey::PageUp)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Objects =>
+        {
+            Some(Action::PageObject(-1))
+        }
+        Key::Named(winit::keyboard::NamedKey::PageDown)
+            if !ctrl && !alt && !video_expanded && active_tab == WorkbenchTab::Objects =>
+        {
+            Some(Action::PageObject(1))
         }
         _ => None,
     }

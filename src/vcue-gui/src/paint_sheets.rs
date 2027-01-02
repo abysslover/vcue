@@ -270,7 +270,7 @@ pub(crate) fn paint_sheets_tab(
         width,
         height,
         [rx, right[3] - 42.0, rx + rw, right[3] - 12.0],
-        i18n.t("stepper.next_blocking"),
+        i18n.t("characters.next_objects"),
         STATUS_PASS,
         color_from_argb(0xFF0A_0D12),
         Action::NextWorkflowStep,

@@ -481,9 +481,7 @@ impl WorkbenchState {
             Action::NewBlankProject => self.action_new_blank_project(),
             Action::OpenProjectFolder => self.action_open_file_picker(FilePickerKind::ProjectFolder),
             Action::ImportMarkdownPlan => self.action_open_file_picker(FilePickerKind::PlanMarkdown),
-            Action::ImportEpisodeFolder => {
-                self.action_open_file_picker(FilePickerKind::EpisodeFolder)
-            }
+            Action::ImportEpisodeFolder => self.action_open_file_picker(FilePickerKind::EpisodeFolder),
             Action::OpenRecentProject(idx) => self.action_open_recent_project(idx),
             Action::AddShot => self.action_add_shot(),
             Action::DeleteShot(idx) => self.action_delete_shot(idx),
@@ -501,14 +499,10 @@ impl WorkbenchState {
             Action::ForceQuit => return self.action_quit(true),
             Action::QueueRepair(_) | Action::CancelRepair(_, _) | Action::AcceptCue(_) => {}
             other => {
-                if !self.apply_text_cursor_action(other.clone())
-                    && !self.apply_v0_action(other.clone())
-                    && !self.apply_review_action(other.clone())
-                    && !self.apply_bgm_action(other.clone())
-                    && !self.apply_remarks_action(other.clone())
-                {
-                    let _ = self.apply_blocking_action(other);
-                }
+                if !self.apply_text_cursor_action(other.clone()) && !self.apply_v0_action(other.clone())
+                    && !self.apply_review_action(other.clone()) && !self.apply_bgm_action(other.clone())
+                    && !self.apply_remarks_action(other.clone()) && !self.apply_object_action(other.clone())
+                { let _ = self.apply_blocking_action(other); }
             }
         }
         false
@@ -596,7 +590,10 @@ impl WorkbenchState {
             self.record_review_position();
             self.persist_watch_position_async();
         }
-        if self.blocking_ui.set_ref_lightbox.is_some() {
+        if self.objects_ui.lightbox.is_some() {
+            self.action_close_object_lightbox();
+            self.status_line = self.i18n.t("status.ready").to_string();
+        } else if self.blocking_ui.set_ref_lightbox.is_some() {
             self.action_close_blocking_set_ref_lightbox();
             self.status_line = self.i18n.t("status.ready").to_string();
         } else if self.v0.sheet_lightbox.is_some() {

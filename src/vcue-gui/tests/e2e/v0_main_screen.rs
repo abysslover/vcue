@@ -355,6 +355,7 @@ fn build_synthetic_v0_workspace(dir: &Path) {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let hist = ProjectHistoryV4::new();
     save_v4_workspace_pair(dir, &proj, &hist).expect("save v0 workspace");
@@ -557,6 +558,7 @@ fn v0_full_chapter_483s_audio_video_script_sync_within_2_frames() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&dir, &proj, &ProjectHistoryV4::new()).expect("save 483s project");
 
@@ -742,6 +744,7 @@ fn v9_subtitle_overlay_switches_at_frame_including_subtitle_only_and_renders() {
         repairs: Vec::new(),
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&dir, &proj, &ProjectHistoryV4::new()).expect("save v9 workspace");
 

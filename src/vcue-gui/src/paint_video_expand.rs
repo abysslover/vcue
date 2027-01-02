@@ -517,7 +517,7 @@ fn paint_expanded_control_bar(
     );
 
     let exit_lbl = i18n.t("video.expand.exit_btn");
-    let exit_w = (controls.width(fs, exit_lbl) + 18.0).clamp(96.0, 148.0);
+    let exit_w = (controls.width(fs, exit_lbl) + 14.0).ceil().max(96.0);
     let exit_x0 = bounds[2] - exit_w - 4.0;
     let y0 = bounds[1] + 3.0;
     let y1 = bounds[3] - 3.0;
@@ -542,7 +542,7 @@ fn paint_expanded_control_bar(
     } else {
         i18n.t("video.play")
     };
-    let play_w = (controls.width(fs, play_lbl) + 14.0).clamp(72.0, 104.0);
+    let play_w = (controls.width(fs, play_lbl) + 12.0).ceil().max(84.0);
     controls.button(
         fs,
         swash,
@@ -557,10 +557,11 @@ fn paint_expanded_control_bar(
     );
     bx += play_w + 3.0;
 
-    for (lbl, bw, act) in [
-        (i18n.t("video.step_back"), 32.0, Action::StepFrame(-1)),
-        (i18n.t("video.step_fwd"), 32.0, Action::StepFrame(1)),
+    for (lbl, act) in [
+        (i18n.t("video.step_back"), Action::StepFrame(-1)),
+        (i18n.t("video.step_fwd"), Action::StepFrame(1)),
     ] {
+        let bw = (controls.width(fs, lbl) + 12.0).ceil().max(54.0);
         if bx + bw > right_limit {
             break;
         }
@@ -613,10 +614,12 @@ fn paint_expanded_control_bar(
     }
     bx += 4.0;
 
+    let clear_lbl = i18n.t("video.review.clear_range");
+    let clear_w = (controls.width(fs, clear_lbl) + 12.0).ceil().max(42.0);
     for (lbl, bw, act) in [
         ("[", 24.0, Action::SetReviewRangeIn),
         ("]", 24.0, Action::SetReviewRangeOut),
-        (i18n.t("video.review.clear_range"), 46.0, Action::ClearReviewRange),
+        (clear_lbl, clear_w, Action::ClearReviewRange),
     ] {
         if bx + bw > right_limit {
             break;

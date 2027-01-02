@@ -145,6 +145,7 @@ fn build_two_shot_workspace(ws: &PathBuf) {
         ],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save workspace");
 }

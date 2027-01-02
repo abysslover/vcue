@@ -141,7 +141,7 @@ fn r72_all_korean_2beolsik_shortcuts_and_physical_fallbacks() {
         None
     );
 
-    // Physical Digit1..Digit7 and BracketLeft/Right fallbacks work.
+    // Physical Digit1..Digit8 and BracketLeft/Right fallbacks work.
     for (idx, code) in [
         KeyCode::Digit1,
         KeyCode::Digit2,
@@ -150,6 +150,7 @@ fn r72_all_korean_2beolsik_shortcuts_and_physical_fallbacks() {
         KeyCode::Digit5,
         KeyCode::Digit6,
         KeyCode::Digit7,
+        KeyCode::Digit8,
     ]
     .into_iter()
     .enumerate()

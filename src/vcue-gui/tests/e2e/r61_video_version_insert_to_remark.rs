@@ -153,6 +153,7 @@ fn seed_a5_14_workspace(ws: &Path) {
         takes: vec![t_sel, t_142, t_299],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     proj.save_atomic(&ws.join(PROJECT_V4_FILENAME))
         .expect("save project");

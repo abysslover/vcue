@@ -130,6 +130,7 @@ impl WorkbenchState {
             status_line,
             limits: Limits::default(),
             rss_kib: 0,
+            objects_ui: crate::objects_state::ObjectsUiState::new(),
             blocking_ui: BlockingUiState::new(None),
             review: ReviewPlayerState::new(),
             bgm_preview_candidate_id: None,
@@ -416,6 +417,7 @@ impl WorkbenchState {
         self.blocking_ui.shot_scroll = 0;
         self.blocking_ui.blender_probed = false;
         self.blocking_ui.reset_set_ref_viewer();
+        self.objects_ui.reset();
         self.dirty = false;
         self.note_non_text_mutation();
 
@@ -470,6 +472,9 @@ impl WorkbenchState {
             self.record_persisted_watch_position();
             if self.active_tab == WorkbenchTab::Characters {
                 self.refresh_selected_sheet_views();
+            } else if self.active_tab == WorkbenchTab::Objects {
+                self.objects_ui.sync_from_project(&self.project);
+                self.ensure_active_object_ref_thumb_loaded();
             } else if self.active_tab == WorkbenchTab::Blocking {
                 self.refresh_blocking_eval();
                 self.ensure_blender_probed();

@@ -1,8 +1,7 @@
-//! English-first 5-tab v0.0.4 workbench state hydrated strictly from real
-//! `vcue_project.json` (`ProjectV4`) + `vcue_history.json` (`ProjectHistoryV4`),
+//! Workbench state hydrated strictly from `vcue_project.json` + `vcue_history.json` (`ProjectV4`),
 //! with welcoming Start Screen on empty directories and explicit opt-in `WorkbenchState::demo`.
-
 use crate::bg_worker::{ActiveBgJob, ProxyPrefetcher};
+use crate::objects_state::ObjectsUiState;
 pub use crate::state_types::{
     BgmUiState, BlockingUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState,
     SeamLoopMode, TextCursorState, V0MainState, WorkbenchTab,
@@ -113,6 +112,7 @@ pub struct WorkbenchState {
     pub status_line: String,
     pub limits: Limits,
     pub rss_kib: u64,
+    pub objects_ui: ObjectsUiState,
     pub blocking_ui: BlockingUiState,
     pub review: ReviewPlayerState,
     pub bgm_preview_candidate_id: Option<String>,
@@ -340,16 +340,12 @@ impl WorkbenchState {
             dirty: false,
             auto_saved_note,
             status_line,
-            limits: Limits::default(),
-            rss_kib: 0,
+            limits: Limits::default(), rss_kib: 0,
+            objects_ui: ObjectsUiState::new(),
             blocking_ui: BlockingUiState::new(None),
-            review: ReviewPlayerState::new(),
-            bgm_preview_candidate_id: None,
-            bgm_preview_pos_sec: 0.0,
-            bgm_preview_dur_sec: 0.0,
-            bgm_preview_playing: false,
-            bgm_ui: BgmUiState::default(),
-            remarks: RemarksUiState::default(),
+            review: ReviewPlayerState::new(), bgm_preview_candidate_id: None,
+            bgm_preview_pos_sec: 0.0, bgm_preview_dur_sec: 0.0, bgm_preview_playing: false,
+            bgm_ui: BgmUiState::default(), remarks: RemarksUiState::default(),
             v0: V0MainState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
@@ -479,19 +475,16 @@ impl WorkbenchState {
             dirty: false,
             auto_saved_note,
             status_line,
-            limits: Limits::default(),
-            rss_kib: 0,
+            limits: Limits::default(), rss_kib: 0,
+            objects_ui: ObjectsUiState::new(),
             blocking_ui: BlockingUiState::new(None),
-            review: ReviewPlayerState::new(),
-            bgm_preview_candidate_id: None,
-            bgm_preview_pos_sec: 0.0,
-            bgm_preview_dur_sec: 0.0,
-            bgm_preview_playing: false,
-            bgm_ui: BgmUiState::default(),
-            remarks: RemarksUiState::default(),
+            review: ReviewPlayerState::new(), bgm_preview_candidate_id: None,
+            bgm_preview_pos_sec: 0.0, bgm_preview_dur_sec: 0.0, bgm_preview_playing: false,
+            bgm_ui: BgmUiState::default(), remarks: RemarksUiState::default(),
             v0: V0MainState::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
+        state.objects_ui.sync_from_project(&state.project);
         state.sync_shot_context(Some(restored_frame));
         state.refresh_blocking_eval();
         state.ensure_v0_waveform_cached();

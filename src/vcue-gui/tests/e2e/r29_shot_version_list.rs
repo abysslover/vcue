@@ -283,6 +283,7 @@ fn shot_version_list_ordering_metadata_preview_only_and_undoable_select() {
             chosen_take_id: None,
         }],
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     proj.save_atomic(&ws.join(PROJECT_V4_FILENAME))
         .expect("save project");
@@ -627,6 +628,7 @@ fn p1_1_non_first_shot_version_preview_select_external_save_and_audio_isolation(
         takes,
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     proj.save_atomic(&ws.join(PROJECT_V4_FILENAME))
         .expect("save project");

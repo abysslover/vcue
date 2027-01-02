@@ -36,6 +36,9 @@ fn target_text(s: &WorkbenchState, target: TextInputTarget) -> String {
         TextInputTarget::ReviewJumpInput => s.review.review_jump_input.clone(),
         TextInputTarget::RemarkInput => s.remarks.input_text.clone(),
         TextInputTarget::LicoSessionInput => s.remarks.lico_session_input.clone(),
+        TextInputTarget::ObjectName => s.project.objects[s.objects_ui.selected_idx].name.clone(),
+        TextInputTarget::ObjectNotes => s.project.objects[s.objects_ui.selected_idx].description.clone(),
+        TextInputTarget::ObjectPrompt => s.project.objects[s.objects_ui.selected_idx].prompt.clone(),
     }
 }
 

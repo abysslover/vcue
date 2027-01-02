@@ -295,6 +295,7 @@ fn build_two_shot_workspace(dir: &Path) {
         ],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let hist = ProjectHistoryV4::new();
     save_v4_workspace_pair(dir, &proj, &hist).expect("save workspace");
@@ -619,6 +620,7 @@ fn v7_three_shot_fallback_continuity_mp4_first_frame_and_slate() {
         }],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut hist = ProjectHistoryV4::new();
     let cand = attach_shot_first_frame(&dir, &mut proj, &mut hist, "s2", &ff_src, None)

@@ -396,6 +396,7 @@ fn multi_speaker_shot_renders_distinct_colors_legend_tooltip_in_watch_and_sound(
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&dir, &proj, &ProjectHistoryV4::new()).expect("save workspace");
 
@@ -658,6 +659,7 @@ fn overlapping_and_overflowing_lines_highlight_cleanly_at_standard_and_narrow_70
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&dir, &proj, &ProjectHistoryV4::new()).expect("save overlap workspace");
 

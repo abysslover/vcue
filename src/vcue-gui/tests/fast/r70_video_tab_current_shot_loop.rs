@@ -108,6 +108,7 @@ fn build_multi_shot_workspace(ws: &Path, shot_durations: &[u32]) {
         },
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
         lines: Vec::new(),
         shots,
         takes,
@@ -479,6 +480,7 @@ fn r70_mid_shot_play_in_video_tab_uses_native_audio_loop_range_without_eof_stall
         },
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
         lines: vec![Line {
             id: "l1".to_string(),
             speaker: "Narrator".to_string(),

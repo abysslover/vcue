@@ -7,6 +7,8 @@ use crate::paint_blocking_refs::paint_blocking_set_ref_lightbox_overlay;
 use crate::paint_chapter::paint_chapter_tab;
 use crate::paint_diag::paint_diagnostics_overlay;
 use crate::paint_export::paint_export_tab;
+use crate::paint_objects::paint_objects_tab;
+use crate::paint_objects_panels::paint_object_lightbox_overlay;
 use crate::paint_remarks::{
     paint_lico_session_picker_overlay, paint_remarks_bar, paint_remarks_drawer_overlay,
     REMARKS_BAR_HEIGHT,
@@ -130,6 +132,9 @@ pub fn render_to_buffer(
             WorkbenchTab::Characters => {
                 paint_sheets_tab(state, controls, fs, swash, buf, width, height, content_rect)
             }
+            WorkbenchTab::Objects => {
+                paint_objects_tab(state, controls, fs, swash, buf, width, height, content_rect)
+            }
             WorkbenchTab::Blocking => {
                 paint_blocking_tab(state, controls, fs, swash, buf, width, height, content_rect)
             }
@@ -197,6 +202,10 @@ pub fn render_to_buffer(
 
     if state.v0.sheet_lightbox.is_some() {
         paint_sheet_lightbox_overlay(state, controls, fs, swash, buf, width, height);
+    }
+
+    if state.objects_ui.lightbox.is_some() {
+        paint_object_lightbox_overlay(state, controls, fs, swash, buf, width, height);
     }
 
     if state.blocking_ui.set_ref_lightbox.is_some() {
@@ -482,37 +491,43 @@ fn paint_header(
         color_from_argb(title_color),
     );
 
-    // Right header buttons: Import .md, Open, Lang pill, Diag(D), Theme
-    let theme_w = if compact { 52.0 } else { 60.0 };
-    let diag_w = if compact { 66.0 } else { 78.0 };
-    let lang_w = if compact { 46.0 } else { 58.0 };
-    let open_w = if compact { 48.0 } else { 58.0 };
-    let imp_w = if width < 1160 { 72.0 } else { 86.0 };
+    // Right header buttons: Import .md, Open, Lang pill, Diag [d], Theme [t] (measured dynamically)
+    let theme_lbl = i18n.t("header.theme");
+    let diag_lbl = i18n.t("header.diag_short");
+    let lang_lbl = i18n.active_label();
+    let open_lbl = i18n.t("header.open");
+    let imp_lbl = i18n.t("header.import_md");
 
-    let theme_x = width as f32 - theme_w - 10.0;
-    let diag_x = theme_x - diag_w - 5.0;
-    let lang_x = diag_x - lang_w - 5.0;
-    let open_x = lang_x - open_w - 5.0;
-    let imp_x = open_x - imp_w - 5.0;
+    let theme_w = (controls.width(fs, theme_lbl) + 10.0).ceil().max(54.0);
+    let diag_w = (controls.width(fs, diag_lbl) + 10.0).ceil().max(54.0);
+    let lang_w = (controls.width(fs, lang_lbl) + 10.0).ceil().max(if compact { 40.0 } else { 46.0 });
+    let open_w = (controls.width(fs, open_lbl) + 10.0).ceil().max(if compact { 42.0 } else { 48.0 });
+    let imp_w = (controls.width(fs, imp_lbl) + 10.0).ceil().max(if width < 1160 { 54.0 } else { 60.0 });
 
-    let mut tx = (title_clip as f32 + 6.0).max(if state.is_demo { 206.0 } else { 180.0 });
-    let tab_gap = 3.0;
-    let max_tabs_right = (imp_x - 8.0).max(tx + 280.0);
+    let btn_gap = 3.0;
+    let theme_x = width as f32 - theme_w - 8.0;
+    let diag_x = theme_x - diag_w - btn_gap;
+    let lang_x = diag_x - lang_w - btn_gap;
+    let open_x = lang_x - open_w - btn_gap;
+    let imp_x = open_x - imp_w - btn_gap;
+
+    let title_tw = controls.width(fs, title) * (badge_scale as f32 / 100.0);
+    let mut tx = (14.0 + title_tw + 10.0).min(title_clip as f32 + 4.0).max(if state.is_demo { 132.0 } else { 108.0 });
+    let tab_gap = 2.0;
+    let max_tabs_right = (imp_x - 6.0).max(tx + 280.0);
     let avail_tabs_w = (max_tabs_right - tx - tab_gap * ((WorkbenchTab::ALL.len() - 1) as f32)).max(240.0);
     let mut raw_widths: Vec<f32> = WorkbenchTab::ALL
         .iter()
         .map(|tab| {
             let lbl = i18n.t(tab.label_key());
-            let min_w = if compact { 60.0 } else { 72.0 };
-            let max_w = if compact { 96.0 } else { 112.0 };
-            (controls.width(fs, lbl) + 14.0).clamp(min_w, max_w)
+            (controls.width(fs, lbl) + 10.0).ceil().max(48.0)
         })
         .collect();
     let total_raw: f32 = raw_widths.iter().sum();
     if total_raw > avail_tabs_w && total_raw > 1.0 {
         let scale = avail_tabs_w / total_raw;
         for w in &mut raw_widths {
-            *w = (*w * scale).floor().max(48.0);
+            *w = (*w * scale).floor().max(42.0);
         }
     }
 

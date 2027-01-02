@@ -31,7 +31,10 @@ fn classify_char(c: char) -> CharClass {
 pub(crate) fn is_multiline_target(target: TextInputTarget) -> bool {
     matches!(
         target,
-        TextInputTarget::RemarkInput | TextInputTarget::ShotPrompt
+        TextInputTarget::RemarkInput
+            | TextInputTarget::ShotPrompt
+            | TextInputTarget::ObjectNotes
+            | TextInputTarget::ObjectPrompt
     )
 }
 

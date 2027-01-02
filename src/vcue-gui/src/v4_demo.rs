@@ -5,9 +5,9 @@ use crate::state::ClusterJobView;
 use vcue_model::{
     sha256_bytes, BgmRegion, CameraRig, Chapter, CharacterPlacement, ComputeClusterConfig,
     ComputeNode, FileRef, FourViews, GpuRole, GpuSlot, GuidanceMode, LightingRig, Line,
-    PosePreset, ProjectHistoryV4, ProjectV4, QualityTier, Recipe, Repair, RepairAfter, Sheet,
-    Shot, ShotAnchor, ShotBlocking, ShotLineRef, SpatialElement, SpatialElementKind, SpatialSet,
-    Take, TakeOrigin, SCHEMA_CLUSTER, SCHEMA_PROJECT_V4,
+    ObjectAsset, ObjectCategory, PosePreset, ProjectHistoryV4, ProjectV4, QualityTier, Recipe,
+    Repair, RepairAfter, Sheet, Shot, ShotAnchor, ShotBlocking, ShotLineRef, SpatialElement,
+    SpatialElementKind, SpatialSet, Take, TakeOrigin, SCHEMA_CLUSTER, SCHEMA_PROJECT_V4,
 };
 
 fn fref(path: &str, sha: &str) -> FileRef {
@@ -120,6 +120,7 @@ pub(crate) fn empty_project() -> ProjectV4 {
                 reference_images: Vec::new(),
             },
         ],
+        objects: Vec::new(),
     }
 }
 
@@ -724,6 +725,47 @@ pub(crate) fn demo_project() -> ProjectV4 {
                     },
                 ],
                 reference_images: Vec::new(),
+            },
+        ],
+        objects: vec![
+            ObjectAsset {
+                id: "obj_conical_shelter".to_string(),
+                name: "Conical Shelter".to_string(),
+                category: ObjectCategory::Building,
+                description: "Canonical conical timber-and-thatch shelter linked to the vineyard set.".to_string(),
+                prompt: "canonical conical timber-and-thatch shelter exterior, weathered reeds, earthen threshold, overcast daylight, clean silhouette, no modern materials".to_string(),
+                state_variants: vec!["dry".to_string(), "rain_soaked".to_string()],
+                reference_images: Vec::new(),
+                linked_set_id: Some("set_era1_F_noah_vineyard".to_string()),
+                shot_ids: vec!["s1".to_string(), "s2".to_string()],
+                locked: true,
+                requests: Vec::new(),
+            },
+            ObjectAsset {
+                id: "obj_rain_cloak".to_string(),
+                name: "Rain Hood Cloak".to_string(),
+                category: ObjectCategory::GarmentCloth,
+                description: "Coarse woven linen rain head-cover and discarded cloak cloth form.".to_string(),
+                prompt: "coarse woven linen rain hood cloak draped flat, natural folds, muted earth tone, neutral studio light, isolated cloth form".to_string(),
+                state_variants: vec!["worn".to_string(), "discarded".to_string()],
+                reference_images: Vec::new(),
+                linked_set_id: None,
+                shot_ids: vec!["s1".to_string()],
+                locked: false,
+                requests: Vec::new(),
+            },
+            ObjectAsset {
+                id: "obj_storm_lantern".to_string(),
+                name: "Brass Storm Lantern".to_string(),
+                category: ObjectCategory::Prop,
+                description: "Recurring weathered brass lantern used across night shots.".to_string(),
+                prompt: "weathered brass storm lantern hero prop, hand-forged handle, thick glass globe, muted patina, clean neutral studio lighting, isolated object".to_string(),
+                state_variants: vec!["lit".to_string(), "unlit".to_string()],
+                reference_images: Vec::new(),
+                linked_set_id: None,
+                shot_ids: vec!["s2".to_string(), "s3".to_string()],
+                locked: false,
+                requests: Vec::new(),
             },
         ],
     }

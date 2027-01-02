@@ -747,6 +747,7 @@ pub fn map_mouse_wheel_action(
         WorkbenchTab::Main => Some(Action::ScrollV0Script(step * 2)),
         WorkbenchTab::Chapter => Some(Action::ScrollShotList(step)),
         WorkbenchTab::Characters => Some(Action::ScrollSheetList(step)),
+        WorkbenchTab::Objects => Some(Action::ScrollObjectList(step)),
         WorkbenchTab::Blocking => Some(Action::ScrollBlockingShots(step)),
         WorkbenchTab::Sound => Some(Action::ScrollLineList(step)),
         WorkbenchTab::Video => {

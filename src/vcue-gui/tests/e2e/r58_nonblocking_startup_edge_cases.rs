@@ -131,6 +131,7 @@ fn write_two_shot_project(ws: &Path, title: &str) {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save two-shot ws");
 }
@@ -571,6 +572,7 @@ fn r58_p3_1_open_folder_returns_to_main_tab_and_cleared_audio_cache_shows_pendin
         }],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(&ws2, &proj2, &ProjectHistoryV4::new()).expect("save ws2");
 

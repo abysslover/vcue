@@ -45,6 +45,7 @@ impl FilePickerState {
             FilePickerKind::ShotFirstFrame => "picker.title.shot_first_frame",
             FilePickerKind::BlockingKeyframe => "picker.title.blocking_kf",
             FilePickerKind::BlockingClipMp4 => "picker.title.blocking_clip",
+            FilePickerKind::ObjectRefPng => "picker.title.object_ref",
         }
     }
 
@@ -61,11 +62,9 @@ fn extensions_for(kind: FilePickerKind) -> &'static [&'static str] {
         FilePickerKind::Script => &["txt", "md"],
         FilePickerKind::PlanMarkdown => &["md"],
         FilePickerKind::VoiceWav => &["wav"],
-        FilePickerKind::VideoMp4
-        | FilePickerKind::CandidateMp4
-        | FilePickerKind::BlockingClipMp4 => &["mp4"],
+        FilePickerKind::VideoMp4 | FilePickerKind::CandidateMp4 | FilePickerKind::BlockingClipMp4 => &["mp4"],
         FilePickerKind::KeyframePng => &["png"],
-        FilePickerKind::ShotFirstFrame => &["png", "jpg", "jpeg", "webp"],
+        FilePickerKind::ShotFirstFrame | FilePickerKind::ObjectRefPng => &["png", "jpg", "jpeg", "webp"],
         FilePickerKind::BlockingKeyframe => &["png", "jpg", "jpeg"],
         FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => &[],
     }
@@ -141,6 +140,9 @@ pub(crate) fn scan_picker_files(workspace_dir: &Path, kind: FilePickerKind) -> V
         }
         FilePickerKind::BlockingClipMp4 => {
             &["blocking/animatic", "media", "inbox", ""]
+        }
+        FilePickerKind::ObjectRefPng => {
+            &["assets/objects", "objects", "keyframes", "inbox", ""]
         }
         FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => &[],
     };
@@ -338,13 +340,9 @@ impl WorkbenchState {
             FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => {
                 remembered_dir_if_exists(self.prefs.last_project_dir.as_deref())
             }
-            FilePickerKind::VoiceWav
-            | FilePickerKind::VideoMp4
-            | FilePickerKind::CandidateMp4
-            | FilePickerKind::KeyframePng
-            | FilePickerKind::ShotFirstFrame
-            | FilePickerKind::BlockingKeyframe
-            | FilePickerKind::BlockingClipMp4 => {
+            FilePickerKind::VoiceWav | FilePickerKind::VideoMp4 | FilePickerKind::CandidateMp4
+            | FilePickerKind::KeyframePng | FilePickerKind::ShotFirstFrame | FilePickerKind::BlockingKeyframe
+            | FilePickerKind::BlockingClipMp4 | FilePickerKind::ObjectRefPng => {
                 remembered_dir_if_exists(self.prefs.last_media_dir.as_deref())
             }
             FilePickerKind::Script => None,
@@ -486,7 +484,9 @@ impl WorkbenchState {
                 | FilePickerKind::CandidateMp4
                 | FilePickerKind::BlockingClipMp4 => "*.mp4",
                 FilePickerKind::KeyframePng => "*.png",
-                FilePickerKind::ShotFirstFrame => "*.png *.jpg *.jpeg *.webp",
+                FilePickerKind::ShotFirstFrame | FilePickerKind::ObjectRefPng => {
+                    "*.png *.jpg *.jpeg *.webp"
+                }
                 FilePickerKind::BlockingKeyframe => "*.png *.jpg *.jpeg",
                 FilePickerKind::ProjectFolder | FilePickerKind::EpisodeFolder => "*",
             };
@@ -541,6 +541,7 @@ impl WorkbenchState {
             FilePickerKind::ShotFirstFrame => self.import_shot_first_frame_file(src),
             FilePickerKind::BlockingKeyframe => self.import_blocking_keyframe_file(src),
             FilePickerKind::BlockingClipMp4 => self.import_blocking_clip_file(src),
+            FilePickerKind::ObjectRefPng => self.import_object_ref_image_file(src),
             FilePickerKind::PlanMarkdown => self.import_markdown_plan_file(src),
             FilePickerKind::ProjectFolder => self.reload_workspace_dir(src),
             FilePickerKind::EpisodeFolder => self.import_episode_folder(src),

@@ -126,10 +126,15 @@ pub(crate) fn paint_review_control_bars(
     };
     let mut bx = lx;
     let row_h = 28.0;
+    let play_w = (controls.width(fs, play_lbl) + 12.0).ceil().max(88.0);
+    let back_lbl = i18n.t("video.step_back");
+    let fwd_lbl = i18n.t("video.step_fwd");
+    let back_w = (controls.width(fs, back_lbl) + 12.0).ceil().max(54.0);
+    let fwd_w = (controls.width(fs, fwd_lbl) + 12.0).ceil().max(54.0);
     let transport: [(&str, f32, u32, u32, Action); 3] = [
-        (play_lbl, 98.0, ACCENT_BLUE, TEXT_PRIMARY, Action::TogglePlay),
-        (i18n.t("video.step_back"), 36.0, SURFACE_ALT, TEXT_PRIMARY, Action::StepFrame(-1)),
-        (i18n.t("video.step_fwd"), 36.0, SURFACE_ALT, TEXT_PRIMARY, Action::StepFrame(1)),
+        (play_lbl, play_w, ACCENT_BLUE, TEXT_PRIMARY, Action::TogglePlay),
+        (back_lbl, back_w, SURFACE_ALT, TEXT_PRIMARY, Action::StepFrame(-1)),
+        (fwd_lbl, fwd_w, SURFACE_ALT, TEXT_PRIMARY, Action::StepFrame(1)),
     ];
     for (lbl, bw, bg, ink, act) in transport {
         controls.button(
@@ -204,24 +209,37 @@ pub(crate) fn paint_review_control_bars(
     // Row 2: Range In/Out/Clear, Jump input + Go, Copy Ref, Undo/Redo/Save
     y += row_h + 5.0;
     bx = lx;
-    let range_btns: [(&str, f32, Action); 3] = [
-        (i18n.t("video.review.set_in"), 52.0, Action::SetReviewRangeIn),
-        (i18n.t("video.review.set_out"), 56.0, Action::SetReviewRangeOut),
-        (i18n.t("video.review.clear_range"), 50.0, Action::ClearReviewRange),
+    let range_btns: [(&str, Action); 3] = [
+        (i18n.t("video.review.set_in"), Action::SetReviewRangeIn),
+        (i18n.t("video.review.set_out"), Action::SetReviewRangeOut),
+        (i18n.t("video.review.clear_range"), Action::ClearReviewRange),
     ];
-    for (lbl, bw, act) in range_btns {
+    for (lbl, act) in range_btns {
+        let bw = (controls.width(fs, lbl) + 12.0).ceil().max(42.0);
         controls.button(
             fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, SURFACE_ALT,
             color_from_argb(TEXT_PRIMARY), act,
         );
         bx += bw + 3.0;
     }
-    bx += 5.0;
+    bx += 4.0;
 
-    let go_w = 46.0;
+    let expand_lbl = i18n.t("video.expand.open_btn");
+    let expand_w = (controls.width(fs, expand_lbl) + 12.0).ceil().max(60.0);
+    if bx + expand_w <= right_edge {
+        controls.button(
+            fs, swash, buf, width, height, [bx, y, bx + expand_w, y + row_h],
+            expand_lbl, SURFACE_ALT, color_from_argb(TEXT_PRIMARY),
+            Action::ToggleVideoExpand,
+        );
+        bx += expand_w + 4.0;
+    }
+
+    let go_lbl = i18n.t("video.review.jump_btn");
+    let go_w = (controls.width(fs, go_lbl) + 12.0).ceil().max(52.0);
     let avail_jump_w = right_edge - bx - go_w - 3.0;
     if avail_jump_w >= 68.0 {
-        let jump_w = avail_jump_w.min(196.0);
+        let jump_w = avail_jump_w.min(132.0);
         let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
         let jump_rect: Rect = [bx, y, bx + jump_w, y + row_h];
         rect(
@@ -253,28 +271,30 @@ pub(crate) fn paint_review_control_bars(
 
         controls.button(
             fs, swash, buf, width, height, [bx, y, bx + go_w, y + row_h],
-            i18n.t("video.review.jump_btn"), ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
+            go_lbl, ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
             Action::ApplyReviewJump,
         );
-        bx += go_w + 6.0;
+        bx += go_w + 5.0;
     }
 
-    let copy_w = 88.0;
+    let copy_lbl = i18n.t("video.review.copy_ref");
+    let copy_w = (controls.width(fs, copy_lbl) + 12.0).ceil().max(76.0);
     if bx + copy_w <= right_edge {
         controls.button(
             fs, swash, buf, width, height, [bx, y, bx + copy_w, y + row_h],
-            i18n.t("video.review.copy_ref"), STATUS_PASS, color_from_argb(0xFF0A_0D12),
+            copy_lbl, STATUS_PASS, color_from_argb(0xFF0A_0D12),
             Action::CopyReviewRef,
         );
-        bx += copy_w + 6.0;
+        bx += copy_w + 5.0;
     }
 
-    let edit_btns: [(&str, f32, Action); 3] = [
-        (i18n.t("video.undo"), 76.0, Action::Undo),
-        (i18n.t("video.redo"), 64.0, Action::Redo),
-        (i18n.t("video.save"), 64.0, Action::SaveTimeline),
+    let edit_btns: [(&str, Action); 3] = [
+        (i18n.t("video.undo"), Action::Undo),
+        (i18n.t("video.redo"), Action::Redo),
+        (i18n.t("video.save"), Action::SaveTimeline),
     ];
-    for (lbl, bw, act) in edit_btns {
+    for (lbl, act) in edit_btns {
+        let bw = (controls.width(fs, lbl) + 12.0).ceil().max(64.0);
         if bx + bw > right_edge {
             break;
         }
@@ -282,7 +302,7 @@ pub(crate) fn paint_review_control_bars(
             fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, SURFACE_ALT,
             color_from_argb(TEXT_PRIMARY), act,
         );
-        bx += bw + 4.0;
+        bx += bw + 3.0;
     }
 
     y + row_h + 6.0

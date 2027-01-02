@@ -47,6 +47,8 @@ mod r70_video_tab_current_shot_loop;
 mod r72_korean_ime_shortcuts;
 #[path = "fast/r73_cinema_subtitle_toggle.rs"]
 mod r73_cinema_subtitle_toggle;
+#[path = "fast/r79_objects_tab_and_shortcut_labels.rs"]
+mod r79_objects_tab_and_shortcut_labels;
 #[path = "fast/v13_v14_v15_ui.rs"]
 mod v13_v14_v15_ui;
 #[path = "fast/v16_native_version_remarks.rs"]

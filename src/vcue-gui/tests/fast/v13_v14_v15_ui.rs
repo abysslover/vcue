@@ -178,6 +178,7 @@ fn build_v13_v14_workspace(ws: &Path) {
         repairs: Vec::new(),
         sheets,
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let history = ProjectHistoryV4::new();
     save_v4_workspace_pair(ws, &project, &history).expect("save workspace");

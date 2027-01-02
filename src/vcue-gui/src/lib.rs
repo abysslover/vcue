@@ -15,6 +15,7 @@ mod disk_save_guard;
 mod disk_watch;
 mod lico_sessions_worker;
 mod lico_verify_worker;
+mod objects_state;
 pub mod paint;
 mod paint_blocking;
 mod paint_blocking_center;
@@ -26,6 +27,8 @@ mod paint_chapter_detail;
 mod paint_diag;
 mod paint_export;
 mod paint_lico_picker;
+mod paint_objects;
+mod paint_objects_panels;
 mod paint_remarks;
 mod paint_remarks_board;
 mod paint_sheets;
@@ -63,6 +66,7 @@ mod v4_demo;
 mod v4_first_frame_actions;
 mod v4_import_ui;
 mod v4_media_actions;
+mod v4_objects_actions;
 mod v4_project_actions;
 mod v4_remarks_actions;
 mod v4_repair_actions;
@@ -85,6 +89,7 @@ pub use paint_welcome::format_recent_project_label;
 pub use shortcuts::{
     map_non_text_ime_shortcut, map_non_text_shortcut_key, NonTextImeShortcutGate,
 };
+pub use objects_state::ObjectsUiState;
 pub use state::{
     BgmUiState, ClusterJobView, ExportSummary, LineAudioPreview, RemarksUiState, SeamLoopMode,
     TextCursorState, V0MainState, WorkbenchState, WorkbenchTab,
@@ -144,6 +149,9 @@ pub fn render_frame_to_png(
         state.ensure_v0_waveform_cached();
         state.refresh_v0_blocking_fallback();
         state.sync_v0_script_autoscroll();
+    } else if state.active_tab == WorkbenchTab::Objects {
+        state.objects_ui.sync_from_project(&state.project);
+        state.ensure_active_object_ref_thumb_loaded();
     } else if state.active_tab == WorkbenchTab::Blocking {
         state.refresh_blocking_eval();
         state.ensure_blender_probed();

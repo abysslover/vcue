@@ -286,6 +286,7 @@ fn build_v10_watch_workspace(tag: &str) -> PathBuf {
         ],
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let hist = ProjectHistoryV4::new();
     save_v4_workspace_pair(&ws, &proj, &hist).expect("save workspace");

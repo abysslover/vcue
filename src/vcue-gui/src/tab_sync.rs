@@ -214,6 +214,9 @@ impl WorkbenchState {
         }
 
         self.active_tab = next_tab;
+        if self.active_tab != WorkbenchTab::Objects {
+            self.action_close_object_lightbox();
+        }
         if self.active_tab != WorkbenchTab::Blocking {
             self.action_close_blocking_set_ref_lightbox();
         }
@@ -244,6 +247,9 @@ impl WorkbenchState {
             }
         } else if self.active_tab == WorkbenchTab::Characters {
             self.refresh_selected_sheet_views();
+        } else if self.active_tab == WorkbenchTab::Objects {
+            self.objects_ui.sync_from_project(&self.project);
+            self.ensure_active_object_ref_thumb_loaded();
         } else if self.active_tab == WorkbenchTab::Blocking {
             self.refresh_blocking_eval();
             self.ensure_blender_probed();

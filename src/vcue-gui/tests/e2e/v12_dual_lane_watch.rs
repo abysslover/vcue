@@ -261,6 +261,7 @@ fn build_v12_dual_lane_workspace(dir: &Path) {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     save_v4_workspace_pair(dir, &proj, &ProjectHistoryV4::new()).expect("save v12 workspace");
 }

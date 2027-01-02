@@ -491,7 +491,7 @@ fn paint_v0_controls_rows(
     } else {
         i18n.t("video.play")
     };
-    let play_w = (controls.width(fs, play_lbl) + 14.0).clamp(76.0, 108.0);
+    let play_w = (controls.width(fs, play_lbl) + 12.0).ceil().max(84.0);
     controls.button(
         fs,
         swash,
@@ -506,10 +506,11 @@ fn paint_v0_controls_rows(
     );
     bx += play_w + 3.0;
 
-    for (lbl, bw, act) in [
-        (i18n.t("video.step_back"), 32.0, Action::StepFrame(-1)),
-        (i18n.t("video.step_fwd"), 32.0, Action::StepFrame(1)),
+    for (lbl, act) in [
+        (i18n.t("video.step_back"), Action::StepFrame(-1)),
+        (i18n.t("video.step_fwd"), Action::StepFrame(1)),
     ] {
+        let bw = (controls.width(fs, lbl) + 12.0).ceil().max(54.0);
         controls.button(
             fs,
             swash,
@@ -640,7 +641,7 @@ fn paint_v0_controls_rows(
     bx += chars_w + 4.0;
 
     let copy_lbl = i18n.t("video.review.copy_ref");
-    let copy_w = (controls.width(fs, copy_lbl) + 12.0).clamp(60.0, 88.0);
+    let copy_w = (controls.width(fs, copy_lbl) + 12.0).ceil().max(76.0);
     controls.button(
         fs,
         swash,
@@ -655,8 +656,26 @@ fn paint_v0_controls_rows(
     );
     bx += copy_w + 4.0;
 
+    let expand_lbl = i18n.t("video.expand.open_btn");
+    let expand_w = (controls.width(fs, expand_lbl) + 12.0).ceil().max(62.0);
+    if bx + expand_w <= right_edge {
+        controls.button(
+            fs,
+            swash,
+            buf,
+            width,
+            height,
+            [bx, y1, bx + expand_w, y1 + row_h],
+            expand_lbl,
+            SURFACE_ALT,
+            color_from_argb(TEXT_PRIMARY),
+            Action::ToggleVideoExpand,
+        );
+        bx += expand_w + 4.0;
+    }
+
     let go_lbl = i18n.t("video.review.jump_btn");
-    let go_w = (controls.width(fs, go_lbl) + 12.0).clamp(38.0, 54.0);
+    let go_w = (controls.width(fs, go_lbl) + 12.0).ceil().max(52.0);
     let avail_jump_w = right_edge - bx - go_w - 3.0;
     if avail_jump_w >= 68.0 {
         let jump_w = avail_jump_w.min(112.0);

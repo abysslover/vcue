@@ -100,6 +100,7 @@ fn build_n_shot_workspace(ws: &Path, count: usize, frames_per_shot: u32) {
         },
         sheets: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
         lines: Vec::new(),
         shots,
         takes: Vec::new(),

@@ -322,6 +322,7 @@ fn build_three_shot_bgm_god_workspace(ws: &Path, shot_frames: u32, bgm_dur_sec: 
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     proj.validate().expect("valid project");
     save_v4_workspace_pair(ws, &proj, &ProjectHistoryV4::new()).expect("save ws");

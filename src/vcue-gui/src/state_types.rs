@@ -15,17 +15,19 @@ pub enum WorkbenchTab {
     Main = 0,
     Chapter = 1,
     Characters = 2,
-    Blocking = 3,
-    Sound = 4,
-    Video = 5,
-    Export = 6,
+    Objects = 3,
+    Blocking = 4,
+    Sound = 5,
+    Video = 6,
+    Export = 7,
 }
 
 impl WorkbenchTab {
-    pub const ALL: [WorkbenchTab; 7] = [
+    pub const ALL: [WorkbenchTab; 8] = [
         WorkbenchTab::Main,
         WorkbenchTab::Chapter,
         WorkbenchTab::Characters,
+        WorkbenchTab::Objects,
         WorkbenchTab::Blocking,
         WorkbenchTab::Sound,
         WorkbenchTab::Video,
@@ -37,9 +39,10 @@ impl WorkbenchTab {
             0 => Self::Main,
             1 => Self::Chapter,
             2 => Self::Characters,
-            3 => Self::Blocking,
-            4 => Self::Sound,
-            5 => Self::Video,
+            3 => Self::Objects,
+            4 => Self::Blocking,
+            5 => Self::Sound,
+            6 => Self::Video,
             _ => Self::Export,
         }
     }
@@ -49,10 +52,11 @@ impl WorkbenchTab {
             Self::Main => "0. Watch",
             Self::Chapter => "1. Plan",
             Self::Characters => "2. Characters",
-            Self::Blocking => "3. Blocking",
-            Self::Sound => "4. Audio",
-            Self::Video => "5. Video",
-            Self::Export => "6. Export",
+            Self::Objects => "3. Objects",
+            Self::Blocking => "4. Blocking",
+            Self::Sound => "5. Audio",
+            Self::Video => "6. Video",
+            Self::Export => "7. Export",
         }
     }
 
@@ -61,6 +65,7 @@ impl WorkbenchTab {
             Self::Main => "header.tab.watch",
             Self::Chapter => "header.tab.plan",
             Self::Characters => "header.tab.characters",
+            Self::Objects => "header.tab.objects",
             Self::Blocking => "header.tab.blocking",
             Self::Sound => "header.tab.web_audio",
             Self::Video => "header.tab.web_video",
@@ -69,7 +74,7 @@ impl WorkbenchTab {
     }
 }
 
-/// UI state and cached spatial evaluation for Tab 3 (`3. Blocking`).
+/// UI state and cached spatial evaluation for Tab 4 (`4. Blocking`).
 #[derive(Clone, Debug)]
 pub struct BlockingUiState {
     pub edit_end: bool,

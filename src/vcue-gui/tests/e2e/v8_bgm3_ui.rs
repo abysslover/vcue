@@ -177,6 +177,7 @@ fn build_bgm3_remarks_workspace(tag: &str) -> PathBuf {
         takes: Vec::new(),
         repairs: Vec::new(),
         sets: Vec::new(),
+        objects: Vec::new(),
     };
     let mut history = ProjectHistoryV4::new();
 
@@ -305,6 +306,7 @@ fn start_screen_recent_projects_shows_distinct_titles_and_trailing_folders() {
             takes: Vec::new(),
             repairs: Vec::new(),
             sets: Vec::new(),
+            objects: Vec::new(),
         };
         let hist = ProjectHistoryV4::new();
         save_v4_workspace_pair(&d, &proj, &hist).expect("save recent proj");

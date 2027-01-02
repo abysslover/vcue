@@ -217,6 +217,9 @@ impl WorkbenchState {
                 self.remarks.lico_session_error = false;
                 "Editing Lico target session name (Enter/Esc to save)"
             }
+            TextInputTarget::ObjectName => "Editing object name (Enter/Esc to finish)",
+            TextInputTarget::ObjectNotes => "Editing object notes (Enter/Esc to finish)",
+            TextInputTarget::ObjectPrompt => "Editing object generation prompt (Enter/Esc to finish)",
         };
         if target != TextInputTarget::LicoSessionInput
             && (self.remarks.lico_session_notice.is_some()
@@ -324,6 +327,11 @@ impl WorkbenchState {
             TextInputTarget::CharacterName => {
                 self.project.sheets.get(self.selected_sheet).map(|sh| sh.id.clone())
             }
+            TextInputTarget::ObjectName
+            | TextInputTarget::ObjectNotes
+            | TextInputTarget::ObjectPrompt => {
+                self.project.objects.get(self.objects_ui.selected_idx).map(|o| o.id.clone())
+            }
             _ => None,
         }
     }
@@ -377,6 +385,18 @@ impl WorkbenchState {
             TextInputTarget::ReviewJumpInput => Some(self.review.review_jump_input.clone()),
             TextInputTarget::RemarkInput => Some(self.remarks.input_text.clone()),
             TextInputTarget::LicoSessionInput => Some(self.remarks.lico_session_input.clone()),
+            TextInputTarget::ObjectName => {
+                let oid = self.resolved_entity_id_for_target(target)?;
+                self.project.object(&oid).map(|o| o.name.clone())
+            }
+            TextInputTarget::ObjectNotes => {
+                let oid = self.resolved_entity_id_for_target(target)?;
+                self.project.object(&oid).map(|o| o.description.clone())
+            }
+            TextInputTarget::ObjectPrompt => {
+                let oid = self.resolved_entity_id_for_target(target)?;
+                self.project.object(&oid).map(|o| o.prompt.clone())
+            }
         }
     }
 
@@ -508,6 +528,42 @@ impl WorkbenchState {
             }
             TextInputTarget::LicoSessionInput => {
                 self.remarks.lico_session_input = next_text;
+            }
+            TextInputTarget::ObjectName => {
+                if let Some(oid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.object(&oid).is_some() {
+                        self.ensure_text_edit_undo(format!("Edit object name: {oid}"));
+                        if let Some(o) = self.project.object_mut(&oid) {
+                            o.name = next_text.clone();
+                            self.objects_ui.name_buf = next_text;
+                            self.mark_text_dirty();
+                        }
+                    }
+                }
+            }
+            TextInputTarget::ObjectNotes => {
+                if let Some(oid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.object(&oid).is_some() {
+                        self.ensure_text_edit_undo(format!("Edit object notes: {oid}"));
+                        if let Some(o) = self.project.object_mut(&oid) {
+                            o.description = next_text.clone();
+                            self.objects_ui.notes_buf = next_text;
+                            self.mark_text_dirty();
+                        }
+                    }
+                }
+            }
+            TextInputTarget::ObjectPrompt => {
+                if let Some(oid) = self.resolved_entity_id_for_target(target) {
+                    if self.project.object(&oid).is_some() {
+                        self.ensure_text_edit_undo(format!("Edit object prompt: {oid}"));
+                        if let Some(o) = self.project.object_mut(&oid) {
+                            o.prompt = next_text.clone();
+                            self.objects_ui.prompt_buf = next_text;
+                            self.mark_text_dirty();
+                        }
+                    }
+                }
             }
         }
     }
