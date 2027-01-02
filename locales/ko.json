@@ -844,5 +844,14 @@
   "shortcut_help.sec_hints": "모든 클릭 요소 키보드 선택",
   "shortcut_help.sec_global": "전역 단축키",
   "shortcut_help.sec_tab": "현재 탭 단축키",
-  "shortcut_help.hint_desc": "[/] 힌트 모드를 켜면 화면의 모든 클릭 가능한 버튼/샷/카드/항목에 키 배지가 표시됩니다. 해당 키를 누르면 마우스 없이 즉시 클릭됩니다 (한글 IME 자동 지원)."
+  "shortcut_help.hint_desc": "[/] 힌트 모드를 켜면 화면의 모든 클릭 가능한 버튼/샷/카드/항목에 키 배지가 표시됩니다. 해당 키를 누르면 마우스 없이 즉시 클릭됩니다 (한글 IME 자동 지원).",
+  "diag.advisor_title": "하드웨어 자동 바인딩 / 파이프라인 어드바이저",
+  "diag.advisor_probing": "감지 중...",
+  "diag.advisor_hw_line": "가용 VRAM: {vram} GiB | 감지: {source} | 슬롯: {slots} (예약 제외: {excluded})",
+  "diag.advisor_bind_line": "우선 슬롯: {slot} | 스틸: {still} | TTS: {tts}",
+  "diag.advisor_catalog_ver": "카탈로그 v{ver}",
+  "diag.advisor_proposals_none": "대기 제안 0건",
+  "diag.advisor_proposals_pending": "제안 {count}건",
+  "diag.advisor_proposals_hint": "{ids} -> vcue catalog-update review {id}",
+  "diag.advisor_none": "없음"
 }

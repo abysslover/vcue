@@ -12,6 +12,7 @@ mod bg_poll;
 pub mod bg_worker;
 mod chapter_mix_worker;
 pub mod click_hints;
+pub mod diag_advisor;
 mod disk_save_guard;
 mod disk_watch;
 mod lico_sessions_worker;
@@ -83,6 +84,9 @@ pub mod window;
 mod workspace;
 
 pub use bg_worker::BgJobKind;
+pub use diag_advisor::{
+    compute_diag_advisor_summary, DiagAdvisorCache, DiagHardwareAdvisorSummary,
+};
 pub use disk_watch::PreBlurActionSnapshot;
 pub use paint::render_to_buffer;
 pub use paint_blocking_right::lookup_blocking_sheet_name;

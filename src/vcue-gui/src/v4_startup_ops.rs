@@ -141,6 +141,7 @@ impl WorkbenchState {
             remarks: RemarksUiState::default(),
             v0: V0MainState::default(),
             ux_keys: crate::click_hints::ShortcutUiState::default(),
+            diag_advisor: crate::diag_advisor::DiagAdvisorCache::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
         state.v0.async_io_enabled = true;
@@ -382,6 +383,10 @@ impl WorkbenchState {
         self.load_errors = done.load_errors;
         self.cluster = done.cluster;
         self.model_catalog = done.model_catalog;
+        self.reset_diag_advisor_for_workspace();
+        if self.v0.async_io_enabled && !self.is_demo {
+            self.request_diag_advisor_probe_async();
+        }
         self.tier_summary = done.tier_summary;
         self.jobs = done.jobs;
         self.candidate_files = done.candidate_files;

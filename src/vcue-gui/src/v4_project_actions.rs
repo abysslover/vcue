@@ -210,6 +210,7 @@ impl WorkbenchState {
         self.cluster = load_json::<ComputeClusterConfig>(dir.join("vcue_cluster.json"))
             .unwrap_or_else(|_| empty_cluster());
         self.model_catalog = load_or_init_model_catalog(&dir);
+        self.reset_diag_advisor_for_workspace();
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.jobs = load_real_jobs(&dir);
         self.candidate_files = scan_candidate_videos(&dir);
@@ -334,6 +335,7 @@ impl WorkbenchState {
         self.tier_summary = audit_project_tiers_with_history(&self.project, Some(&self.history));
         self.jobs = demo_jobs();
         self.cluster = demo_cluster();
+        self.reset_diag_advisor_for_demo();
         self.line_audio_cache.clear();
         self.prefilter_cache.clear();
         self.bgm_prefilter_cache.clear();

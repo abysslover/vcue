@@ -64,6 +64,7 @@ struct VcueApp {
 impl VcueApp {
     fn new(mut state: WorkbenchState) -> Self {
         state.set_async_io_enabled(true);
+        if !state.is_demo && !state.v0.startup_loading { state.request_diag_advisor_probe_async(); }
         if state.active_tab != WorkbenchTab::Main && !state.review.explicit_loop_mode_in_video {
             state.set_initial_tab(state.active_tab);
         }

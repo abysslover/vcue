@@ -51,6 +51,8 @@ mod r73_cinema_subtitle_toggle;
 mod r79_objects_tab_and_shortcut_labels;
 #[path = "fast/r80_universal_shortcuts_and_click_hints.rs"]
 mod r80_universal_shortcuts_and_click_hints;
+#[path = "fast/r81_diag_hardware_advisor_panel.rs"]
+mod r81_diag_hardware_advisor_panel;
 #[path = "fast/v13_v14_v15_ui.rs"]
 mod v13_v14_v15_ui;
 #[path = "fast/v16_native_version_remarks.rs"]

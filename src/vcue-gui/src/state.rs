@@ -123,6 +123,7 @@ pub struct WorkbenchState {
     pub remarks: RemarksUiState,
     pub v0: V0MainState,
     pub ux_keys: crate::click_hints::ShortcutUiState,
+    pub diag_advisor: crate::diag_advisor::DiagAdvisorCache,
 }
 
 impl Drop for WorkbenchState {
@@ -347,9 +348,10 @@ impl WorkbenchState {
             review: ReviewPlayerState::new(), bgm_preview_candidate_id: None,
             bgm_preview_pos_sec: 0.0, bgm_preview_dur_sec: 0.0, bgm_preview_playing: false,
             bgm_ui: BgmUiState::default(), remarks: RemarksUiState::default(),
-            v0: V0MainState::default(), ux_keys: crate::click_hints::ShortcutUiState::default(),
+            v0: V0MainState::default(), ux_keys: crate::click_hints::ShortcutUiState::default(), diag_advisor: crate::diag_advisor::DiagAdvisorCache::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
+        state.refresh_diag_advisor_offline();
 
         if state.project_loaded {
             state.v0.cached_large_ws = Some(large_ws);
@@ -482,9 +484,10 @@ impl WorkbenchState {
             review: ReviewPlayerState::new(), bgm_preview_candidate_id: None,
             bgm_preview_pos_sec: 0.0, bgm_preview_dur_sec: 0.0, bgm_preview_playing: false,
             bgm_ui: BgmUiState::default(), remarks: RemarksUiState::default(),
-            v0: V0MainState::default(), ux_keys: crate::click_hints::ShortcutUiState::default(),
+            v0: V0MainState::default(), ux_keys: crate::click_hints::ShortcutUiState::default(), diag_advisor: crate::diag_advisor::DiagAdvisorCache::default(),
         };
         state.blocking_ui = BlockingUiState::new(state.prefs.blender_bin.as_deref());
+        state.reset_diag_advisor_for_demo();
         state.objects_ui.sync_from_project(&state.project);
         state.sync_shot_context(Some(restored_frame));
         state.refresh_blocking_eval();

@@ -4,7 +4,6 @@
 
 use crate::disk_watch::{is_lock_busy_err, INTERACTIVE_SAVE_LOCK_TIMEOUT};
 use crate::state::{SeamLoopMode, WorkbenchState};
-use crate::workspace::{load_real_jobs, scan_candidate_videos};
 use vcue_core::{
     save_v4_history_merging_disk_no_fsync, update_line_text_safely, HistoryDiskUpdate,
     ReviewLoopMode,
@@ -286,17 +285,7 @@ impl WorkbenchState {
         }
         match action {
             Action::SelectTab(idx) => self.action_select_tab(idx),
-            Action::ToggleDiagnostics => {
-                self.show_diagnostics = !self.show_diagnostics;
-                if self.show_diagnostics && !self.is_demo {
-                    self.jobs = load_real_jobs(&self.workspace_dir);
-                }
-                self.status_line = if self.show_diagnostics {
-                    self.i18n.t("diag.title").to_string()
-                } else {
-                    self.i18n.t("status.ready").to_string()
-                };
-            }
+            Action::ToggleDiagnostics => self.action_toggle_diagnostics(),
             Action::SelectShot(idx) | Action::SelectSegment(idx) => {
                 if idx < self.project.chapter.shot_ids.len() {
                     self.selected_shot = idx;
@@ -454,14 +443,7 @@ impl WorkbenchState {
             Action::Redo => self.action_redo(),
             Action::SaveTimeline => self.action_save_explicit(),
             Action::CancelActive => self.action_cancel_active(),
-            Action::RefreshCluster => {
-                if !self.is_demo {
-                    self.jobs = load_real_jobs(&self.workspace_dir);
-                    self.candidate_files = scan_candidate_videos(&self.workspace_dir);
-                    self.refresh_change_impact_async();
-                }
-                self.status_line = format!("Refreshed jobs ({})", self.jobs.len());
-            }
+            Action::RefreshCluster => self.action_refresh_cluster(),
             Action::CancelJob(idx) => self.action_cancel_job(idx),
             Action::RetryJob(idx) => self.action_retry_job(idx),
             Action::ToggleTheme => {

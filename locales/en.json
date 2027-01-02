@@ -844,5 +844,14 @@
   "shortcut_help.sec_hints": "Click Anything by Keyboard",
   "shortcut_help.sec_global": "Global Shortcuts",
   "shortcut_help.sec_tab": "Current Tab Shortcuts",
-  "shortcut_help.hint_desc": "Press [/] to display key badges over EVERY clickable button, shot, card, or list item on screen. Type the badge letters to click immediately (Hangul IME supported)."
+  "shortcut_help.hint_desc": "Press [/] to display key badges over EVERY clickable button, shot, card, or list item on screen. Type the badge letters to click immediately (Hangul IME supported).",
+  "diag.advisor_title": "Hardware Auto-Binding & Pipeline Advisor",
+  "diag.advisor_probing": "Probing...",
+  "diag.advisor_hw_line": "VRAM: {vram} GiB | Probe: {source} | Slots: {slots} (Reserved excl: {excluded})",
+  "diag.advisor_bind_line": "Lead: {slot} | Still: {still} | TTS: {tts}",
+  "diag.advisor_catalog_ver": "Catalog v{ver}",
+  "diag.advisor_proposals_none": "0 proposals",
+  "diag.advisor_proposals_pending": "{count} pending",
+  "diag.advisor_proposals_hint": "{ids} -> vcue catalog-update review {id}",
+  "diag.advisor_none": "none"
 }

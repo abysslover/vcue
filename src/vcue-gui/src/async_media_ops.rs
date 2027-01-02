@@ -40,7 +40,7 @@ impl WorkbenchState {
     }
 
     pub fn has_pending_async_ui(&self) -> bool {
-        self.async_ui.is_busy() || self.proxy_prefetcher.is_busy()
+        self.async_ui.is_busy() || self.proxy_prefetcher.is_busy() || self.diag_advisor.is_busy()
     }
 
     /// Persist the workspace immediately or defer for non-blocking auto-retry when another
@@ -787,7 +787,7 @@ impl WorkbenchState {
         if self.poll_fsync_completion() {
             changed = true;
         }
-        if self.poll_startup_workers() {
+        if self.poll_startup_workers() || self.poll_diag_advisor() {
             changed = true;
         }
         changed

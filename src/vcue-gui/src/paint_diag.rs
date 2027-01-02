@@ -26,6 +26,137 @@ fn backend_tag(kind: ModelBackendKind) -> &'static str {
     }
 }
 
+fn tier_badge_colors(tier: &str) -> (u32, u32) {
+    match tier {
+        "48gb+" | "24gb" => (STATUS_PASS, 0xFF0A_0D12),
+        "16gb" | "12gb" => (ACCENT_BLUE, TEXT_PRIMARY),
+        _ => (ACCENT_AMBER, 0xFF0A_0D12),
+    }
+}
+
+fn format_proposal_ids(ids: &[String]) -> String {
+    match ids {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a}, {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} +{}", rest.len()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_hardware_advisor_panel(
+    state: &WorkbenchState,
+    controls: &mut Controls,
+    fs: &mut FontSystem,
+    swash: &mut SwashCache,
+    buf: &mut [u32],
+    width: usize,
+    height: usize,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    drawer_bottom: f32,
+) -> f32 {
+    let box_h = 72.0;
+    if y + 20.0 + box_h > drawer_bottom {
+        return y;
+    }
+    let i18n = &state.i18n;
+    let adv = state.diag_advisor_summary();
+
+    let title_w = controls.text_styled(
+        fs, swash, buf, width, height, x, y, (x + w - 90.0) as i32,
+        i18n.t("diag.advisor_title"), true, 84, color_from_argb(TEXT_PRIMARY),
+    );
+    if state.diag_advisor.is_busy() {
+        controls.pill(
+            fs, swash, buf, width, height, x + title_w + 8.0, y - 2.0,
+            i18n.t("diag.advisor_probing"), ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
+        );
+    }
+    y += 20.0;
+
+    rect(buf, width, height, x as i32, y as i32, w as i32, box_h as i32, SURFACE_ALT);
+    rect_border(buf, width, height, x as i32, y as i32, w as i32, box_h as i32, 1, BORDER);
+
+    let clip_right = (x + w - 6.0) as i32;
+
+    // Line 1: Hardware Tier badge + Allocatable VRAM + Probe Source + Excluded Reserved GPU count
+    let by1 = y + 4.0;
+    let (tier_fill, tier_ink) = tier_badge_colors(&adv.hardware_tier);
+    let tier_pw = controls.pill(
+        fs, swash, buf, width, height, x + 6.0, by1,
+        &adv.hardware_tier, tier_fill, color_from_argb(tier_ink),
+    );
+    let vram_s = adv.max_allocatable_vram_gib.to_string();
+    let slots_s = adv.allocatable_slot_count.to_string();
+    let excl_s = adv.excluded_reserved_count.to_string();
+    let hw_line = i18n.tf(
+        "diag.advisor_hw_line",
+        &[
+            ("vram", &vram_s),
+            ("source", &adv.probe_source),
+            ("slots", &slots_s),
+            ("excluded", &excl_s),
+        ],
+    );
+    controls.text_styled(
+        fs, swash, buf, width, height, x + 6.0 + tier_pw + 6.0, by1 + 2.0, clip_right,
+        &hw_line, false, 74, color_from_argb(TEXT_PRIMARY),
+    );
+
+    // Line 2: Load-Balanced Lead Slot + Recommended Bound Still & TTS Providers
+    let by2 = y + 27.0;
+    let none_lbl = i18n.t("diag.advisor_none");
+    let lead = adv.load_balanced_lead_slot.as_deref().unwrap_or(none_lbl);
+    let still = adv.recommended_still.as_deref().unwrap_or(none_lbl);
+    let tts = adv.recommended_tts.as_deref().unwrap_or(none_lbl);
+    let bind_line = i18n.tf(
+        "diag.advisor_bind_line",
+        &[("slot", lead), ("still", still), ("tts", tts)],
+    );
+    controls.text_styled(
+        fs, swash, buf, width, height, x + 6.0, by2, clip_right,
+        &bind_line, false, 72, color_from_argb(TEXT_MUTED),
+    );
+
+    // Line 3: Catalog Version + Pending vcue-worker Proposals badge (amber highlight if > 0)
+    let by3 = y + 47.0;
+    let cat_lbl = i18n.tf("diag.advisor_catalog_ver", &[("ver", &adv.catalog_version)]);
+    let cat_w = controls.text_styled(
+        fs, swash, buf, width, height, x + 6.0, by3 + 2.0, (x + 140.0) as i32,
+        &cat_lbl, true, 74, color_from_argb(TEXT_PRIMARY),
+    );
+    let px = x + 6.0 + cat_w + 8.0;
+    if adv.pending_proposals.is_empty() {
+        controls.pill(
+            fs, swash, buf, width, height, px, by3,
+            i18n.t("diag.advisor_proposals_none"), SURFACE, color_from_argb(TEXT_MUTED),
+        );
+    } else {
+        let cnt_s = adv.pending_proposals.len().to_string();
+        let badge = i18n.tf("diag.advisor_proposals_pending", &[("count", &cnt_s)]);
+        let ppw = controls.pill(
+            fs, swash, buf, width, height, px, by3,
+            &badge, ACCENT_AMBER, color_from_argb(0xFF0A_0D12),
+        );
+        let hint_x = px + ppw + 6.0;
+        if hint_x + 24.0 < x + w {
+            let ids_s = format_proposal_ids(&adv.pending_proposals);
+            let hint = i18n.tf(
+                "diag.advisor_proposals_hint",
+                &[("ids", &ids_s), ("id", &adv.pending_proposals[0])],
+            );
+            controls.text_styled(
+                fs, swash, buf, width, height, hint_x, by3 + 2.0, clip_right,
+                &hint, false, 72, color_from_argb(ACCENT_AMBER),
+            );
+        }
+    }
+
+    y + box_h + 6.0
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_diagnostics_overlay(
     state: &WorkbenchState,
@@ -116,6 +247,8 @@ pub(crate) fn paint_diagnostics_overlay(
         y += 18.0;
     }
     y += 4.0;
+
+    y = paint_hardware_advisor_panel(state, controls, fs, swash, buf, width, height, x, y, w, drawer[3]);
 
     // Model Plugin Registry status table (7 stages x 3 tiers)
     let mut hx = x;

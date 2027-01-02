@@ -555,3 +555,50 @@ fn v0064_keyboard_first_actions_hints_and_tab_remark_contract() {
     assert!(!BUILTIN_EN_JSON.contains('\u{00B7}'));
     assert!(!BUILTIN_KO_JSON.contains('\u{00B7}'));
 }
+
+#[test]
+fn v0065_diag_hardware_advisor_locale_keys_match_contract() {
+    let en = LangPack::parse_json("en", BUILTIN_EN_JSON).expect("parse en.json");
+    let ko = LangPack::parse_json("ko", BUILTIN_KO_JSON).expect("parse ko.json");
+
+    let required_keys = [
+        "diag.advisor_title",
+        "diag.advisor_probing",
+        "diag.advisor_hw_line",
+        "diag.advisor_bind_line",
+        "diag.advisor_catalog_ver",
+        "diag.advisor_proposals_none",
+        "diag.advisor_proposals_pending",
+        "diag.advisor_proposals_hint",
+        "diag.advisor_none",
+    ];
+    for (pack_name, pack) in [("en", &en), ("ko", &ko)] {
+        for key in required_keys {
+            let val = pack
+                .entries()
+                .get(key)
+                .unwrap_or_else(|| panic!("{pack_name}: missing key {key}"));
+            assert!(!val.trim().is_empty(), "{pack_name}: empty value for {key}");
+            assert!(!val.contains('\u{00B7}'), "{pack_name}: U+00B7 found in {key}");
+        }
+        let hw = pack.entries().get("diag.advisor_hw_line").unwrap();
+        for tok in ["{vram}", "{source}", "{slots}", "{excluded}"] {
+            assert!(hw.contains(tok), "{pack_name}: diag.advisor_hw_line missing {tok}");
+        }
+        let bind = pack.entries().get("diag.advisor_bind_line").unwrap();
+        for tok in ["{slot}", "{still}", "{tts}"] {
+            assert!(bind.contains(tok), "{pack_name}: diag.advisor_bind_line missing {tok}");
+        }
+        assert!(pack.entries().get("diag.advisor_catalog_ver").unwrap().contains("{ver}"));
+        assert!(pack.entries().get("diag.advisor_proposals_pending").unwrap().contains("{count}"));
+        let hint = pack.entries().get("diag.advisor_proposals_hint").unwrap();
+        assert!(hint.contains("{ids}"), "{pack_name}: diag.advisor_proposals_hint missing {{ids}}");
+        assert!(
+            hint.contains("vcue catalog-update review {id}"),
+            "{pack_name}: diag.advisor_proposals_hint missing CLI review hint"
+        );
+    }
+
+    assert!(!BUILTIN_EN_JSON.contains('\u{00B7}'));
+    assert!(!BUILTIN_KO_JSON.contains('\u{00B7}'));
+}
