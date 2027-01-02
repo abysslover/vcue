@@ -1,6 +1,8 @@
 //! `vcue-job` (Layer 1): multi-node compute-env GPU dispatcher, crash-safe UUIDv5 atomic job
 //! queue, pure-std HTTP/1.1 ComfyUI client, and atomic agent task folder bridge.
 
+pub mod catalog_update;
+pub mod catalog_update_types;
 pub mod cluster;
 pub mod cluster_transport;
 pub mod comfyui_adapter;
@@ -21,6 +23,18 @@ pub mod task;
 pub mod time;
 pub mod tts_provider;
 
+pub use catalog_update::{
+    apply_catalog_proposal, build_vcue_worker_discovery_spec, list_catalog_proposals,
+    load_workspace_catalog_snapshot, read_catalog_history, review_catalog_proposal,
+    rollback_catalog, validate_catalog_proposal, workspace_catalog_sha256,
+};
+pub use catalog_update_types::{
+    CatalogApplyReport, CatalogChange, CatalogChangeDiff, CatalogChangeOp, CatalogFieldDiff,
+    CatalogHistoryEntry, CatalogProposalSummary, CatalogReviewReport, CatalogRollbackReport,
+    CatalogUpdateProposal, CatalogValidationReport, LicoDecisionCard, LicoDecisionOption,
+    SourceProvenance, VcueWorkerDiscoverySpec, WorkspaceCatalogSnapshot, HISTORY_LEDGER_FILE,
+    HISTORY_REL_DIR, PROPOSALS_REL_DIR, SCHEMA_CATALOG_PROPOSAL, SCHEMA_WORKER_DISCOVERY,
+};
 pub use cluster::{ClusterDispatcher, ResolvedEndpoint, WorkloadKind};
 pub use cluster_transport::{
     acquire_node_gpu_lock, canonical_node_gpu_stem, node_gpu_lock_path,
