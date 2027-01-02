@@ -141,11 +141,11 @@ pub(crate) fn paint_review_control_bars(
             fs, swash, buf, width, height, [bx, y, bx + bw, y + row_h], lbl, bg,
             color_from_argb(ink), act,
         );
-        bx += bw + 4.0;
+        bx += bw + 3.0;
     }
-    bx += 4.0;
+    bx += 2.0;
 
-    let use_compact_loop = (right_edge - lx) < 980.0;
+    let use_compact_loop = (right_edge - lx) < 1060.0;
     let loop_code = state.review.review_loop_mode.code();
     let loop_btns: [(&str, u8); 3] = if use_compact_loop {
         [
@@ -196,16 +196,16 @@ pub(crate) fn paint_review_control_bars(
         );
         bx += bw + 2.0;
     }
-    bx += 4.0;
+    bx += 2.0;
 
     let mark_lbl = i18n.t("video.mark_defect");
-    let mark_w = (controls.width(fs, mark_lbl) + 12.0).ceil();
+    let mark_w = (controls.width(fs, mark_lbl) + 9.0).ceil();
     if bx + mark_w <= right_edge {
         controls.button(
             fs, swash, buf, width, height, [bx, y, bx + mark_w, y + row_h],
             mark_lbl, ACCENT_AMBER, color_from_argb(0xFF0A_0D12), Action::MarkHere,
         );
-        bx += mark_w + 5.0;
+        bx += mark_w + 4.0;
     }
     let tog_lbl = i18n.t("v0.subtitle.cinema_toggle");
     let tog_need = controls.width(fs, tog_lbl) * 0.84 + 42.0;
@@ -225,7 +225,7 @@ pub(crate) fn paint_review_control_bars(
             fs, swash, buf, width, height, bx, y, row_h,
             tog_lbl, state.prefs.cinema_subtitle, Action::ToggleCinemaSubtitle,
         );
-        bx += tw + 5.0;
+        bx += tw + 3.0;
     }
     let range_btns: [(&str, Action); 3] = [
         (i18n.t("video.review.set_in"), Action::SetReviewRangeIn),
@@ -240,10 +240,10 @@ pub(crate) fn paint_review_control_bars(
         );
         bx += bw + 2.0;
     }
-    bx += 2.0;
+    bx += 1.0;
 
     let expand_lbl = i18n.t("video.expand.open_btn");
-    let expand_w = (controls.width(fs, expand_lbl) + 9.0).ceil().max(52.0);
+    let expand_w = (controls.width(fs, expand_lbl) + 9.0).ceil().max(48.0);
     if bx + expand_w <= right_edge {
         controls.button(
             fs, swash, buf, width, height, [bx, y, bx + expand_w, y + row_h],
@@ -254,10 +254,10 @@ pub(crate) fn paint_review_control_bars(
     }
 
     let go_lbl = i18n.t("video.review.jump_btn");
-    let go_w = (controls.width(fs, go_lbl) + 9.0).ceil().max(44.0);
+    let go_w = (controls.width(fs, go_lbl) + 9.0).ceil().max(42.0);
     let avail_jump_w = right_edge - bx - go_w - 2.0;
     let copy_lbl = i18n.t("video.review.copy_ref");
-    let copy_w = (controls.width(fs, copy_lbl) + 9.0).ceil().max(64.0);
+    let copy_w = (controls.width(fs, copy_lbl) + 9.0).ceil().max(60.0);
     let edit_btns: [(&str, Action); 3] = [
         (i18n.t("video.undo"), Action::Undo),
         (i18n.t("video.redo"), Action::Redo),
@@ -265,9 +265,9 @@ pub(crate) fn paint_review_control_bars(
     ];
     let edit_need: f32 = edit_btns
         .iter()
-        .map(|(l, _)| (controls.width(fs, l) + 9.0).ceil().max(50.0) + 2.0)
+        .map(|(l, _)| (controls.width(fs, l) + 9.0).ceil().max(44.0) + 2.0)
         .sum();
-    let max_jump_w = (avail_jump_w - copy_w - edit_need - 8.0).clamp(68.0, 132.0);
+    let max_jump_w = (avail_jump_w - copy_w - edit_need - 6.0).clamp(44.0, 132.0);
     if avail_jump_w >= 68.0 {
         let jump_w = avail_jump_w.min(max_jump_w);
         let focused = state.focused_text_input == Some(TextInputTarget::ReviewJumpInput);
@@ -297,14 +297,14 @@ pub(crate) fn paint_review_control_bars(
             },
         );
         state.v0.review_jump_visible.set(Some(true));
-        bx += jump_w + 3.0;
+        bx += jump_w + 2.0;
 
         controls.button(
             fs, swash, buf, width, height, [bx, y, bx + go_w, y + row_h],
             go_lbl, ACCENT_BLUE, color_from_argb(TEXT_PRIMARY),
             Action::ApplyReviewJump,
         );
-        bx += go_w + 5.0;
+        bx += go_w + 3.0;
     }
 
     if bx + copy_w <= right_edge {
@@ -313,11 +313,11 @@ pub(crate) fn paint_review_control_bars(
             copy_lbl, STATUS_PASS, color_from_argb(0xFF0A_0D12),
             Action::CopyReviewRef,
         );
-        bx += copy_w + 3.0;
+        bx += copy_w + 2.0;
     }
 
     for (lbl, act) in edit_btns {
-        let bw = (controls.width(fs, lbl) + 9.0).ceil().max(50.0);
+        let bw = (controls.width(fs, lbl) + 9.0).ceil().max(44.0);
         if bx + bw > right_edge {
             break;
         }
