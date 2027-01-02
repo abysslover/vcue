@@ -54,7 +54,7 @@ fn english_is_default_and_korean_switches_cleanly() {
     assert_eq!(i18n.available_codes(), vec!["en", "ko"]);
     assert_eq!(i18n.t("header.tab.plan"), "1. Plan");
     assert_eq!(i18n.t("welcome.card.import_plan"), "Import Plan (.md)");
-    assert_eq!(i18n.t("export.final_master"), "Export Final Master");
+    assert_eq!(i18n.t("export.final_master"), "Export Final Master [e]");
 
     // Unknown language code falls back to English
     let unknown = I18n::new("xx-unknown", &[]);
@@ -68,7 +68,7 @@ fn english_is_default_and_korean_switches_cleanly() {
     assert_eq!(i18n.active_label(), "한국어");
     assert_eq!(i18n.t("header.tab.plan"), "1. 기획");
     assert_eq!(i18n.t("header.diagnostics"), "진단 [d]");
-    assert_eq!(i18n.t("export.final_master"), "최종 마스터 내보내기");
+    assert_eq!(i18n.t("export.final_master"), "최종 마스터 내보내기 [e]");
 
     // Cycle wraps cleanly between en and ko
     assert_eq!(i18n.cycle_language(), "en");
@@ -441,10 +441,10 @@ fn object_tab_controls_and_renumbered_locales_match_contract() {
     assert_eq!(ko.entries().get("header.tab.web_export").map(String::as_str), Some("7. 내보내기"));
     assert_eq!(en.entries().get("remarks.tab.objects").map(String::as_str), Some("Objects"));
     assert_eq!(ko.entries().get("remarks.tab.objects").map(String::as_str), Some("객체"));
-    assert_eq!(en.entries().get("characters.next_objects").map(String::as_str), Some("Next: 3. Objects ->"));
-    assert_eq!(ko.entries().get("characters.next_objects").map(String::as_str), Some("다음: 3. 객체 ->"));
-    assert_eq!(en.entries().get("objects.next_blocking").map(String::as_str), Some("Next: 4. Blocking ->"));
-    assert_eq!(ko.entries().get("objects.next_blocking").map(String::as_str), Some("다음: 4. 블로킹 ->"));
+    assert_eq!(en.entries().get("characters.next_objects").map(String::as_str), Some("Next: 3. Objects [j]"));
+    assert_eq!(ko.entries().get("characters.next_objects").map(String::as_str), Some("다음: 3. 객체 [j]"));
+    assert_eq!(en.entries().get("objects.next_blocking").map(String::as_str), Some("Next: 4. Blocking [j]"));
+    assert_eq!(ko.entries().get("objects.next_blocking").map(String::as_str), Some("다음: 4. 블로킹 [j]"));
     // Legacy keys kept intact for backward compatibility.
     assert_eq!(en.entries().get("header.tab.audio").map(String::as_str), Some("3. Audio"));
     assert_eq!(en.entries().get("header.tab.video").map(String::as_str), Some("4. Video"));
@@ -460,4 +460,98 @@ fn object_tab_controls_and_renumbered_locales_match_contract() {
     assert_eq!(en.entries().get("video.expand.exit_btn").map(String::as_str), Some("Restore [f/esc]"));
     assert_eq!(ko.entries().get("header.diag_short").map(String::as_str), Some("진단 [d]"));
     assert_eq!(en.entries().get("header.theme").map(String::as_str), Some("Theme [t]"));
+}
+
+#[test]
+fn v0064_keyboard_first_actions_hints_and_tab_remark_contract() {
+    let nav_actions = [
+        Action::ToggleClickHints,
+        Action::ToggleShortcutHelp,
+        Action::CycleReviewLoopMode,
+        Action::CycleReviewSpeed,
+        Action::StepReviewSpeed(1),
+        Action::StepShot(1),
+        Action::StepLine(-1),
+    ];
+    assert_eq!(nav_actions.len(), 7);
+
+    let en = LangPack::parse_json("en", BUILTIN_EN_JSON).expect("parse en.json");
+    let ko = LangPack::parse_json("ko", BUILTIN_KO_JSON).expect("parse ko.json");
+
+    // Remark bar [tab] discovery and control shortcuts
+    for (pack_name, pack) in [("en", &en), ("ko", &ko)] {
+        assert_eq!(
+            pack.entries().get("remarks.tab_hint").map(String::as_str),
+            Some("[tab]"),
+            "{pack_name}: remarks.tab_hint"
+        );
+        let placeholder = pack.entries().get("remarks.placeholder").expect("remarks.placeholder");
+        assert!(placeholder.starts_with("[tab] "), "{pack_name}: {placeholder}");
+        assert!(pack.entries().get("remarks.send").unwrap().contains("[enter]"));
+        assert!(pack.entries().get("remarks.drawer_btn").unwrap().contains("[b]"));
+        assert!(pack.entries().get("remarks.drawer_btn_replied").unwrap().contains("[b]"));
+        assert!(pack.entries().get("remarks.about.video").unwrap().contains("[a]"));
+        assert!(pack.entries().get("remarks.about.voice").unwrap().contains("[a]"));
+        assert!(pack.entries().get("remarks.about.music").unwrap().contains("[a]"));
+        assert!(pack.entries().get("remarks.lico_picker.select_btn").unwrap().contains("[u]"));
+        assert!(pack.entries().get("remarks.refresh").unwrap().contains("[r]"));
+        assert!(pack.entries().get("remarks.close").unwrap().contains("[esc]"));
+
+        // Header hints [/], shortcut help [?], and core shortcuts
+        assert!(pack.entries().get("header.import_md").unwrap().contains("[i]"));
+        assert!(pack.entries().get("header.open").unwrap().contains("[o]"));
+        assert!(pack.entries().get("header.cancel_job").unwrap().contains("[esc]"));
+        assert!(pack.entries().get("header.hints").unwrap().contains("[/]"));
+        assert_eq!(
+            pack.entries().get("header.shortcuts_btn").map(String::as_str),
+            Some("[?]")
+        );
+
+        // Watch / video / steppers
+        assert!(pack.entries().get("video.review.clear_range").unwrap().contains("[x]"));
+        assert!(pack.entries().get("v0.subtitle.cinema_toggle").unwrap().contains("[h]"));
+        assert!(pack.entries().get("v0.shot_chars.btn").unwrap().contains("[e]"));
+        assert!(pack.entries().get("v0.shot_chars.btn_count").unwrap().contains("[e]"));
+        for k in [
+            "stepper.next_characters",
+            "characters.next_objects",
+            "objects.next_blocking",
+            "stepper.next_blocking",
+            "stepper.next_audio",
+            "stepper.next_video",
+            "stepper.next_export",
+        ] {
+            assert!(
+                pack.entries().get(k).unwrap().contains("[j]"),
+                "{pack_name}: {k} missing [j]"
+            );
+        }
+
+        // Footer, click-hint banner, and shortcut help modal
+        let footer = pack.entries().get("footer.shortcuts").unwrap();
+        for tok in ["[tab]", "[/]", "[?]", "[space]", "[f]", "[b]", "[1-8]"] {
+            assert!(footer.contains(tok), "{pack_name}: footer.shortcuts missing {tok}");
+        }
+        assert!(pack.entries().get("hints.banner").unwrap().contains("{typed}"));
+        assert!(pack.entries().get("hints.empty").unwrap().contains("[esc]"));
+        assert!(pack.entries().get("shortcut_help.title").unwrap().contains("[? / esc"));
+        assert!(pack.entries().get("shortcut_help.close_btn").unwrap().contains("[esc]"));
+        for k in [
+            "shortcut_help.sec_remark",
+            "shortcut_help.sec_hints",
+            "shortcut_help.sec_global",
+            "shortcut_help.sec_tab",
+            "shortcut_help.hint_desc",
+        ] {
+            assert!(
+                pack.entries().get(k).is_some_and(|v| !v.trim().is_empty()),
+                "{pack_name}: missing {k}"
+            );
+        }
+        assert!(pack.entries().get("shortcut_help.hint_desc").unwrap().contains("[/]"));
+    }
+
+    // Zero U+00B7 across both catalogs
+    assert!(!BUILTIN_EN_JSON.contains('\u{00B7}'));
+    assert!(!BUILTIN_KO_JSON.contains('\u{00B7}'));
 }
